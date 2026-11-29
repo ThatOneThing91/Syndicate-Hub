@@ -25,8 +25,6 @@ jobs:
       - name: Fetch Fandom mutation table and update Discord
         env:
           GITHUB_SHA: ${{ github.sha }}
-          OIDC_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
-          OIDC_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
         run: |
           python3 - <<'PY'
           import html, json, os, re, urllib.parse, urllib.request
@@ -125,11 +123,11 @@ jobs:
               return rows
 
           rows = parse_mutations(get_wikitext())
-          token_url = os.environ["OIDC_URL"]
+          token_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
           separator = "&" if "?" in token_url else "?"
           token_request = urllib.request.Request(
               token_url + separator + urllib.parse.urlencode({"audience": "syndicate-mutation-sync"}),
-              headers={"Authorization": "Bearer " + os.environ["OIDC_TOKEN"]},
+              headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]},
           )
           with urllib.request.urlopen(token_request, timeout=15) as response:
               oidc = json.load(response)["value"]
