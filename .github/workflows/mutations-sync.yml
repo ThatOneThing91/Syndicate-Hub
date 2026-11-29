@@ -10,8 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  id-token: write
+  contents: write
 
 concurrency:
   group: syndicate-mutations-sync
@@ -24,7 +23,7 @@ jobs:
     steps:
       - name: Read Fandom multipliers and sync currently available mutations
         env:
-          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           python3 - <<'PY'
           import base64, html, json, os, re, time, urllib.error, urllib.parse, urllib.request
@@ -194,35 +193,63 @@ jobs:
           rows = parse_mutations(module_text, active_events)
           print("Active mutations parsed:", len(rows), "| live event cards:", ", ".join(active_events) or "none")
 
-          token_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
-          separator = "&" if "?" in token_url else "?"
-          token_request = urllib.request.Request(
-              token_url + separator + urllib.parse.urlencode({"audience": "syndicate-mutation-sync"}),
-              headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]},
-          )
-          with urllib.request.urlopen(token_request, timeout=15) as response:
-              oidc = json.load(response)["value"]
-          token_payload = oidc.split(".")[1]
-          token_payload += "=" * (-len(token_payload) % 4)
-          claims = json.loads(base64.urlsafe_b64decode(token_payload))
-          safe_claims = {key: claims.get(key) for key in ("iss", "aud", "repository_id", "repository", "ref", "workflow_ref", "event_name", "sha")}
-          print("OIDC required claim values:", json.dumps(safe_claims, sort_keys=True))
+          repository_api = "https://api.github.com/repos/ThatOneThing91/Syndicate-Hub"
+          data_branch = "mutation-data"
+          file_path = "data/mutations-active.json"
+          github_headers = {
+              "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": user_agent,
+          }
 
-          payload = json.dumps({
-              "mutations": rows,
-              "source": wiki_url,
-              "commit": os.environ["GITHUB_SHA"],
-          }).encode("utf-8")
-          request = urllib.request.Request(
-              "https://syndicate-discord.syndicate-hub.workers.dev/internal/mutations-sync",
-              data=payload,
-              headers={"Authorization": "Bearer " + oidc, "Content-Type": "application/json"},
-              method="POST",
-          )
+          def github_json(method, url, body=None):
+              payload = json.dumps(body).encode("utf-8") if body is not None else None
+              request = urllib.request.Request(url, data=payload, headers={
+                  **github_headers,
+                  **({"Content-Type": "application/json"} if payload is not None else {}),
+              }, method=method)
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  return json.loads(response.read().decode("utf-8"))
+
+          branch_ref_url = repository_api + "/git/ref/heads/" + data_branch
           try:
-              with urllib.request.urlopen(request, timeout=25) as response:
-                  print("Mutation reference sync accepted:", response.status, "rows:", len(rows))
+              github_json("GET", branch_ref_url)
           except urllib.error.HTTPError as exc:
-              print("Mutation endpoint response:", exc.code, exc.read(500).decode("utf-8", "replace"))
-              raise
+              if exc.code != 404:
+                  raise
+              main_ref = github_json("GET", repository_api + "/git/ref/heads/main")
+              github_json("POST", repository_api + "/git/refs", {
+                  "ref": "refs/heads/" + data_branch,
+                  "sha": main_ref["object"]["sha"],
+              })
+
+          data = {
+              "source": wiki_url,
+              "active_events": active_events,
+              "mutations": rows,
+          }
+          file_contents = json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+          contents_url = repository_api + "/contents/" + file_path
+          existing_sha = None
+          try:
+              existing = github_json("GET", contents_url + "?ref=" + urllib.parse.quote(data_branch))
+              existing_sha = existing.get("sha")
+              existing_text = base64.b64decode(existing.get("content", "")).decode("utf-8")
+              if existing_text == file_contents:
+                  print("Mutation roster unchanged; keeping the existing data branch file.")
+                  raise SystemExit(0)
+          except urllib.error.HTTPError as exc:
+              if exc.code != 404:
+                  raise
+
+          update = {
+              "message": "Refresh active mutation roster",
+              "content": base64.b64encode(file_contents.encode("utf-8")).decode("ascii"),
+              "branch": data_branch,
+          }
+          if existing_sha:
+              update["sha"] = existing_sha
+          github_json("PUT", contents_url, update)
+          print("Mutation roster published:", len(rows), "rows; active event cards:", ", ".join(active_events) or "none")
           PY
