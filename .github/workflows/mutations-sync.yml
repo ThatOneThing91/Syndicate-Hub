@@ -65,20 +65,20 @@ jobs:
               )
               with urllib.request.urlopen(request, timeout=20) as response:
                   page = response.read().decode("utf-8", "replace")
-              page = re.sub(r"<script\\b[\\s\\S]*?</script>", " ", page, flags=re.I)
-              page = re.sub(r"<style\\b[\\s\\S]*?</style>", " ", page, flags=re.I)
+              page = re.sub(r"<script\b[\s\S]*?</script>", " ", page, flags=re.I)
+              page = re.sub(r"<style\b[\s\S]*?</style>", " ", page, flags=re.I)
               visible = html.unescape(re.sub(r"<[^>]+>", " ", page))
-              visible = re.sub(r"\\s+", " ", visible).strip()
+              visible = re.sub(r"\s+", " ", visible).strip()
               recent = visible.lower().find("recent updates")
               live_region = visible[:recent] if recent >= 0 else visible[:12000]
               titles = re.findall(
-                  r"\\bLive event\\s+(.+?)\\s+Ends in\\b",
+                  r"\bLive event\s+(.+?)\s+Ends in\b",
                   live_region,
                   flags=re.I,
               )
               clean_titles = []
               for title in titles:
-                  title = re.sub(r"\\s+", " ", title).strip(" ·•|")
+                  title = re.sub(r"\s+", " ", title).strip(" ·•|")
                   if title and title not in clean_titles:
                       clean_titles.append(title)
               return clean_titles
@@ -87,7 +87,7 @@ jobs:
               return re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
 
           def event_matches(category, active_titles):
-              category_norm = normalize(re.sub(r"\\b(event|mutations?)\\b", " ", category, flags=re.I))
+              category_norm = normalize(re.sub(r"\b(event|mutations?)\b", " ", category, flags=re.I))
               aliases = {
                   "police": ("police raid",),
                   "military": ("military base",),
@@ -103,14 +103,14 @@ jobs:
 
           def parse_mutations(module_text, active_titles):
               heading_matches = list(re.finditer(
-                  r"(?m)^\\s*--=+\\s*\\n\\s*--\\s*([^\\n]+)",
+                  r"(?m)^\s*--=+\s*\n\s*--\s*([^\n]+)",
                   module_text,
               ))
               record_pattern = re.compile(
-                  r'(?m)^\\s*\\{\\s*\\n\\s*name\\s*=\\s*"([^"]+)"([\\s\\S]*?)^\\s*\\},?\\s*$'
+                  r'(?m)^\s*\{\s*\n\s*name\s*=\s*"([^"]+)"([\s\S]*?)^\s*\},?\s*$'
               )
               unavailable = re.compile(
-                  r"\\b(unobtainable|unavailable|removed|retired|disabled|inactive)\\b",
+                  r"\b(unobtainable|unavailable|removed|retired|disabled|inactive)\b",
                   re.I,
               )
               historic_event_categories = {
@@ -126,13 +126,13 @@ jobs:
               for match in record_pattern.finditer(module_text):
                   name, body = match.group(1).strip(), match.group(2)
                   multiplier_match = re.search(
-                      r'\\bmultiplier\\s*=\\s*(?:"([^"]*)"|([-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)))',
+                      r'\bmultiplier\s*=\s*(?:"([^"]*)"|([-+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)))',
                       body,
                       flags=re.I,
                   )
                   if not multiplier_match:
                       continue
-                  category_match = re.search(r'\\bcategory\\s*=\\s*"([^"]+)"', body, flags=re.I)
+                  category_match = re.search(r'\bcategory\s*=\s*"([^"]+)"', body, flags=re.I)
                   category = category_match.group(1).strip() if category_match else ""
                   heading = ""
                   for heading_match in heading_matches:
@@ -142,7 +142,7 @@ jobs:
 
                   if name.casefold() == "black" or unavailable.search(body):
                       continue
-                  if re.search(r"\\b(?:obtainable|available|active)\\s*=\\s*(?:false|0|\\"no\\")", body, flags=re.I):
+                  if re.search(r"\b(?:obtainable|available|active)\s*=\s*(?:false|0|\"no\")", body, flags=re.I):
                       continue
 
                   category_key = normalize(category)
