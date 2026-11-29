@@ -299,16 +299,48 @@ async function queueShadowMemberLeave(env,user,eventSequence){
  const display=String(user.global_name||user.username||"A member").replace(/[@*_~<>\\]/g,"").slice(0,80)||"A member";
  await env.DB.prepare("INSERT OR IGNORE INTO member_leave_notifications(event_key,user_id,display_name,status,attempts,created_at,updated_at) VALUES(?,?,?,'pending',0,?,?)").bind(eventKey,String(user.id),display,new Date().toISOString(),new Date().toISOString()).run();
 }
+async function classifyShadowDeparture(env,item){
+ const created=Date.parse(item.created_at);
+ const responses=await Promise.all([20,22].map(type=>discordApi(env,"/guilds/"+GUILD_ID+"/audit-logs?action_type="+type+"&limit=50")));
+ const matches=[];
+ for(const response of responses){
+  if(response.status!==200||!Array.isArray(response.data?.audit_log_entries))continue;
+  for(const entry of response.data.audit_log_entries){
+   if(String(entry.target_id)!==String(item.user_id)||![20,22].includes(entry.action_type))continue;
+   try{const at=Number(BigInt(entry.id)>>22n)+1420070400000;
+    if(Math.abs(at-created)<=90000)matches.push({...entry,at});
+   }catch{}
+  }
+ }
+ matches.sort((a,b)=>Math.abs(a.at-created)-Math.abs(b.at-created)||b.action_type-a.action_type);
+ for(const entry of matches){
+  const claim=await env.DB.prepare("INSERT OR IGNORE INTO departure_audit_matches(audit_id,event_key) VALUES(?,?)").bind(String(entry.id),item.event_key).run();
+  const assigned=await env.DB.prepare("SELECT event_key FROM departure_audit_matches WHERE audit_id=?").bind(String(entry.id)).first();
+  if(assigned?.event_key===item.event_key)return {entry};
+ }
+ if(matches.length)return {duplicate:true};
+ return {unverified:responses.some(r=>r.status!==200)};
+}
 async function flushShadowMemberLeaveNotifications(env){
  if(!env.DB||!env.DISCORD_BOT_TOKEN)return;
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS member_leave_notifications(event_key TEXT PRIMARY KEY,user_id TEXT NOT NULL,display_name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,message_id TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)").run();
- const pending=await env.DB.prepare("SELECT event_key,user_id,display_name,attempts FROM member_leave_notifications WHERE status='pending' AND attempts<5 ORDER BY created_at LIMIT 10").all();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS departure_audit_matches(audit_id TEXT PRIMARY KEY,event_key TEXT NOT NULL)").run();
+ const pending=await env.DB.prepare("SELECT event_key,user_id,display_name,attempts,created_at FROM member_leave_notifications WHERE status='pending' AND attempts<5 AND created_at<=? ORDER BY created_at LIMIT 10").bind(new Date(Date.now()-25000).toISOString()).all();
  for(const item of pending.results||[]){
+  const classification=await classifyShadowDeparture(env,item);
+  if(classification.duplicate){
+   await env.DB.prepare("UPDATE member_leave_notifications SET status='duplicate',updated_at=? WHERE event_key=?").bind(new Date().toISOString(),item.event_key).run();
+   continue;
+  }
+  const entry=classification.entry;
+  const banned=entry?.action_type===22,kicked=entry?.action_type===20;
+  const embed={title:banned?"Member banned":kicked?"Member kicked":"Member left",description:"**"+item.display_name+"** "+(banned?"was banned from":kicked?"was kicked from":"left")+" Shadow Syndicate.",color:banned?0xED4245:kicked?0xF0A23B:0x71368A,footer:{text:classification.unverified?"Departure type not verified • Audit log unavailable":"Member departure notification"},timestamp:item.created_at};
+  if(entry)embed.fields=[{name:"Reason",value:String(entry.reason||"No reason provided").slice(0,1024)},{name:"Moderator",value:entry.user_id?"<@"+entry.user_id+">":"Unknown"}];
   const digest=await sha("member-left:"+item.event_key);
   const nonce=BigInt("0x"+digest.slice(0,18)).toString();
   const sent=await discordApi(env,"/channels/"+SHADOW_LEAVE_LOG_CHANNEL+"/messages","POST",{
    allowed_mentions:{parse:[]},nonce,enforce_nonce:true,
-   embeds:[{title:"Member left",description:"**"+item.display_name+"** left Shadow Syndicate.",color:0x71368A,footer:{text:"Member leave notification"}}]
+   embeds:[embed]
   });
   if(sent.status===200&&sent.data?.id){
    await env.DB.prepare("UPDATE member_leave_notifications SET status='sent',message_id=?,attempts=attempts+1,updated_at=? WHERE event_key=?").bind(String(sent.data.id),new Date().toISOString(),item.event_key).run();
@@ -3278,6 +3310,65 @@ async function maintainCommunitySetup(env){
  const details={welcome_channel_id:welcomes[0].id,introductions_channel_id:introductions[0].id,join_notices:"native_suppressed_custom_bot_welcome",deleted_club_channel_id:!previouslyReady?club[0]?.id||null:null};
  await env.DB.prepare("INSERT INTO community_setup(id,revision,status,details,last_error,updated_at) VALUES(1,?,'ready',?,NULL,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,status='ready',details=excluded.details,last_error=NULL,updated_at=excluded.updated_at").bind(revision,JSON.stringify(details),new Date().toISOString()).run();
 }
+
+const SCRIPT_RELEASE_CHANNEL="1576468830811848865";
+const RELEASE_AUDIENCE="syndicate-release-notifications";
+async function ensureScriptReleaseTable(env){
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS script_release_feed(version TEXT PRIMARY KEY,previous TEXT NOT NULL,summary TEXT NOT NULL,commit_sha TEXT NOT NULL,created_at TEXT NOT NULL,message_id TEXT)").run();
+ await env.DB.prepare("INSERT OR IGNORE INTO script_release_feed(version,previous,summary,commit_sha,created_at) VALUES('6.20','6.19','Improved Auto Harvest.','4f6e86bf9bc96840b4a6663d047a6bbf7be91726',?)").bind(new Date().toISOString()).run();
+}
+async function maintainScriptReleaseFeed(env){
+ await ensureScriptReleaseTable(env);
+ const path="/channels/"+SCRIPT_RELEASE_CHANNEL;
+ const ch=await discordApi(env,path);
+ if(ch.status!==200||String(ch.data?.guild_id)!==String(GUILD_ID)||![0,5].includes(ch.data?.type))throw Error("Release channel lookup HTTP "+ch.status);
+ if(ch.data.name!=="📜・script-updates"){
+  const updated=await discordApi(env,path,"PATCH",{name:"📜・script-updates"});
+  if(updated.status!==200)throw Error("Release channel rename HTTP "+updated.status);
+ }
+ const rows=await env.DB.prepare("SELECT * FROM script_release_feed WHERE message_id IS NULL ORDER BY created_at LIMIT 10").all();
+ for(const row of rows.results||[]){
+  const recent=await discordApi(env,path+"/messages?limit=50");
+  if(recent.status!==200)throw Error("Release history HTTP "+recent.status);
+  const title="Syndicate Hub • v"+row.previous+" → v"+row.version;
+  const existing=recent.data.find(m=>m.author?.id===APPLICATION_ID&&m.embeds?.some(e=>e.title===title));
+  let id=existing?.id;
+  if(!id){
+   const sent=await discordApi(env,path+"/messages","POST",{embeds:[{title,description:row.summary,color:0x8555D9}],allowed_mentions:{parse:[]},nonce:"release-"+row.version,enforce_nonce:true});
+   if(![200,201].includes(sent.status)||!sent.data?.id)throw Error("Release post HTTP "+sent.status);
+   id=sent.data.id;
+  }
+  await env.DB.prepare("UPDATE script_release_feed SET message_id=? WHERE version=?").bind(String(id),row.version).run();
+ }
+}
+async function verifyReleaseWorkflow(req){
+ try{
+  const token=(req.headers.get("authorization")||"").replace(/^Bearer /,"");
+  const parts=token.split(".");if(parts.length!==3||token.length>20000)return null;
+  const parse=p=>JSON.parse(new TextDecoder().decode(decodeBase64Url(p)));
+  const header=parse(parts[0]),claims=parse(parts[1]),now=Math.floor(Date.now()/1000);
+  if(header.alg!=="RS256"||typeof header.kid!=="string"||claims.iss!=="https://token.actions.githubusercontent.com"||claims.aud!==RELEASE_AUDIENCE||String(claims.repository_id)!=="1430686359"||claims.repository!=="ThatOneThing91/Syndicate-Hub"||claims.ref!=="refs/heads/main"||claims.workflow_ref!=="ThatOneThing91/Syndicate-Hub/.github/workflows/script-release.yml@refs/heads/main"||claims.event_name!=="push"||!Number.isFinite(claims.exp)||claims.exp<=now||!Number.isFinite(claims.nbf)||claims.nbf>now+30)return null;
+  const response=await fetch("https://token.actions.githubusercontent.com/.well-known/jwks",{signal:AbortSignal.timeout(5000)});
+  if(!response.ok)return null;
+  const jwk=(await response.json()).keys.find(k=>k.kid===header.kid&&k.kty==="RSA");
+  if(!jwk)return null;
+  const key=await crypto.subtle.importKey("jwk",jwk,{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["verify"]);
+  if(!await crypto.subtle.verify("RSASSA-PKCS1-v1_5",key,decodeBase64Url(parts[2]),new TextEncoder().encode(parts[0]+"."+parts[1])))return null;
+  return claims;
+ }catch{return null}
+}
+async function acceptScriptRelease(req,env,ctx){
+ const claims=await verifyReleaseWorkflow(req);
+ if(!claims)return new Response("Unauthorized",{status:401});
+ let body;try{body=await req.json()}catch{return new Response("Invalid JSON",{status:400})}
+ const v=String(body.version||""),previous=String(body.previous||""),summary=String(body.summary||"").trim();
+ if(!/^\d+\.\d+(?:\.\d+)?$/.test(v)||!/^\d+\.\d+(?:\.\d+)?$/.test(previous)||v===previous||!summary||summary.length>300||body.commit!==claims.sha||!/^[a-f0-9]{40}$/.test(String(body.commit)))return new Response("Invalid release",{status:400});
+ await ensureScriptReleaseTable(env);
+ await env.DB.prepare("INSERT OR IGNORE INTO script_release_feed(version,previous,summary,commit_sha,created_at) VALUES(?,?,?,?,?)").bind(v,previous,summary,body.commit,new Date().toISOString()).run();
+ ctx.waitUntil(maintainScriptReleaseFeed(env).catch(e=>console.error("script release feed",String(e))));
+ return new Response("Accepted",{status:202});
+}
+
 async function cleanupUnwantedReleaseMessage(env){
  const releaseId="5.89";
  const commitSha="ac3fd75b08843dec87b7bf33c735d4c1d7cc2e9d";
@@ -4270,7 +4361,7 @@ async scheduled(event,env,ctx){
   if(env.MEMBER_JOIN_GATEWAY)ctx.waitUntil(env.MEMBER_JOIN_GATEWAY.getByName("member-join-listener").fetch("https://internal/start",{method:"POST"}).catch(e=>console.error("member gateway start",String(e))));
   ctx.waitUntil(removeObsoleteGetKeyDescription(env).catch(e=>console.error("bot description update",String(e))));
   ctx.waitUntil(maintainFeatureChannel(env).catch(e=>console.error("features maintenance",String(e))));
-  // Script release details belong in the single maintained Features message.
+  ctx.waitUntil(maintainScriptReleaseFeed(env).catch(e=>console.error("script release feed",String(e))));
   ctx.waitUntil(cleanupUnwantedReleaseMessage(env).catch(e=>console.error("release message cleanup",String(e))));
   ctx.waitUntil(ensurePremiumChannelAndRemoveCommands(env).catch(e=>console.error("premium channel setup",String(e))));
   ctx.waitUntil(ensureBetaHubAccess(env).catch(e=>console.error("beta hub access",String(e))));
@@ -4289,6 +4380,7 @@ async scheduled(event,env,ctx){
  },
  async fetch(req,env,ctx) {
   const url=new URL(req.url);
+  if(req.method==="POST"&&url.pathname==="/internal/script-release")return acceptScriptRelease(req,env,ctx);
   if(req.method==="GET"&&url.pathname==="/roblox/oauth/callback")return robloxOAuthCallback(req,env);
   if(req.method==="GET"&&url.pathname==="/health")return new Response(JSON.stringify({ok:true,app:APPLICATION_ID}),{headers:{"content-type":"application/json"}});
   if(req.method==="POST"&&url.pathname==="/internal/execution-flush"){
