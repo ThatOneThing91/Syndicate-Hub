@@ -27,7 +27,7 @@ jobs:
           GITHUB_SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import html, json, os, re, time, urllib.parse, urllib.request
+          import base64, html, json, os, re, time, urllib.error, urllib.parse, urllib.request
           from datetime import datetime, timezone
 
           wiki_url = "https://storagehunters.fandom.com/wiki/Mutations"
@@ -202,6 +202,11 @@ jobs:
           )
           with urllib.request.urlopen(token_request, timeout=15) as response:
               oidc = json.load(response)["value"]
+          token_payload = oidc.split(".")[1]
+          token_payload += "=" * (-len(token_payload) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(token_payload))
+          safe_claims = {key: claims.get(key) for key in ("iss", "aud", "repository_id", "repository", "ref", "workflow_ref", "event_name", "sha")}
+          print("OIDC required claim values:", json.dumps(safe_claims, sort_keys=True))
 
           payload = json.dumps({
               "mutations": rows,
@@ -214,6 +219,10 @@ jobs:
               headers={"Authorization": "Bearer " + oidc, "Content-Type": "application/json"},
               method="POST",
           )
-          with urllib.request.urlopen(request, timeout=25) as response:
-              print("Mutation reference sync accepted:", response.status, "rows:", len(rows))
+          try:
+              with urllib.request.urlopen(request, timeout=25) as response:
+                  print("Mutation reference sync accepted:", response.status, "rows:", len(rows))
+          except urllib.error.HTTPError as exc:
+              print("Mutation endpoint response:", exc.code, exc.read(500).decode("utf-8", "replace"))
+              raise
           PY
