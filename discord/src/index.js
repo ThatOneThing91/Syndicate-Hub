@@ -1078,91 +1078,133 @@ async function nextCelebrationItem(env,scope,items){
  return active[row.cursor]||items[Math.floor(Math.random()*items.length)];
 }
 
+const OLD_WELCOME_STICKERS=new Set(["Syndicate Hello","Syndicate Cheers","Syndicate Heart","Syndicate Star","Syndicate Hype","Syndicate Wink","Syndicate Happy","Syndicate Cool","Syndicate Love","Syndicate Yay","Syndicate Sparkle","Syndicate Smile"]);
 const WELCOME_STICKER_DESIGNS=[
- ["Syndicate Hello","👋","#b59aff",0],["Syndicate Cheers","🎉","#ffca73",1],
- ["Syndicate Heart","💜","#e99bdf",2],["Syndicate Star","🌟","#f6dc80",3],
- ["Syndicate Hype","🥳","#7ce6d5",4],["Syndicate Wink","😉","#a9b5ff",5],
- ["Syndicate Happy","😊","#ffac91",6],["Syndicate Cool","😎","#85d4ff",7],
- ["Syndicate Love","🫶","#f8a3bb",8],["Syndicate Yay","🙌","#b4f0aa",9],
- ["Syndicate Sparkle","✨","#c6a6ff",10],["Syndicate Smile","😄","#ffd49b",11]
+ ["Welcome Wave Cat","👋"],["Welcome Ghost","👻"],["Welcome Heart","💜"],["Welcome Shooting Star","🌟"],
+ ["Welcome Confetti","🎉"],["Welcome Balloon","🎈"],["Welcome Rocket","🚀"],["Welcome Bear","🐻"],
+ ["Welcome Flower","🌸"],["Welcome Moon","🌙"],["Welcome Gift","🎁"],["Welcome Frog","🐸"]
 ];
-async function welcomeStickerPng(design){
- const N=320,raw=new Uint8Array(N*(N*4+1)), color=design[2].match(/\w\w/g).map(x=>parseInt(x,16)), v=design[3];
- const ink=[42,28,66],white=[255,255,255],pink=[255,120,167],gold=[255,221,111];
- const disk=(x,y,cx,cy,rx,ry=rx)=>((x-cx)/rx)**2+((y-cy)/ry)**2<=1;
- const star=(x,y,cx,cy,r)=>Math.abs(x-cx)+Math.abs(y-cy)<=r;
- const heart=(x,y,cx,cy,r)=>{let a=(x-cx)/r,b=-(y-cy)/r;return (a*a+b*b-1)**3-a*a*b*b*b<=0};
- for(let y=0;y<N;y++)for(let x=0;x<N;x++){
-  let p=null;
-  if(disk(x,y,160,164,115,113))p=white;
-  if(disk(x,y,160,164,108,106))p=ink;
-  if(disk(x,y,160,160,99,97))p=color;
-  if(disk(x,y,133,103,47,16))p=color.map(c=>Math.min(255,c+18));
-  for(const cx of [123,197]){
-   if((v===2||v===8)&&heart(x,y,cx,142,17))p=pink;
-   else if(v===3&&star(x,y,cx,142,17))p=gold;
-   else if(v===7&&Math.abs(x-cx)<24&&Math.abs(y-143)<15)p=ink;
-   else if(v===5&&cx===197&&Math.abs(x-cx)<13&&Math.abs(y-143)<4)p=ink;
-   else if(disk(x,y,cx,142,11,15))p=ink;
-   if(disk(x,y,cx-4,137,3)&&v!==7&&v!==5&&v!==2&&v!==8&&v!==3)p=white;
-  }
-  if(v===7&&Math.abs(x-160)<19&&Math.abs(y-141)<4)p=ink;
-  if(disk(x,y,108,171,14,7)||disk(x,y,212,171,14,7))p=pink;
-  if(disk(x,y,160,180,35,28)&&y>177){p=ink;if(y>194&&disk(x,y,160,201,19,9))p=pink;}
-  const points=[[62,63],[258,66],[49,227],[271,232],[158,30]];
-  for(let k=0;k<points.length;k++){
-   const [cx,cy]=points[k];if(star(x,y,cx,cy,9+((v+k)%3)*4))p=k%2?gold:color;
-  }
-  if(v===0||v===9){if(disk(x,y,248,187,25,27))p=white;if(disk(x,y,248,187,20,22))p=gold;for(let k=0;k<3;k++)if(disk(x,y,233+k*13,163-(k%2)*8,6,17))p=gold;}
-  if(v===1||v===4){if(y>=26&&y<=83&&Math.abs(x-160)<(y-26)*0.53)p=ink;if(y>=31&&y<=78&&Math.abs(x-160)<(y-31)*0.48)p=gold;if(disk(x,y,160,26,8))p=pink;}
-  if(v===6||v===11){if(heart(x,y,55,100,12)||heart(x,y,265,104,12))p=pink;}
-  if(p){let i=y*(N*4+1)+1+x*4;raw.set([...p,255],i);}
- }
- const zip=new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
+const ANIMATED_WELCOME_NAMES=new Set(WELCOME_STICKER_DESIGNS.map(d=>d[0]));
+// Native looping APNG, 320x320 indexed color, 8 frames at 150ms.
+async function welcomeStickerApng(design){
+ const N=320,L=160,F=8,v=WELCOME_STICKER_DESIGNS.indexOf(design);
+ const palette=[[0,0,0],[44,28,66],[255,255,255],[183,146,246],[250,174,191],[255,218,111],[111,220,180],[110,190,244],[250,147,101],[207,154,103],[242,215,176],[241,101,145],[114,88,175],[232,239,255],[72,167,109],[255,239,191]];
  const u32=n=>new Uint8Array([(n>>>24)&255,(n>>>16)&255,(n>>>8)&255,n&255]);
- const chunk=(type,bytes)=>{const t=new TextEncoder().encode(type),data=new Uint8Array(t.length+bytes.length);data.set(t);data.set(bytes,4);let crc=0xffffffff;for(const b of data){crc^=b;for(let k=0;k<8;k++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}return [u32(bytes.length),data,u32((crc^0xffffffff)>>>0)];};
- const hdr=new Uint8Array(13);hdr.set(u32(N),0);hdr.set(u32(N),4);hdr.set([8,6,0,0,0],8);
- return new Blob([new Uint8Array([137,80,78,71,13,10,26,10]),...chunk("IHDR",hdr),...chunk("IDAT",zip),...chunk("IEND",new Uint8Array())],{type:"image/png"});
+ const crcTable=Array.from({length:256},(_,i)=>{let x=i;for(let j=0;j<8;j++)x=(x>>>1)^((x&1)?0xedb88320:0);return x>>>0});
+ const chunk=(type,bytes)=>{const t=new TextEncoder().encode(type),data=new Uint8Array(t.length+bytes.length);data.set(t);data.set(bytes,4);let crc=0xffffffff;for(const b of data)crc=(crc>>>8)^crcTable[(crc^b)&255];return [u32(bytes.length),data,u32((crc^0xffffffff)>>>0)];};
+ const hdr=new Uint8Array(13);hdr.set(u32(N),0);hdr.set(u32(N),4);hdr.set([8,3,0,0,0],8);
+ const anim=new Uint8Array(8);anim.set(u32(F),0);
+ const parts=[new Uint8Array([137,80,78,71,13,10,26,10]),...chunk("IHDR",hdr),...chunk("PLTE",new Uint8Array(palette.flat())),...chunk("tRNS",new Uint8Array([0,...Array(palette.length-1).fill(255)])),...chunk("acTL",anim)];
+ let seq=0;
+ for(let frame=0;frame<F;frame++){
+  const p=new Uint8Array(L*L),t=frame*2*Math.PI/F,bob=Math.round(5*Math.sin(t));
+  const put=(x,y,c)=>{if(x>=0&&x<L&&y>=0&&y<L)p[y*L+x]=c};
+  function ellipse(cx,cy,rx,ry,c){for(let y=Math.max(0,Math.ceil(cy-ry));y<=Math.min(L-1,Math.floor(cy+ry));y++){const half=rx*Math.sqrt(Math.max(0,1-((y-cy)/ry)**2));for(let x=Math.max(0,Math.ceil(cx-half));x<=Math.min(L-1,Math.floor(cx+half));x++)put(x,y,c);}}
+  function poly(points,c){const ys=points.map(q=>q[1]);for(let y=Math.max(0,Math.ceil(Math.min(...ys)));y<=Math.min(L-1,Math.floor(Math.max(...ys)));y++){const crosses=[];for(let j=0;j<points.length;j++){const a=points[j],b=points[(j+1)%points.length];if((a[1]<=y&&b[1]>y)||(b[1]<=y&&a[1]>y))crosses.push(a[0]+(y-a[1])*(b[0]-a[0])/(b[1]-a[1]));}crosses.sort((a,b)=>a-b);for(let j=0;j+1<crosses.length;j+=2)for(let x=Math.ceil(crosses[j]);x<=Math.floor(crosses[j+1]);x++)put(x,y,c);}}
+  function line(x1,y1,x2,y2,r,c){const steps=Math.max(1,Math.ceil(Math.hypot(x2-x1,y2-y1)));for(let i=0;i<=steps;i++)ellipse(x1+(x2-x1)*i/steps,y1+(y2-y1)*i/steps,r,r,c);}
+  function star(cx,cy,r,c,rot=0){poly(Array.from({length:10},(_,i)=>{const a=i*Math.PI/5-Math.PI/2+rot,rr=i%2?r*.44:r;return [cx+Math.cos(a)*rr,cy+Math.sin(a)*rr]}),c);}
+  function heart(cx,cy,r,c){ellipse(cx-r*.43,cy-r*.25,r*.60,r*.58,c);ellipse(cx+r*.43,cy-r*.25,r*.60,r*.58,c);poly([[cx-r,cy-r*.15],[cx+r,cy-r*.15],[cx,cy+r]],c);}
+  function face(cx,cy,wide=18){for(const x of [cx-wide,cx+wide])ellipse(x,cy,4,frame===5?1.5:6,1);ellipse(cx,cy+14,11,6,1);ellipse(cx,cy+17,5,2.5,11);for(const x of [cx-wide-9,cx+wide+9])ellipse(x,cy+10,6,3,4);}
+  function outlined(cx,cy,rx,ry,c){ellipse(cx,cy,rx+5,ry+5,2);ellipse(cx,cy,rx+2,ry+2,1);ellipse(cx,cy,rx,ry,c);}
+  const y=82+bob;
+  if(v===0){
+   poly([[30,y-14],[35,y-56],[65,y-37],[96,y-38],[123,y-57],[128,y-10]],2);
+   poly([[35,y-15],[39,y-49],[66,y-32],[96,y-32],[119,y-50],[123,y-10]],1);
+   poly([[41,y-18],[44,y-40],[65,y-27],[98,y-27],[115,y-41],[118,y-18]],10);
+   outlined(79,y,48,39,10);face(79,y-5);
+   for(let k=0;k<3;k++){line(38,y+5+k*6,23,y+2+k*6,1,1);line(120,y+5+k*6,135,y+2+k*6,1,1);}
+   const wx=125+Math.round(9*Math.sin(t)),wy=y+19+Math.round(13*Math.cos(t));line(105,y+24,wx,wy,10,1);ellipse(wx,wy,15,17,2);ellipse(wx,wy,11,13,10);for(let k=0;k<3;k++)ellipse(wx-7+k*7,wy-5,3,4,4);
+  }else if(v===1){
+   outlined(80,y-8,41,43,13);poly([[39,y],[39,y+42],[53,y+31],[67,y+43],[81,y+31],[95,y+43],[108,y+30],[121,y+42],[121,y]],2);
+   poly([[43,y-2],[43,y+34],[54,y+25],[68,y+36],[81,y+25],[95,y+36],[108,y+24],[117,y+34],[117,y-2]],13);face(80,y-10,16);heart(126,y-35,11,4);
+  }else if(v===2){
+   const r=39+4*Math.sin(t);heart(80,y,r+6,2);heart(80,y,r+2,1);heart(80,y,r,3);heart(65,y-13,9,4);star(125,y-37,13,5,t);
+  }else if(v===3){
+   const xx=80+Math.round(12*Math.sin(t));line(xx-36,y+20,xx-64,y+35,5,3);line(xx-38,y+7,xx-60,y+12,3,7);star(xx,y,45,2,t*.12);star(xx,y,40,1,t*.12);star(xx,y,37,5,t*.12);face(xx,y-5,12);
+  }else if(v===4){
+   poly([[34,128],[59,64],[99,103]],2);poly([[39,122],[61,70],[93,102]],1);poly([[44,115],[63,76],[87,101]],8);line(53,98,75,105,4,5);line(60,81,86,98,3,3);
+   for(let k=0;k<11;k++){const q=(frame+k*2)%8,xx=80+Math.cos(k*2.1)*(16+q*6),yy=72-q*6+Math.sin(k*2.1)*18;star(xx,yy,4+(k%3),3+k%6,t);}
+  }else if(v===5){
+   const xx=80+Math.round(9*Math.sin(t));outlined(xx,61+bob,30,40,11);ellipse(xx-10,45+bob,8,13,4);poly([[xx-5,101+bob],[xx+6,101+bob],[xx,110+bob]],1);line(xx,110+bob,xx+5,124,1.5,1);line(xx+5,124,75,143,1.5,1);heart(125,48+bob,12,3);
+  }else if(v===6){
+   const yy=y-8;poly([[80,yy-51],[110,yy-5],[106,yy+32],[54,yy+32],[50,yy-5]],2);poly([[80,yy-45],[105,yy-4],[102,yy+26],[58,yy+26],[55,yy-4]],13);poly([[80,yy-45],[98,yy-16],[62,yy-16]],3);poly([[55,yy+6],[38,yy+32],[58,yy+27]],11);poly([[105,yy+6],[122,yy+32],[102,yy+27]],11);outlined(80,yy-3,13,13,7);poly([[65,yy+29],[95,yy+29],[80,yy+53+5*Math.sin(t*2)]],8);poly([[74,yy+29],[86,yy+29],[80,yy+43]],5);
+  }else if(v===7){
+   outlined(43,y-30,20,20,9);outlined(117,y-30,20,20,9);ellipse(43,y-30,11,11,4);ellipse(117,y-30,11,11,4);outlined(80,y,49,42,9);ellipse(80,y+12,23,16,10);face(80,y-7,17);heart(80,y+42,14,11);
+  }else if(v===8){
+   for(let k=0;k<6;k++){const a=k*Math.PI/3+t*.18;outlined(80+Math.cos(a)*31,y+Math.sin(a)*31,19,19,k%2?4:11);}
+   outlined(80,y,23,23,5);face(80,y-4,9);star(132,32,8,3,t);
+  }else if(v===9){
+   outlined(79,y,44,47,5);ellipse(102,y-13,37,38,0);star(120,y-27,16,3,t*.2);star(126,y+10,7+2*Math.sin(t),7);ellipse(62,y+10,3,5,1);ellipse(58,y+21,8,4,4);
+  }else if(v===10){
+   const lift=Math.round(7*(1+Math.sin(t)));poly([[35,y-15],[125,y-15],[125,y+47],[35,y+47]],2);poly([[40,y-10],[120,y-10],[120,y+42],[40,y+42]],3);poly([[73,y-10],[87,y-10],[87,y+42],[73,y+42]],5);
+   poly([[29,y-24-lift],[131,y-24-lift],[131,y-7-lift],[29,y-7-lift]],2);poly([[34,y-20-lift],[126,y-20-lift],[126,y-11-lift],[34,y-11-lift]],12);
+   ellipse(68,y-28-lift,15,9,5);ellipse(92,y-28-lift,15,9,5);star(80,y-49-lift,13,5,t);face(80,y+10,17);
+  }else{
+   outlined(50,y-25,20,20,6);outlined(110,y-25,20,20,6);outlined(80,y+5,48,36,6);ellipse(50,y-25,10,11,2);ellipse(110,y-25,10,11,2);ellipse(50,y-25,4,frame===5?2:7,1);ellipse(110,y-25,4,frame===5?2:7,1);ellipse(80,y+13,20,8,1);ellipse(80,y+17,10,4,4);ellipse(45,y+9,8,4,4);ellipse(115,y+9,8,4,4);heart(80,y-43,13,11);
+  }
+  for(let k=0;k<4;k++){const a=k*Math.PI/2+t*.15,xx=80+Math.cos(a)*68,yy=78+Math.sin(a)*67;star(xx,yy,3+2*(1+Math.sin(t+k)),k%2?5:3);}
+  const raw=new Uint8Array(N*(N+1));
+  for(let yy=0;yy<N;yy++)for(let xx=0;xx<N;xx++)raw[yy*(N+1)+1+xx]=p[(yy>>1)*L+(xx>>1)];
+  const zip=new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
+  const fc=new Uint8Array(26);fc.set(u32(seq++),0);fc.set(u32(N),4);fc.set(u32(N),8);fc[21]=150;fc[23]=232;fc[22]=3;
+  // Delay denominator 1000; dispose/source blend reset each full frame.
+  parts.push(...chunk("fcTL",fc));
+  if(frame===0)parts.push(...chunk("IDAT",zip));else{const fd=new Uint8Array(zip.length+4);fd.set(u32(seq++));fd.set(zip,4);parts.push(...chunk("fdAT",fd));}
+ }
+ parts.push(...chunk("IEND",new Uint8Array()));
+ const blob=new Blob(parts,{type:"image/png"});if(blob.size>512*1024)throw Error("Animated sticker too large");return blob;
 }
 async function ensureWelcomeStickerPool(env){
  if(!env.DISCORD_BOT_TOKEN||!env.DB)return;
  const now=Date.now();
- await env.DB.prepare("CREATE TABLE IF NOT EXISTS welcome_sticker_setup(id INTEGER PRIMARY KEY CHECK(id=1),lease_until INTEGER NOT NULL,status TEXT)").run();
- await env.DB.prepare("INSERT OR IGNORE INTO welcome_sticker_setup(id,lease_until,status) VALUES(1,0,'pending')").run();
- const lock=await env.DB.prepare("UPDATE welcome_sticker_setup SET lease_until=? WHERE id=1 AND lease_until<=? RETURNING id").bind(now+120000,now).first();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS animated_welcome_sticker_setup(id INTEGER PRIMARY KEY CHECK(id=1),lease_until INTEGER NOT NULL,status TEXT)").run();
+ await env.DB.prepare("INSERT OR IGNORE INTO animated_welcome_sticker_setup(id,lease_until,status) VALUES(1,0,'pending')").run();
+ const lock=await env.DB.prepare("UPDATE animated_welcome_sticker_setup SET lease_until=? WHERE id=1 AND lease_until<=? RETURNING id").bind(now+120000,now).first();
  if(!lock)return;
  let status="pending",next=now+60000;
  try{
   const list=await discordApi(env,"/guilds/"+GUILD_ID+"/stickers");
   if(list.status!==200||!Array.isArray(list.data)){status="list HTTP "+list.status;next=now+600000;return;}
-  const names=new Set(list.data.map(x=>String(x.name)));
-  const missing=WELCOME_STICKER_DESIGNS.filter(x=>!names.has(x[0]));
-  if(!missing.length){status="ready: "+list.data.length+" guild stickers";next=now+86400000;return;}
-  let added=0;
-  for(const d of missing.slice(0,3)){
-   const form=new FormData();form.set("name",d[0]);form.set("description","Shadow Syndicate welcome collection");form.set("tags",d[1]);form.set("file",await welcomeStickerPng(d),"welcome.png");
+  let all=list.data;
+  const old=all.filter(x=>OLD_WELCOME_STICKERS.has(x.name)&&x.description==="Shadow Syndicate welcome collection"&&Number(x.format_type)===1);
+  const guild=await discordApi(env,"/guilds/"+GUILD_ID);
+  const limit=({0:5,1:15,2:30,3:60})[Number(guild.data?.premium_tier)]||5;
+  const missing=WELCOME_STICKER_DESIGNS.filter(d=>!all.some(x=>x.name===d[0]&&[2,3,4].includes(Number(x.format_type))));
+  let added=0,removed=0;
+  // Install a replacement before deleting old assets whenever space permits.
+  for(const d of missing.slice(0,2)){
+   if(all.length>=limit){
+    const victim=old.shift();if(!victim){status="Sticker capacity reached; animated "+all.filter(x=>ANIMATED_WELCOME_NAMES.has(x.name)&&[2,3,4].includes(Number(x.format_type))).length;next=now+3600000;return;}
+    const del=await discordApi(env,"/guilds/"+GUILD_ID+"/stickers/"+victim.id,"DELETE");
+    if(![200,204,404].includes(del.status)){status="delete HTTP "+del.status;return;}
+    all=all.filter(x=>x.id!==victim.id);removed++;
+   }
+   const form=new FormData();form.set("name",d[0]);form.set("description","Shadow Syndicate animated welcome collection");form.set("tags",d[1]);form.set("file",await welcomeStickerApng(d),"welcome.png");
    const response=await fetch("https://discord.com/api/v10/guilds/"+GUILD_ID+"/stickers",{method:"POST",headers:{Authorization:"Bot "+env.DISCORD_BOT_TOKEN},body:form,signal:AbortSignal.timeout(10000)});
    const data=await response.json().catch(()=>({}));
-   if(!response.ok){status="create HTTP "+response.status+" / "+String(data.code||"")+" "+String(data.message||"").slice(0,120);next=now+(response.status===429?Math.max(60000,1000*Number(data.retry_after||60)):3600000);return;}
-   added++;celebrationStickerCache=null;
+   if(!response.ok||Number(data.format_type)!==2){status="create HTTP "+response.status+" / format "+String(data.format_type||"")+" "+String(data.message||"").slice(0,120);next=now+(response.status===429?Math.max(60000,1000*Number(data.retry_after||60)):600000);return;}
+   all.push(data);added++;celebrationStickerCache=null;
+   const victim=old.shift();if(victim){const del=await discordApi(env,"/guilds/"+GUILD_ID+"/stickers/"+victim.id,"DELETE");if([200,204,404].includes(del.status)){all=all.filter(x=>x.id!==victim.id);removed++;}else{status="delete HTTP "+del.status;return;}}
   }
-  status="added "+added+"; guild total "+(list.data.length+added);
+  if(!missing.length){for(const victim of old){const del=await discordApi(env,"/guilds/"+GUILD_ID+"/stickers/"+victim.id,"DELETE");if(![200,204,404].includes(del.status)){status="delete HTTP "+del.status;return;}removed++;}status="ready: "+WELCOME_STICKER_DESIGNS.length+" animated stickers; old static removed";next=now+86400000;}
+  else status="added "+added+" animated; removed "+removed+" static; animated total "+all.filter(x=>ANIMATED_WELCOME_NAMES.has(x.name)&&Number(x.format_type)===2).length;
  }catch(e){status=String(e).slice(0,200);next=now+600000;}
- finally{await env.DB.prepare("UPDATE welcome_sticker_setup SET lease_until=?,status=? WHERE id=1").bind(next,status).run();}
+ finally{await env.DB.prepare("UPDATE animated_welcome_sticker_setup SET lease_until=?,status=? WHERE id=1").bind(next,status).run();}
 }
 
 async function currentCelebrationStickers(env){
  if(celebrationStickerCache&&Date.now()-celebrationStickerCacheAt<60000)return celebrationStickerCache;
  const result=await discordApi(env,"/guilds/"+GUILD_ID+"/stickers");
  if(result.status!==200||!Array.isArray(result.data)){celebrationStickerCache=[];celebrationStickerCacheAt=Date.now();return []}
- const all=result.data.filter(item=>item?.id&&item.available!==false);
+ const all=result.data.filter(item=>item?.id&&item.available!==false&&!OLD_WELCOME_STICKERS.has(item.name));
  const festive=all.filter(item=>/^Syndicate |celebr|birthday|welcome|party|confetti|congrats|congrat|cake|yay|hype|dance|wave|hello|cheer|sparkle/i.test(String(item.name||"")+" "+String(item.tags||"")));
  celebrationStickerCache=festive.length?festive:all;
  celebrationStickerCacheAt=Date.now();
  return celebrationStickerCache;
 }
 async function nextCelebrationSticker(env,scope){
- const stickers=await currentCelebrationStickers(env);
+ const available=await currentCelebrationStickers(env);
+ const stickers=scope==="welcome"?available.filter(x=>[2,3,4].includes(Number(x.format_type))):available;
  if(!stickers.length){console.warn("no available guild stickers for celebration",scope);return null;}
  const ids=stickers.map(item=>String(item.id));
  return nextCelebrationItem(env,"sticker:"+scope,ids);
@@ -1202,24 +1244,27 @@ async function postCelebrationReply(i,env,{scope,targetId,actorId}){
  if(!(claim?.meta?.changes>0))return reply("You already sent a sticker for this welcome.");
  try{
   if(scope==="welcome"){
-   const stickers=await currentCelebrationStickers(env);
+   await env.DB.prepare("CREATE TABLE IF NOT EXISTS welcome_message_sequence(id INTEGER PRIMARY KEY CHECK(id=1),cursor INTEGER NOT NULL)").run();
+   await env.DB.prepare("INSERT OR IGNORE INTO welcome_message_sequence(id,cursor) VALUES(1,-1)").run();
+   const row=await env.DB.prepare("UPDATE welcome_message_sequence SET cursor=cursor+1 WHERE id=1 RETURNING cursor").first();
+   const endings=["Make yourself at home!","We're excited to have you with us.","Hope you find some great friends here.","Glad you're part of the crew!","Here's to good chats and great memories.","There's always room for another friend here.","Enjoy exploring the server!","Hope your time here is full of good vibes.","We're looking forward to getting to know you.","May your next auction be a lucky one!","Come say hi whenever you're ready.","The community is better with you in it.","Hope you feel right at home.","Can't wait to see you around!","Welcome aboard, and enjoy the adventure.","Here's to your next great find!"];
+   const cursor=Number(row.cursor),template=CELEBRATION_WELCOME_PROMPTS[cursor%CELEBRATION_WELCOME_PROMPTS.length],ending=endings[Math.floor(cursor/CELEBRATION_WELCOME_PROMPTS.length)%endings.length];
+   const content=template.replaceAll("{actor}","<@"+actorId+">").replaceAll("{target}","<@"+targetId+">")+" "+ending;
+   const stickers=(await currentCelebrationStickers(env)).filter(x=>[2,3,4].includes(Number(x.format_type)));
    const tried=new Set();
-   const base={message_reference:{message_id:sourceId,channel_id:String(i.channel_id)},allowed_mentions:{parse:[],replied_user:false}};
+   const base={content,message_reference:{message_id:sourceId,channel_id:String(i.channel_id)},allowed_mentions:{parse:[],replied_user:false}};
    for(let attempt=0;attempt<Math.min(3,stickers.length);attempt++){
     const sticker=await nextCelebrationSticker(env,"welcome");
     if(!sticker||tried.has(sticker))continue;
     tried.add(sticker);
     const posted=await discordApi(env,"/channels/"+i.channel_id+"/messages","POST",{...base,sticker_ids:[String(sticker)]});
-    if([200,201].includes(posted.status)&&posted.data?.id)return reply("Sticker sent!");
+    if([200,201].includes(posted.status)&&posted.data?.id)return reply("Your welcome was sent!");
     console.warn("welcome sticker rejected",posted.status,posted.data?.code);
     if(posted.status===429||posted.status>=500)break;
    }
-   const template=await nextCelebrationItem(env,"prompts:welcome",CELEBRATION_WELCOME_PROMPTS);
-   const actorLabel=String(i.member?.user?.global_name||i.member?.user?.username||i.user?.global_name||i.user?.username||"A friend");
-   const content=template.replaceAll("{actor}",actorLabel).replaceAll("{target}","<@"+targetId+">");
-   const posted=await discordApi(env,"/channels/"+i.channel_id+"/messages","POST",{...base,content});
+   const posted=await discordApi(env,"/channels/"+i.channel_id+"/messages","POST",base);
    if(![200,201].includes(posted.status)||!posted.data?.id)throw Error("Welcome reply failed HTTP "+posted.status);
-   return reply("Welcome greeting sent!");
+   return reply("Your welcome greeting was sent!");
   }
   const template=await nextCelebrationItem(env,"prompts:"+scope,CELEBRATION_BIRTHDAY_PROMPTS);
   const actorLabel=String(i.member?.user?.global_name||i.member?.user?.username||i.user?.global_name||i.user?.username||"A friend");
