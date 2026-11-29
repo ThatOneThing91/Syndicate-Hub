@@ -1,0 +1,66 @@
+name: Script release notifications
+on:
+  push:
+    branches: [main]
+    paths: [StorageHunters]
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: syndicate-script-release
+  cancel-in-progress: false
+jobs:
+  announce:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read version and notify Syndicate Hub
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, re, json, base64, subprocess, urllib.request, urllib.parse, time
+          before, after = os.environ['BEFORE'], os.environ['AFTER']
+          def git(*args):
+              return subprocess.check_output(['git', *args])
+          def version(commit):
+              raw = git('show', commit + ':StorageHunters')
+              m = re.search(rb"local __parts=\{([\s\S]*?)\n\}", raw)
+              if m:
+                  data = base64.b64decode(b''.join(re.findall(rb'"([A-Za-z0-9+/=]+)"', m[1])))
+                  key = b'SYNDICATE40'
+                  raw = bytes((b-key[i%len(key)]-(i+1)%251)%256 for i,b in enumerate(data))
+              match = re.search(rb"local HUB_VERSION\s*=\s*['\"]([0-9]+\.[0-9]+(?:\.[0-9]+)?)['\"]",raw)
+              if not match:
+                  raise ValueError("Hub version not found")
+              return match[1].decode()
+          previous, current = version(before), version(after)
+          if previous == current:
+              print("No version change.")
+              raise SystemExit(0)
+          message = git('log','-1','--format=%B',after).decode().strip()
+          explicit = re.search(r'^Release:\s*(.+)$',message,re.M)
+          summary = explicit[1] if explicit else message.splitlines()[0]
+          summary = re.sub(r'\s*\(?v?\d+\.\d+(?:\.\d+)?\)?\s*$','',summary).strip(' -–:;')
+          if not summary:
+              summary = 'Script improvements.'
+          summary = summary[:299].rstrip('. ') + '.'
+          url = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&audience=' + urllib.parse.quote('syndicate-release-notifications')
+          req = urllib.request.Request(url, headers={'Authorization':'Bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+          token = json.load(urllib.request.urlopen(req,timeout=15))['value']
+          payload = json.dumps({'version':current,'previous':previous,'summary':summary,'commit':after}).encode()
+          request = urllib.request.Request('https://syndicate-discord.syndicate-hub.workers.dev/internal/script-release',data=payload,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},method='POST')
+          for attempt in range(3):
+              try:
+                  with urllib.request.urlopen(request,timeout=20) as response:
+                      print('Release accepted:',response.status)
+                  break
+              except Exception:
+                  if attempt == 2: raise
+                  time.sleep(2**attempt)
+          PY
