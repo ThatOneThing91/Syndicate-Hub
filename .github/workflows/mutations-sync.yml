@@ -137,6 +137,13 @@ jobs:
                   print("MODULE_DIAGNOSTIC_END", page_name)
               except Exception as exc:
                   print("MODULE_DIAGNOSTIC_ERROR", page_name, str(exc)[:200])
+          event_req = urllib.request.Request("https://bloxdex.gg/games/storage-hunters-open-world", headers={"User-Agent": user_agent})
+          with urllib.request.urlopen(event_req, timeout=20) as response:
+              event_html = response.read().decode("utf-8", "replace")
+          event_text = re.sub(r"\\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", event_html)))
+          print("EVENT_FEED_DIAGNOSTIC_BEGIN")
+          print(event_text[:12000])
+          print("EVENT_FEED_DIAGNOSTIC_END")
           rows = parse_mutations(source)
           token_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
           separator = "&" if "?" in token_url else "?"
