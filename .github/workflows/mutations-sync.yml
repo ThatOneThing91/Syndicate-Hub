@@ -1,0 +1,150 @@
+name: Sync Storage Hunters mutations
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/mutations-sync.yml
+  schedule:
+    - cron: "13 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: syndicate-mutations-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch Fandom mutation table and update Discord
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          OIDC_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
+          OIDC_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import html, json, os, re, urllib.parse, urllib.request
+
+          wiki_url = "https://storagehunters.fandom.com/wiki/Mutations"
+          api = "https://storagehunters.fandom.com/api.php"
+          user_agent = "Mozilla/5.0 (compatible; SyndicateHubMutationSync/1.0; +https://github.com/ThatOneThing91/Syndicate-Hub)"
+
+          def fetch_json(params):
+              url = api + "?" + urllib.parse.urlencode(params)
+              req = urllib.request.Request(url, headers={
+                  "User-Agent": user_agent,
+                  "Accept": "application/json",
+                  "Accept-Language": "en-US,en;q=0.9",
+              })
+              with urllib.request.urlopen(req, timeout=25) as response:
+                  return json.loads(response.read().decode("utf-8"))
+
+          def get_wikitext():
+              attempts = [
+                  {"action": "parse", "page": "Mutations", "prop": "wikitext", "format": "json", "formatversion": "2"},
+                  {"action": "query", "titles": "Mutations", "prop": "revisions", "rvprop": "content", "rvslots": "main", "format": "json", "formatversion": "2"},
+              ]
+              errors = []
+              for params in attempts:
+                  try:
+                      data = fetch_json(params)
+                      parsed = data.get("parse", {})
+                      content = parsed.get("wikitext")
+                      if isinstance(content, dict):
+                          content = content.get("*")
+                      if isinstance(content, str) and content:
+                          return content
+                      pages = data.get("query", {}).get("pages", [])
+                      if isinstance(pages, dict):
+                          pages = list(pages.values())
+                      for page in pages:
+                          revisions = page.get("revisions", [])
+                          if revisions:
+                              slot = revisions[0].get("slots", {}).get("main", {})
+                              content = slot.get("content", slot.get("*"))
+                              if isinstance(content, str) and content:
+                                  return content
+                      errors.append("API response had no page text")
+                  except Exception as exc:
+                      errors.append(str(exc)[:180])
+              raise RuntimeError("Fandom fetch failed: " + "; ".join(errors))
+
+          def clean(value):
+              value = re.sub(r"<!--.*?-->", " ", value, flags=re.S)
+              value = re.sub(r"<ref[^>]*>.*?</ref>", " ", value, flags=re.I | re.S)
+              value = re.sub(r"\[\[([^|\]]+)\|([^\]]+)\]\]", r"\2", value)
+              value = re.sub(r"\[\[([^\]]+)\]\]", r"\1", value)
+              value = re.sub(r"\[[^\s\]]+\s+([^\]]+)\]", r"\1", value)
+              value = re.sub(r"\{\{[^{}]*\}\}", " ", value)
+              value = re.sub(r"<[^>]+>", " ", value)
+              value = value.replace("''", "")
+              return re.sub(r"\s+", " ", html.unescape(value)).strip()
+
+          def parse_mutations(source):
+              tables = re.findall(r"\{\|[\s\S]*?\|\}", source)
+              table = next((candidate for candidate in tables
+                            if re.search(r"mutation", candidate, re.I)
+                            and re.search(r"multiplier", candidate, re.I)), None)
+              if not table:
+                  raise RuntimeError("Could not find the Fandom mutation multiplier table")
+              unavailable = re.compile(r"\b(unobtainable|unavailable|not obtainable|not available|removed|retired|disabled|inactive|event ended|ended)\b", re.I)
+              rows = []
+              seen = set()
+              for block in re.split(r"(?m)^\s*\|-\s*$", table):
+                  cells = []
+                  for line in block.splitlines():
+                      line = line.strip()
+                      if not line.startswith("|") or line.startswith("|}"):
+                          continue
+                      cell_line = re.sub(r"^\|+\s*", "", line)
+                      cells.extend(re.split(r"\s*\|\|\s*", cell_line))
+                  if len(cells) < 2:
+                      continue
+                  name, multiplier = clean(cells[0]), clean(cells[1])
+                  if not name or not multiplier or re.fullmatch(r"(mutation|name)", name, re.I) or re.search(r"multiplier", name, re.I):
+                      continue
+                  if name.lower() == "black" or unavailable.search(multiplier + " " + " ".join(cells[2:])):
+                      continue
+                  if multiplier.lower() in ("unknown", "tba", "n/a"):
+                      multiplier = "?"
+                  key = re.sub(r"[^a-z0-9]+", "", name.lower())
+                  if key and key not in seen:
+                      seen.add(key)
+                      rows.append({"name": name, "multiplier": multiplier})
+              rows.sort(key=lambda item: (float(re.match(r"\s*([0-9]+(?:\.[0-9]+)?)", item["multiplier"]).group(1))
+                                          if re.match(r"\s*([0-9]+(?:\.[0-9]+)?)", item["multiplier"]) else 1e9,
+                                          item["name"].lower()))
+              if not rows:
+                  raise RuntimeError("Fandom returned no available mutation rows")
+              return rows
+
+          rows = parse_mutations(get_wikitext())
+          token_url = os.environ["OIDC_URL"]
+          separator = "&" if "?" in token_url else "?"
+          token_request = urllib.request.Request(
+              token_url + separator + urllib.parse.urlencode({"audience": "syndicate-mutation-sync"}),
+              headers={"Authorization": "Bearer " + os.environ["OIDC_TOKEN"]},
+          )
+          with urllib.request.urlopen(token_request, timeout=15) as response:
+              oidc = json.load(response)["value"]
+
+          payload = json.dumps({
+              "mutations": rows,
+              "source": wiki_url,
+              "commit": os.environ["GITHUB_SHA"],
+          }).encode("utf-8")
+          request = urllib.request.Request(
+              "https://syndicate-discord.syndicate-hub.workers.dev/internal/mutations-sync",
+              data=payload,
+              headers={"Authorization": "Bearer " + oidc, "Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(request, timeout=25) as response:
+              print("Mutation reference sync accepted:", response.status, "rows:", len(rows))
+          PY
