@@ -170,7 +170,7 @@ jobs:
                       multiplier = raw_value or "?"
                       if multiplier.lower() in ("unknown", "tba", "n/a"):
                           multiplier = "?"
-                      if multiplier and not multiplier.endswith("x") and multiplier != "?":
+                      if multiplier and not multiplier.endswith("x") and multiplier != "?" and "%" not in multiplier:
                           multiplier += "x"
                       sort_value = 1e9
 
