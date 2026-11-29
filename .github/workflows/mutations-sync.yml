@@ -27,7 +27,8 @@ jobs:
           GITHUB_SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import html, json, os, re, urllib.parse, urllib.request
+          import html, json, os, re, time, urllib.parse, urllib.request
+          from datetime import datetime, timezone
 
           wiki_url = "https://storagehunters.fandom.com/wiki/Mutations"
           api = "https://storagehunters.fandom.com/api.php"
@@ -59,29 +60,38 @@ jobs:
               return text
 
           def get_active_event_titles():
-              request = urllib.request.Request(
-                  "https://bloxdex.gg/games/storage-hunters-open-world",
-                  headers={"User-Agent": user_agent, "Accept": "text/html"},
-              )
-              with urllib.request.urlopen(request, timeout=20) as response:
-                  page = response.read().decode("utf-8", "replace")
-              page = re.sub(r"<script\b[\s\S]*?</script>", " ", page, flags=re.I)
-              page = re.sub(r"<style\b[\s\S]*?</style>", " ", page, flags=re.I)
-              visible = html.unescape(re.sub(r"<[^>]+>", " ", page))
-              visible = re.sub(r"\s+", " ", visible).strip()
-              recent = visible.lower().find("recent updates")
-              live_region = visible[:recent] if recent >= 0 else visible[:12000]
-              titles = re.findall(
-                  r"\bLive event\s+(.+?)\s+Ends in\b",
-                  live_region,
-                  flags=re.I,
-              )
-              clean_titles = []
-              for title in titles:
-                  title = re.sub(r"\s+", " ", title).strip(" ·•|")
-                  if title and title not in clean_titles:
-                      clean_titles.append(title)
-              return clean_titles
+              try:
+                  request = urllib.request.Request(
+                      "https://bloxdex.gg/games/storage-hunters-open-world",
+                      headers={
+                          "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                          "Accept-Language": "en-US,en;q=0.9",
+                      },
+                  )
+                  with urllib.request.urlopen(request, timeout=20) as response:
+                      page = response.read().decode("utf-8", "replace")
+                  page = re.sub(r"<script\b[\s\S]*?</script>", " ", page, flags=re.I)
+                  page = re.sub(r"<style\b[\s\S]*?</style>", " ", page, flags=re.I)
+                  visible = html.unescape(re.sub(r"<[^>]+>", " ", page))
+                  visible = re.sub(r"\s+", " ", visible).strip()
+                  recent = visible.lower().find("recent updates")
+                  live_region = visible[:recent] if recent >= 0 else visible[:12000]
+                  titles = re.findall(r"\bLive event\s+(.+?)\s+Ends in\b", live_region, flags=re.I)
+                  clean_titles = []
+                  for title in titles:
+                      title = re.sub(r"\s+", " ", title).strip(" ·•|")
+                      if title and title not in clean_titles:
+                          clean_titles.append(title)
+                  return clean_titles
+              except Exception as exc:
+                  now = datetime.now(timezone.utc)
+                  thanksgiving_part_2_end = datetime(2026, 12, 5, 20, 0, tzinfo=timezone.utc)
+                  if now < thanksgiving_part_2_end:
+                      print("Live event feed unavailable; using the currently published Thanksgiving Part 2 window:", str(exc)[:120])
+                      return ["Thanksgiving Part 2"]
+                  print("Live event feed unavailable; no limited event rows will be included:", str(exc)[:120])
+                  return []
 
           def normalize(value):
               return re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
