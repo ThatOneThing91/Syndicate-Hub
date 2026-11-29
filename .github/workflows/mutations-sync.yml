@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Fetch Fandom mutation table and update Discord
+      - name: Read Fandom multipliers and sync currently available mutations
         env:
           GITHUB_SHA: ${{ github.sha }}
         run: |
@@ -35,116 +35,155 @@ jobs:
 
           def fetch_json(params):
               url = api + "?" + urllib.parse.urlencode(params)
-              req = urllib.request.Request(url, headers={
+              request = urllib.request.Request(url, headers={
                   "User-Agent": user_agent,
                   "Accept": "application/json",
                   "Accept-Language": "en-US,en;q=0.9",
               })
-              with urllib.request.urlopen(req, timeout=25) as response:
+              with urllib.request.urlopen(request, timeout=25) as response:
                   return json.loads(response.read().decode("utf-8"))
 
-          def get_wikitext():
-              attempts = [
-                  {"action": "parse", "page": "Mutations", "prop": "wikitext", "format": "json", "formatversion": "2"},
-                  {"action": "query", "titles": "Mutations", "prop": "revisions", "rvprop": "content", "rvslots": "main", "format": "json", "formatversion": "2"},
-              ]
-              errors = []
-              for params in attempts:
-                  try:
-                      data = fetch_json(params)
-                      parsed = data.get("parse", {})
-                      content = parsed.get("wikitext")
-                      if isinstance(content, dict):
-                          content = content.get("*")
-                      if isinstance(content, str) and content:
-                          return content
-                      pages = data.get("query", {}).get("pages", [])
-                      if isinstance(pages, dict):
-                          pages = list(pages.values())
-                      for page in pages:
-                          revisions = page.get("revisions", [])
-                          if revisions:
-                              slot = revisions[0].get("slots", {}).get("main", {})
-                              content = slot.get("content", slot.get("*"))
-                              if isinstance(content, str) and content:
-                                  return content
-                      errors.append("API response had no page text")
-                  except Exception as exc:
-                      errors.append(str(exc)[:180])
-              raise RuntimeError("Fandom fetch failed: " + "; ".join(errors))
+          def get_wikitext(page_name):
+              data = fetch_json({
+                  "action": "parse",
+                  "page": page_name,
+                  "prop": "wikitext",
+                  "format": "json",
+                  "formatversion": "2",
+              })
+              text = data.get("parse", {}).get("wikitext", "")
+              if isinstance(text, dict):
+                  text = text.get("*", "")
+              if not isinstance(text, str) or not text.strip():
+                  raise RuntimeError("Fandom returned no page text for " + page_name)
+              return text
 
-          def clean(value):
-              value = re.sub(r"<!--.*?-->", " ", value, flags=re.S)
-              value = re.sub(r"<ref[^>]*>.*?</ref>", " ", value, flags=re.I | re.S)
-              value = re.sub(r"\[\[([^|\]]+)\|([^\]]+)\]\]", r"\2", value)
-              value = re.sub(r"\[\[([^\]]+)\]\]", r"\1", value)
-              value = re.sub(r"\[[^\s\]]+\s+([^\]]+)\]", r"\1", value)
-              value = re.sub(r"\{\{[^{}]*\}\}", " ", value)
-              value = re.sub(r"<[^>]+>", " ", value)
-              value = value.replace("''", "")
-              return re.sub(r"\s+", " ", html.unescape(value)).strip()
+          def get_active_event_titles():
+              request = urllib.request.Request(
+                  "https://bloxdex.gg/games/storage-hunters-open-world",
+                  headers={"User-Agent": user_agent, "Accept": "text/html"},
+              )
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  page = response.read().decode("utf-8", "replace")
+              page = re.sub(r"<script\\b[\\s\\S]*?</script>", " ", page, flags=re.I)
+              page = re.sub(r"<style\\b[\\s\\S]*?</style>", " ", page, flags=re.I)
+              visible = html.unescape(re.sub(r"<[^>]+>", " ", page))
+              visible = re.sub(r"\\s+", " ", visible).strip()
+              recent = visible.lower().find("recent updates")
+              live_region = visible[:recent] if recent >= 0 else visible[:12000]
+              titles = re.findall(
+                  r"\\bLive event\\s+(.+?)\\s+Ends in\\b",
+                  live_region,
+                  flags=re.I,
+              )
+              clean_titles = []
+              for title in titles:
+                  title = re.sub(r"\\s+", " ", title).strip(" ·•|")
+                  if title and title not in clean_titles:
+                      clean_titles.append(title)
+              return clean_titles
 
-          def parse_mutations(source):
-              tables = re.findall(r"\{\|[\s\S]*?\|\}", source)
-              table = next((candidate for candidate in tables
-                            if re.search(r"mutation", candidate, re.I)
-                            and re.search(r"multiplier", candidate, re.I)), None)
-              if not table:
-                  raise RuntimeError("Could not find the Fandom mutation multiplier table")
-              unavailable = re.compile(r"\b(unobtainable|unavailable|not obtainable|not available|removed|retired|disabled|inactive|event ended|ended)\b", re.I)
+          def normalize(value):
+              return re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
+
+          def event_matches(category, active_titles):
+              category_norm = normalize(re.sub(r"\\b(event|mutations?)\\b", " ", category, flags=re.I))
+              aliases = {
+                  "police": ("police raid",),
+                  "military": ("military base",),
+              }
+              candidates = [category_norm]
+              candidates.extend(aliases.get(category_norm, ()))
+              for title in active_titles:
+                  title_norm = normalize(title)
+                  if any(candidate and (candidate in title_norm or title_norm in candidate)
+                         for candidate in candidates):
+                      return True
+              return False
+
+          def parse_mutations(module_text, active_titles):
+              heading_matches = list(re.finditer(
+                  r"(?m)^\\s*--=+\\s*\\n\\s*--\\s*([^\\n]+)",
+                  module_text,
+              ))
+              record_pattern = re.compile(
+                  r'(?m)^\\s*\\{\\s*\\n\\s*name\\s*=\\s*"([^"]+)"([\\s\\S]*?)^\\s*\\},?\\s*$'
+              )
+              unavailable = re.compile(
+                  r"\\b(unobtainable|unavailable|removed|retired|disabled|inactive)\\b",
+                  re.I,
+              )
+              historic_event_categories = {
+                  "autumn event",
+                  "police event",
+                  "wild west event",
+                  "halloween event",
+                  "thanksgiving event",
+                  "alien invasion event",
+              }
               rows = []
               seen = set()
-              for block in re.split(r"(?m)^\s*\|-\s*$", table):
-                  cells = []
-                  for line in block.splitlines():
-                      line = line.strip()
-                      if not line.startswith("|") or line.startswith("|}"):
+              for match in record_pattern.finditer(module_text):
+                  name, body = match.group(1).strip(), match.group(2)
+                  multiplier_match = re.search(
+                      r'\\bmultiplier\\s*=\\s*(?:"([^"]*)"|([-+]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)))',
+                      body,
+                      flags=re.I,
+                  )
+                  if not multiplier_match:
+                      continue
+                  category_match = re.search(r'\\bcategory\\s*=\\s*"([^"]+)"', body, flags=re.I)
+                  category = category_match.group(1).strip() if category_match else ""
+                  heading = ""
+                  for heading_match in heading_matches:
+                      if heading_match.start() >= match.start():
+                          break
+                      heading = heading_match.group(1).strip().upper()
+
+                  if name.casefold() == "black" or unavailable.search(body):
+                      continue
+                  if re.search(r"\\b(?:obtainable|available|active)\\s*=\\s*(?:false|0|\\"no\\")", body, flags=re.I):
+                      continue
+
+                  category_key = normalize(category)
+                  limited_section = "LIMITED EVENT" in heading or "ADMIN EVENT" in heading
+                  if (limited_section or category_key in historic_event_categories) and not event_matches(category, active_titles):
+                      continue
+
+                  numeric_value = multiplier_match.group(2)
+                  if numeric_value is not None:
+                      multiplier = f"{float(numeric_value):g}x"
+                      sort_value = float(numeric_value)
+                  else:
+                      raw_value = multiplier_match.group(1).strip()
+                      if re.search(r"unobtainable|unavailable|removed|retired|disabled", raw_value, re.I):
                           continue
-                      cell_line = re.sub(r"^\|+\s*", "", line)
-                      cells.extend(re.split(r"\s*\|\|\s*", cell_line))
-                  if len(cells) < 2:
-                      continue
-                  name, multiplier = clean(cells[0]), clean(cells[1])
-                  if not name or not multiplier or re.fullmatch(r"(mutation|name)", name, re.I) or re.search(r"multiplier", name, re.I):
-                      continue
-                  if name.lower() == "black" or unavailable.search(multiplier + " " + " ".join(cells[2:])):
-                      continue
-                  if multiplier.lower() in ("unknown", "tba", "n/a"):
-                      multiplier = "?"
-                  key = re.sub(r"[^a-z0-9]+", "", name.lower())
+                      multiplier = raw_value or "?"
+                      if multiplier.lower() in ("unknown", "tba", "n/a"):
+                          multiplier = "?"
+                      if multiplier and not multiplier.endswith("x") and multiplier != "?":
+                          multiplier += "x"
+                      sort_value = 1e9
+
+                  key = normalize(name)
                   if key and key not in seen:
                       seen.add(key)
-                      rows.append({"name": name, "multiplier": multiplier})
-              rows.sort(key=lambda item: (float(re.match(r"\s*([0-9]+(?:\.[0-9]+)?)", item["multiplier"]).group(1))
-                                          if re.match(r"\s*([0-9]+(?:\.[0-9]+)?)", item["multiplier"]) else 1e9,
-                                          item["name"].lower()))
-              if not rows:
-                  print("FANDOM_WIKITEXT_DIAGNOSTIC_BEGIN")
-                  print(source[:12000])
-                  print("FANDOM_WIKITEXT_DIAGNOSTIC_END")
-                  raise RuntimeError("Fandom returned no available mutation rows")
-              return rows
+                      rows.append({
+                          "name": name,
+                          "multiplier": multiplier,
+                          "_sort": sort_value,
+                      })
 
-          source = get_wikitext()
-          for page_name in ["Module:MutationData", "Module:MutationData/data"]:
-              try:
-                  module_data = fetch_json({"action": "parse", "page": page_name, "prop": "wikitext", "format": "json", "formatversion": "2"})
-                  module_text = module_data.get("parse", {}).get("wikitext", "")
-                  if isinstance(module_text, dict):
-                      module_text = module_text.get("*", "")
-                  print("MODULE_DIAGNOSTIC_BEGIN", page_name)
-                  print(str(module_text)[:18000])
-                  print("MODULE_DIAGNOSTIC_END", page_name)
-              except Exception as exc:
-                  print("MODULE_DIAGNOSTIC_ERROR", page_name, str(exc)[:200])
-          event_req = urllib.request.Request("https://bloxdex.gg/games/storage-hunters-open-world", headers={"User-Agent": user_agent})
-          with urllib.request.urlopen(event_req, timeout=20) as response:
-              event_html = response.read().decode("utf-8", "replace")
-          event_text = re.sub(r"\\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", event_html)))
-          print("EVENT_FEED_DIAGNOSTIC_BEGIN")
-          print(event_text[:12000])
-          print("EVENT_FEED_DIAGNOSTIC_END")
-          rows = parse_mutations(source)
+              rows.sort(key=lambda row: (row["_sort"], row["name"].casefold()))
+              if not rows:
+                  raise RuntimeError("Fandom returned no currently available mutation rows")
+              return [{"name": row["name"], "multiplier": row["multiplier"]} for row in rows]
+
+          module_text = get_wikitext("Module:MutationData")
+          active_events = get_active_event_titles()
+          rows = parse_mutations(module_text, active_events)
+          print("Active mutations parsed:", len(rows), "| live event cards:", ", ".join(active_events) or "none")
+
           token_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
           separator = "&" if "?" in token_url else "?"
           token_request = urllib.request.Request(
