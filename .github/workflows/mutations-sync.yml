@@ -125,7 +125,19 @@ jobs:
                   raise RuntimeError("Fandom returned no available mutation rows")
               return rows
 
-          rows = parse_mutations(get_wikitext())
+          source = get_wikitext()
+          for page_name in ["Module:MutationData", "Module:MutationData/data"]:
+              try:
+                  module_data = fetch_json({"action": "parse", "page": page_name, "prop": "wikitext", "format": "json", "formatversion": "2"})
+                  module_text = module_data.get("parse", {}).get("wikitext", "")
+                  if isinstance(module_text, dict):
+                      module_text = module_text.get("*", "")
+                  print("MODULE_DIAGNOSTIC_BEGIN", page_name)
+                  print(str(module_text)[:18000])
+                  print("MODULE_DIAGNOSTIC_END", page_name)
+              except Exception as exc:
+                  print("MODULE_DIAGNOSTIC_ERROR", page_name, str(exc)[:200])
+          rows = parse_mutations(source)
           token_url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
           separator = "&" if "?" in token_url else "?"
           token_request = urllib.request.Request(
