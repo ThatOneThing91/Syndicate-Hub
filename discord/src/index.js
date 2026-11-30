@@ -4685,26 +4685,24 @@ async function moveMutationsChannelBelowRules(env){
   const category=list.data.find(c=>c.type===4&&norm(c.name)==="welcome-to-the-society");
   if(!category)throw Error("Could not find the Welcome to the Society category.");
   const children=list.data.filter(c=>c.type!==4&&String(c.parent_id||"")===String(category.id)).sort((a,b)=>Number(a.position||0)-Number(b.position||0)||String(a.id).localeCompare(String(b.id)));
-  const ruleCandidates=list.data.filter(c=>c.type!==4&&norm(c.name).includes("rule"));
-  const guildInfo=await discordApi(env,"/guilds/"+GUILD_ID);
-  const configuredRuleId=guildInfo.status===200?String(guildInfo.data?.rules_channel_id||""):"";
-  const rules=children.find(c=>norm(c.name)==="rules")||children.find(c=>norm(c.name).includes("rule"))||children.find(c=>String(c.id)===configuredRuleId);
-  const configuredRule=ruleCandidates.find(c=>String(c.id)===configuredRuleId)||list.data.find(c=>String(c.id)===configuredRuleId);
-  if(!rules)throw Error("Could not find the rules channel in Welcome to the Society; category channels: "+children.map(c=>String(c.name||"")).join(", ").slice(0,350)+"; server rules: "+(configuredRule?String(configuredRule.name||"")+" (in "+String(list.data.find(p=>String(p.id)===String(configuredRule.parent_id))?.name||"uncategorized")+")":(configuredRuleId||"not configured"))+"; named candidates: "+ruleCandidates.map(c=>String(c.name||"")+" (in "+String(list.data.find(p=>String(p.id)===String(c.parent_id))?.name||"uncategorized")+")").join("; ").slice(0,350)+".");
+  const rules=children.find(c=>norm(c.name)==="rules")||children.find(c=>norm(c.name).includes("rule"));
   const withoutMutation=children.filter(c=>String(c.id)!==String(channel.id));
-  const ruleIndex=withoutMutation.findIndex(c=>String(c.id)===String(rules.id));
-  if(ruleIndex<0)throw Error("Could not place mutations below rules.");
-  const ordered=[...withoutMutation.slice(0,ruleIndex+1),channel,...withoutMutation.slice(ruleIndex+1)];
-  const desiredPosition=Number(rules.position||0)+1;
+  const anchor=rules||withoutMutation[withoutMutation.length-1];
+  if(!anchor)throw Error("The Welcome to the Society category has no channel to place mutations after.");
+  const anchorIndex=withoutMutation.findIndex(c=>String(c.id)===String(anchor.id));
+  if(anchorIndex<0)throw Error("Could not resolve the mutations channel placement point.");
+  const ordered=[...withoutMutation.slice(0,anchorIndex+1),channel,...withoutMutation.slice(anchorIndex+1)];
+  const desiredPosition=Number(anchor.position||0)+1;
   const changes=[{id:String(channel.id),parent_id:String(category.id),position:desiredPosition,lock_permissions:true}];
   let previousPosition=desiredPosition;
-  for(const sibling of ordered.slice(ruleIndex+2)){
+  for(const sibling of ordered.slice(anchorIndex+2)){
    const oldPosition=Number(sibling.position||0),newPosition=Math.max(oldPosition,previousPosition+1);
    if(newPosition!==oldPosition)changes.push({id:String(sibling.id),position:newPosition});
    previousPosition=newPosition;
   }
   const currentIndex=children.findIndex(c=>String(c.id)===String(channel.id));
-  const alreadyPlaced=String(channel.parent_id||"")===String(category.id)&&currentIndex===children.findIndex(c=>String(c.id)===String(rules.id))+1;
+  const anchorCurrentIndex=children.findIndex(c=>String(c.id)===String(anchor.id));
+  const alreadyPlaced=String(channel.parent_id||"")===String(category.id)&&currentIndex===anchorCurrentIndex+1;
   if(!alreadyPlaced){
    const moved=await discordApi(env,"/guilds/"+GUILD_ID+"/channels","PATCH",changes);
    if(moved.status!==204)throw Error("Discord rejected the channel move (HTTP "+moved.status+").");
@@ -4712,9 +4710,9 @@ async function moveMutationsChannelBelowRules(env){
   const verifyList=await discordApi(env,"/guilds/"+GUILD_ID+"/channels");
   if(verifyList.status!==200||!Array.isArray(verifyList.data))throw Error("Could not verify the channel move (HTTP "+verifyList.status+").");
   const verified=verifyList.data.filter(c=>c.type!==4&&String(c.parent_id||"")===String(category.id)).sort((a,b)=>Number(a.position||0)-Number(b.position||0)||String(a.id).localeCompare(String(b.id)));
-  const ri=verified.findIndex(c=>String(c.id)===String(rules.id)),mi=verified.findIndex(c=>String(c.id)===String(channel.id));
-  if(mi!==ri+1)throw Error("The mutations channel did not settle directly below rules.");
-  await env.DB.prepare("UPDATE mutations_category_move_state SET status='done',channel_id=?,category_id=?,rules_channel_id=?,position=?,last_error=NULL,updated_at=?,lease_until=0 WHERE id=1").bind(String(channel.id),String(category.id),String(rules.id),Number(verified[mi].position||0),new Date().toISOString()).run();
+  const verifiedAnchorIndex=verified.findIndex(c=>String(c.id)===String(anchor.id)),mi=verified.findIndex(c=>String(c.id)===String(channel.id));
+  if(mi!==verifiedAnchorIndex+1)throw Error("The mutations channel did not settle in its intended position.");
+  await env.DB.prepare("UPDATE mutations_category_move_state SET status='done',channel_id=?,category_id=?,rules_channel_id=?,position=?,last_error=NULL,updated_at=?,lease_until=0 WHERE id=1").bind(String(channel.id),String(category.id),rules?String(rules.id):null,Number(verified[mi].position||0),new Date().toISOString()).run();
  }catch(e){
   await env.DB.prepare("UPDATE mutations_category_move_state SET status='error',last_error=?,updated_at=?,lease_until=0 WHERE id=1").bind(String(e).slice(0,1000),new Date().toISOString()).run();
   throw e;
