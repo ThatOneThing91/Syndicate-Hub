@@ -4686,8 +4686,11 @@ async function moveMutationsChannelBelowRules(env){
   if(!category)throw Error("Could not find the Welcome to the Society category.");
   const children=list.data.filter(c=>c.type!==4&&String(c.parent_id||"")===String(category.id)).sort((a,b)=>Number(a.position||0)-Number(b.position||0)||String(a.id).localeCompare(String(b.id)));
   const ruleCandidates=list.data.filter(c=>c.type!==4&&norm(c.name).includes("rule"));
-  const rules=children.find(c=>norm(c.name)==="rules")||children.find(c=>norm(c.name).includes("rule"));
-  if(!rules)throw Error("Could not find the rules channel in Welcome to the Society; category channels: "+children.map(c=>String(c.name||"")).join(", ").slice(0,350)+"; server rules: "+ruleCandidates.map(c=>String(c.name||"")+" (in "+String(list.data.find(p=>String(p.id)===String(c.parent_id))?.name||"uncategorized")+")").join("; ").slice(0,500)+".");
+  const guildInfo=await discordApi(env,"/guilds/"+GUILD_ID);
+  const configuredRuleId=guildInfo.status===200?String(guildInfo.data?.rules_channel_id||""):"";
+  const rules=children.find(c=>norm(c.name)==="rules")||children.find(c=>norm(c.name).includes("rule"))||children.find(c=>String(c.id)===configuredRuleId);
+  const configuredRule=ruleCandidates.find(c=>String(c.id)===configuredRuleId)||list.data.find(c=>String(c.id)===configuredRuleId);
+  if(!rules)throw Error("Could not find the rules channel in Welcome to the Society; category channels: "+children.map(c=>String(c.name||"")).join(", ").slice(0,350)+"; server rules: "+(configuredRule?String(configuredRule.name||"")+" (in "+String(list.data.find(p=>String(p.id)===String(configuredRule.parent_id))?.name||"uncategorized")+")":(configuredRuleId||"not configured"))+"; named candidates: "+ruleCandidates.map(c=>String(c.name||"")+" (in "+String(list.data.find(p=>String(p.id)===String(c.parent_id))?.name||"uncategorized")+")").join("; ").slice(0,350)+".");
   const withoutMutation=children.filter(c=>String(c.id)!==String(channel.id));
   const ruleIndex=withoutMutation.findIndex(c=>String(c.id)===String(rules.id));
   if(ruleIndex<0)throw Error("Could not place mutations below rules.");
