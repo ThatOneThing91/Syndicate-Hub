@@ -4685,8 +4685,9 @@ async function moveMutationsChannelBelowRules(env){
   const category=list.data.find(c=>c.type===4&&norm(c.name)==="welcome-to-the-society");
   if(!category)throw Error("Could not find the Welcome to the Society category.");
   const children=list.data.filter(c=>c.type!==4&&String(c.parent_id||"")===String(category.id)).sort((a,b)=>Number(a.position||0)-Number(b.position||0)||String(a.id).localeCompare(String(b.id)));
+  const ruleCandidates=list.data.filter(c=>c.type!==4&&norm(c.name).includes("rule"));
   const rules=children.find(c=>norm(c.name)==="rules")||children.find(c=>norm(c.name).includes("rule"));
-  if(!rules)throw Error("Could not find the rules channel in Welcome to the Society; channels: "+children.map(c=>String(c.name||"")).join(", ").slice(0,600)+".");
+  if(!rules)throw Error("Could not find the rules channel in Welcome to the Society; category channels: "+children.map(c=>String(c.name||"")).join(", ").slice(0,350)+"; server rules: "+ruleCandidates.map(c=>String(c.name||"")+" (in "+String(list.data.find(p=>String(p.id)===String(c.parent_id))?.name||"uncategorized")+")").join("; ").slice(0,500)+".");
   const withoutMutation=children.filter(c=>String(c.id)!==String(channel.id));
   const ruleIndex=withoutMutation.findIndex(c=>String(c.id)===String(rules.id));
   if(ruleIndex<0)throw Error("Could not place mutations below rules.");
