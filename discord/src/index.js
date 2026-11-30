@@ -826,6 +826,9 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 // Do not place tokens in this source or a public repository.
 const PUBLIC_KEY = "1eb2b56f7eaa6faf6180f687e9bca30369c0073718fd93247e743c36b5f1707b";
 const GUILD_ID = "1563067666170646558";
+const STAFF_TICKET_PANEL_CHANNEL_ID = "1576809253623046400";
+const STAFF_TICKET_PANEL_NAME = "🎟️・staff-tickets";
+const STAFF_TICKET_PANEL_REVISION = "staff-private-tickets-v1";
 const PREMIUM_ROLE_ID = "1564481287710974062";
 const APPLICATION_ID = "1563150574805983252";
 const PURGE_COMMAND = Object.freeze({
@@ -1955,6 +1958,222 @@ async function deletePremiumTicket(i,env){
  await env.DB.prepare("DELETE FROM premium_support_tickets WHERE channel_id=?").bind(channelId).run();
  return reply("Ticket closed.");
 }
+
+const STAFF_TICKET_ALLOW = 1024n | 2048n | 32768n | 65536n;
+const STAFF_TICKET_MODERATOR_MASK = 8n | 16n | 2n | 4n | 32n | 8192n | 268435456n | (1n << 40n);
+
+async function ensureStaffTicketTables(env){
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS staff_ticket_panel_state(id INTEGER PRIMARY KEY CHECK(id=1),channel_id TEXT,message_id TEXT,staff_role_ids_json TEXT NOT NULL DEFAULT '[]',staff_user_ids_json TEXT NOT NULL DEFAULT '[]',revision TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'pending',last_error TEXT,updated_at TEXT NOT NULL DEFAULT '',lease_until INTEGER NOT NULL DEFAULT 0)").run();
+ await env.DB.prepare("INSERT OR IGNORE INTO staff_ticket_panel_state(id,status) VALUES(1,'pending')").run();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS staff_support_tickets(channel_id TEXT PRIMARY KEY,target_user_id TEXT NOT NULL,opened_by_id TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,closed_at TEXT)").run();
+ await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS staff_support_tickets_one_open_per_member ON staff_support_tickets(target_user_id) WHERE status='open'").run();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS staff_ticket_locks(target_user_id TEXT PRIMARY KEY,lease_until INTEGER NOT NULL)").run();
+}
+
+function parseStaffTicketIds(raw){
+ try{
+  const values=JSON.parse(String(raw||"[]"));
+  return Array.isArray(values)?[...new Set(values.map(String).filter(value=>/^[1-9][0-9]{0,19}$/.test(value)))]:[];
+ }catch{return []}
+}
+
+function staffTicketPanelPayload(){
+ return {
+  embeds:[{title:"🎟️ Private Staff Tickets",description:"Use this panel to start a private conversation with a server member. Only staff can open a ticket. Each ticket is visible to the selected member, the staff team, and the staff member who opened it. Everyone else is kept out.",color:0x7c3aed,footer:{text:"Shadow Syndicate • Staff & Systems"}}],
+  components:[{type:1,components:[{type:2,style:1,label:"Open a Private Ticket",custom_id:"staff_ticket_panel_open"}]}],
+  allowed_mentions:{parse:[]}
+ };
+}
+
+function collectStaffTicketAccess(channel,parent,roles){
+ const roleIds=new Set(),userIds=new Set();
+ const categoryOverwrites=Array.isArray(parent?.permission_overwrites)?parent.permission_overwrites:[];
+ const channelOverwrites=Array.isArray(channel?.permission_overwrites)?channel.permission_overwrites:[];
+ const overwriteMap=new Map();
+ for(const overwrite of categoryOverwrites)overwriteMap.set(String(overwrite.type)+":"+String(overwrite.id),overwrite);
+ if(channel?.permissions_synced===true){
+  for(const overwrite of categoryOverwrites)overwriteMap.set(String(overwrite.type)+":"+String(overwrite.id),overwrite);
+ }else if(channelOverwrites.length){
+  for(const overwrite of channelOverwrites)overwriteMap.set(String(overwrite.type)+":"+String(overwrite.id),overwrite);
+ }
+ const everyone=overwriteMap.get("0:"+GUILD_ID);
+ const categoryPrivate=!!everyone&&(BigInt(everyone.deny||"0")&1024n)!==0n;
+ for(const overwrite of overwriteMap.values()){
+  const allow=BigInt(overwrite.allow||"0"),deny=BigInt(overwrite.deny||"0");
+  if((allow&1024n)===0n||(deny&1024n)!==0n||!categoryPrivate)continue;
+  const id=String(overwrite.id||"");
+  if(overwrite.type===0&&id!==GUILD_ID&&/^[1-9][0-9]{0,19}$/.test(id))roleIds.add(id);
+  if(overwrite.type===1&&/^[1-9][0-9]{0,19}$/.test(id))userIds.add(id);
+ }
+ const moderatorMask=STAFF_TICKET_MODERATOR_MASK;
+ for(const role of Array.isArray(roles)?roles:[]){
+  const id=String(role?.id||"");
+  if(!/^[1-9][0-9]{0,19}$/.test(id)||id===GUILD_ID)continue;
+  if((BigInt(role.permissions||"0")&moderatorMask)!==0n)roleIds.add(id);
+ }
+ return {roleIds:[...roleIds],userIds:[...userIds]};
+}
+
+async function ensureStaffTicketPanel(env){
+ if(!env.DB||!env.DISCORD_BOT_TOKEN)return;
+ await ensureStaffTicketTables(env);
+ const now=Date.now();
+ const prior=await env.DB.prepare("SELECT channel_id,message_id,staff_role_ids_json,staff_user_ids_json,revision,status,updated_at,lease_until FROM staff_ticket_panel_state WHERE id=1").first();
+ const age=Date.parse(prior?.updated_at||"");
+ if(prior?.status==="ready"&&prior.revision===STAFF_TICKET_PANEL_REVISION&&prior.channel_id===STAFF_TICKET_PANEL_CHANNEL_ID&&Number.isFinite(age)&&now-age<5*60*1000)return;
+ const claim=await env.DB.prepare("UPDATE staff_ticket_panel_state SET lease_until=? WHERE id=1 AND lease_until<=?").bind(now+45000,now).run();
+ if(!claim.meta?.changes)return;
+ try{
+  const channelResult=await discordApi(env,"/channels/"+STAFF_TICKET_PANEL_CHANNEL_ID);
+  const channel=channelResult.data;
+  if(channelResult.status!==200||channel?.guild_id!==GUILD_ID||channel?.type!==0)throw Error("Staff ticket panel channel is unavailable or is not a text channel: "+channelResult.status);
+  if(!channel.parent_id)throw Error("The staff ticket panel must stay inside the Staff & Systems category.");
+  const parentResult=await discordApi(env,"/channels/"+channel.parent_id);
+  const parent=parentResult.data;
+  if(parentResult.status!==200||parent?.guild_id!==GUILD_ID||parent?.type!==4)throw Error("The staff ticket parent category is unavailable: "+parentResult.status);
+  const categoryName=String(parent.name||"").toLowerCase().replace(/[^a-z0-9]+/g," ");
+  if(!categoryName.includes("staff")||!categoryName.includes("system"))throw Error("The staff ticket panel is not under the Staff & Systems category.");
+  const roleResult=await discordApi(env,"/guilds/"+GUILD_ID+"/roles");
+  if(roleResult.status!==200||!Array.isArray(roleResult.data))throw Error("Could not read server staff roles: "+roleResult.status);
+  const access=collectStaffTicketAccess(channel,parent,roleResult.data);
+  if(channel.name!==STAFF_TICKET_PANEL_NAME){
+   const renamed=await discordApi(env,"/channels/"+STAFF_TICKET_PANEL_CHANNEL_ID,"PATCH",{name:STAFF_TICKET_PANEL_NAME});
+   if(renamed.status!==200)throw Error("Could not rename the staff ticket panel channel: "+renamed.status);
+  }
+  const payload=staffTicketPanelPayload();
+  let messageId=prior?.channel_id===STAFF_TICKET_PANEL_CHANNEL_ID?String(prior.message_id||""):"";
+  if(messageId){
+   const current=await discordApi(env,"/channels/"+STAFF_TICKET_PANEL_CHANNEL_ID+"/messages/"+messageId);
+   if(current.status!==200||current.data?.author?.id!==APPLICATION_ID)messageId="";
+  }
+  if(!messageId){
+   const recent=await discordApi(env,"/channels/"+STAFF_TICKET_PANEL_CHANNEL_ID+"/messages?limit=100");
+   if(recent.status!==200||!Array.isArray(recent.data))throw Error("Could not inspect the staff ticket panel channel: "+recent.status);
+   const existing=recent.data.find(message=>message.author?.id===APPLICATION_ID&&Array.isArray(message.components)&&message.components.some(row=>(row.components||[]).some(component=>component.custom_id==="staff_ticket_panel_open")));
+   if(existing)messageId=String(existing.id);
+  }
+  let messageResult;
+  if(messageId){
+   messageResult=await discordApi(env,"/channels/"+STAFF_TICKET_PANEL_CHANNEL_ID+"/messages/"+messageId,"PATCH",payload);
+   if(messageResult.status!==200)throw Error("Could not update the staff ticket panel message: "+messageResult.status);
+  }else{
+   messageResult=await discordApi(env,"/channels/"+STAFF_TICKET_PANEL_CHANNEL_ID+"/messages","POST",payload);
+   if(![200,201].includes(messageResult.status)||!messageResult.data?.id)throw Error("Could not post the staff ticket panel: "+messageResult.status);
+   messageId=String(messageResult.data.id);
+  }
+  await env.DB.prepare("UPDATE staff_ticket_panel_state SET channel_id=?,message_id=?,staff_role_ids_json=?,staff_user_ids_json=?,revision=?,status='ready',last_error=NULL,updated_at=?,lease_until=0 WHERE id=1")
+   .bind(STAFF_TICKET_PANEL_CHANNEL_ID,messageId,JSON.stringify(access.roleIds),JSON.stringify(access.userIds),STAFF_TICKET_PANEL_REVISION,new Date().toISOString()).run();
+ }catch(e){
+  await env.DB.prepare("UPDATE staff_ticket_panel_state SET status='error',last_error=?,updated_at=?,lease_until=0 WHERE id=1").bind(String(e).slice(0,1000),new Date().toISOString()).run();
+  throw e;
+ }finally{
+  await env.DB.prepare("UPDATE staff_ticket_panel_state SET lease_until=0 WHERE id=1").run().catch(()=>{});
+ }
+}
+
+async function isStaffTicketMember(i,env){
+ if(i.guild_id!==GUILD_ID)return false;
+ if(isAdmin(i)||hasManageMessages(i)||(BigInt(i.member?.permissions||"0")&16n)!==0n)return true;
+ const memberId=String(i.member?.user?.id||i.user?.id||"");
+ if(!memberId||!env.DB)return false;
+ const state=await env.DB.prepare("SELECT staff_role_ids_json,staff_user_ids_json FROM staff_ticket_panel_state WHERE id=1").first().catch(()=>null);
+ const roles=new Set(parseStaffTicketIds(state?.staff_role_ids_json));
+ const users=new Set(parseStaffTicketIds(state?.staff_user_ids_json));
+ return (i.member?.roles||[]).some(roleId=>roles.has(String(roleId)))||users.has(memberId);
+}
+
+async function staffTicketPermissionOverwrites(env,openerId,targetId,botId){
+ const state=await env.DB.prepare("SELECT staff_role_ids_json,staff_user_ids_json FROM staff_ticket_panel_state WHERE id=1").first().catch(()=>null);
+ const roleIds=parseStaffTicketIds(state?.staff_role_ids_json).filter(id=>id!==GUILD_ID).slice(0,90);
+ const userIds=parseStaffTicketIds(state?.staff_user_ids_json).filter(id=>![openerId,targetId,botId].includes(id)).slice(0,6);
+ const allow=String(STAFF_TICKET_ALLOW);
+ const overwrites=new Map();
+ overwrites.set(GUILD_ID,{id:GUILD_ID,type:0,allow:"0",deny:"1024"});
+ for(const id of roleIds)overwrites.set("role:"+id,{id,type:0,allow,deny:"0"});
+ for(const id of userIds)overwrites.set("user:"+id,{id,type:1,allow,deny:"0"});
+ for(const id of [openerId,targetId,botId].filter(Boolean))overwrites.set("user:"+id,{id,type:1,allow,deny:"0"});
+ return [...overwrites.values()];
+}
+
+function staffTicketOpeningPayload(targetId,openerId){
+ return {
+  content:"<@"+targetId+"> <@"+openerId+">",
+  embeds:[{title:"Private Staff Ticket",description:"A staff member opened this private conversation with you. Only you, the staff team, and the staff member who opened it can see this channel.",color:0x7c3aed,fields:[{name:"Member",value:"<@"+targetId+">",inline:true},{name:"Opened by",value:"<@"+openerId+">",inline:true}]}],
+  components:[{type:1,components:[{type:2,style:4,label:"Close Ticket",custom_id:"staff_ticket_close"}]}],
+  allowed_mentions:{users:[targetId,openerId]}
+ };
+}
+
+async function createStaffSupportTicket(i,env,targetId,targetUser){
+ const openerId=String(i.member?.user?.id||"");
+ if(!openerId||!isUserId(targetId)||targetId===openerId)return reply("Choose another server member to open a ticket with.");
+ if(targetUser?.bot)return reply("Choose a server member, not a bot.");
+ await ensureStaffTicketTables(env);
+ const now=Date.now();
+ const locked=await env.DB.prepare("INSERT INTO staff_ticket_locks(target_user_id,lease_until) VALUES(?,?) ON CONFLICT(target_user_id) DO UPDATE SET lease_until=excluded.lease_until WHERE staff_ticket_locks.lease_until<=?")
+  .bind(targetId,now+60000,now).run();
+ if(!locked.meta?.changes)return reply("A ticket for this member is already being set up. Try again in a moment.");
+ try{
+  const existing=await env.DB.prepare("SELECT channel_id FROM staff_support_tickets WHERE target_user_id=? AND status='open'").bind(targetId).first();
+  if(existing){
+   const current=await discordApi(env,"/channels/"+existing.channel_id);
+   if(current.status===200)return reply("This member already has an open staff ticket: <#"+existing.channel_id+">");
+   if(current.status!==404)throw Error("Could not check the existing staff ticket: "+current.status);
+   await env.DB.prepare("UPDATE staff_support_tickets SET status='closed',closed_at=? WHERE channel_id=?").bind(new Date().toISOString(),existing.channel_id).run();
+  }
+  const panel=await discordApi(env,"/channels/"+STAFF_TICKET_PANEL_CHANNEL_ID);
+  if(panel.status!==200||panel.data?.guild_id!==GUILD_ID||panel.data?.type!==0||!panel.data?.parent_id)throw Error("The staff ticket panel channel is not ready.");
+  const me=await discordApi(env,"/users/@me");
+  if(me.status!==200||!me.data?.id)throw Error("Could not verify the bot account.");
+  const overwrites=await staffTicketPermissionOverwrites(env,openerId,targetId,String(me.data.id));
+  const slug=String(targetUser?.username||targetId).toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,55)||targetId.slice(-8);
+  const channelBody={
+   name:"staff-"+slug,
+   type:0,
+   topic:"Private staff ticket for Discord member "+targetId+" opened by "+openerId,
+   parent_id:panel.data.parent_id,
+   permission_overwrites:overwrites
+  };
+  const created=await discordApi(env,"/guilds/"+GUILD_ID+"/channels","POST",channelBody);
+  if(![200,201].includes(created.status)||!created.data?.id)throw Error("Could not create the private staff ticket: "+created.status);
+  const channelId=String(created.data.id);
+  try{
+   const sent=await discordApi(env,"/channels/"+channelId+"/messages","POST",staffTicketOpeningPayload(targetId,openerId));
+   if(![200,201].includes(sent.status))throw Error("The ticket channel was created, but its opening message failed: "+sent.status);
+   await env.DB.prepare("INSERT INTO staff_support_tickets(channel_id,target_user_id,opened_by_id,status,created_at,closed_at) VALUES(?,?,?,'open',?,NULL)")
+    .bind(channelId,targetId,openerId,new Date().toISOString()).run();
+  }catch(e){
+   await discordApi(env,"/channels/"+channelId,"DELETE");
+   throw e;
+  }
+  return reply("Private staff ticket created: <#"+channelId+">");
+ }finally{
+  await env.DB.prepare("DELETE FROM staff_ticket_locks WHERE target_user_id=?").bind(targetId).run();
+ }
+}
+
+function confirmStaffTicketClose(){
+ return discordResponse({type:4,data:{flags:64,content:"Close this ticket and remove the member's access?",components:[{type:1,components:[{type:2,style:4,label:"Close Ticket",custom_id:"staff_ticket_confirm_close"},{type:2,style:2,label:"Keep Open",custom_id:"staff_ticket_cancel_close"}]}],allowed_mentions:{parse:[]}}});
+}
+
+async function archiveStaffSupportTicket(i,env){
+ const channelId=String(i.channel_id||"");
+ if(!channelId||!await isStaffTicketMember(i,env))return reply("Only staff can close this ticket.");
+ await ensureStaffTicketTables(env);
+ const ticket=await env.DB.prepare("SELECT target_user_id,status FROM staff_support_tickets WHERE channel_id=?").bind(channelId).first();
+ if(!ticket)return reply("This channel is not an open staff ticket.");
+ if(ticket.status!=="open")return reply("This staff ticket is already closed.");
+ const channel=await discordApi(env,"/channels/"+channelId);
+ if(channel.status!==200||channel.data?.guild_id!==GUILD_ID)return reply("This staff ticket is no longer available.");
+ const denied=await discordApi(env,"/channels/"+channelId+"/permissions/"+ticket.target_user_id,"PUT",{type:1,allow:"0",deny:"3072"});
+ if(denied.status!==204)throw Error("Could not remove the member's access: "+denied.status);
+ await env.DB.prepare("UPDATE staff_support_tickets SET status='closed',closed_at=? WHERE channel_id=?").bind(new Date().toISOString(),channelId).run();
+ const closedName=("closed-"+String(channel.data.name||"staff-ticket").replace(/^closed-/,"")).slice(0,100);
+ const renamed=await discordApi(env,"/channels/"+channelId,"PATCH",{name:closedName});
+ if(renamed.status!==200)return reply("Ticket closed and member access removed, but the channel could not be renamed.");
+ return reply("Ticket closed. The member's access has been removed.");
+}
+
 function keyAccessPanelPayload(){
  return {
   "embeds": [
@@ -4381,6 +4600,206 @@ async function introStudioDiagnostics(env){
 }
 
 
+
+const MUTATIONS_WIKI_URL="https://storagehunters.fandom.com/wiki/Mutations";
+const MUTATIONS_WIKI_API="https://storagehunters.fandom.com/api.php?action=parse&page=Mutations&prop=wikitext&format=json&formatversion=2";
+const MUTATIONS_CHANNEL_NAME="🧬・mutations";
+const MUTATIONS_CHANNEL_TOPIC="Currently obtainable Storage Hunters: Open World mutations and multipliers. Fandom values sync hourly; expired limited-event entries are hidden.";
+const MUTATIONS_FALLBACK=[
+ {name:"Dirty",multiplier:"0.8x"},{name:"Pure",multiplier:"1.5x"},{name:"Silver",multiplier:"2x"},
+ {name:"Gold",multiplier:"4x"},{name:"Corrupted",multiplier:"6x"},{name:"Diamond",multiplier:"8x"},
+ {name:"Gem",multiplier:"10x"},{name:"Chrome",multiplier:"12x"},{name:"Hologram",multiplier:"15x"},
+ {name:"Void",multiplier:"35x"},{name:"Secret",multiplier:"?"},{name:"Rainbow",multiplier:"?"},
+ {name:"Huge",multiplier:"?"},{name:"Tiny",multiplier:"2x"},{name:"Moonlit",multiplier:"1.5x"},
+ {name:"Firefly",multiplier:"5x"},{name:"Cobwebbed",multiplier:"1.2x"},{name:"Antique",multiplier:"2x"},
+ {name:"Ancient",multiplier:"5x"},{name:"Timeless",multiplier:"12x"},{name:"Spotless",multiplier:"3x"},
+ {name:"Wet",multiplier:"6x"},{name:"Shocked",multiplier:"6x"}
+];
+function mutationCellText(value){
+ return String(value||"").replace(/<!--[\s\S]*?-->/g,"").replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi,"")
+  .replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g,"$2").replace(/\[\[([^\]]+)\]\]/g,"$1")
+  .replace(/\[[^\s\]]+\s+([^\]]+)\]/g,"$1").replace(/\{\{[^{}]*\}\}/g," ")
+  .replace(/<[^>]+>/g," ").replace(/'{2,}/g,"").replace(/&nbsp;|&#160;/gi," ")
+  .replace(/&amp;/gi,"&").replace(/&quot;/gi,'"').replace(/&#39;|&apos;/gi,"'")
+  .replace(/&#(\d+);/g,(_,n)=>String.fromCodePoint(Number(n)))
+  .replace(/&#x([0-9a-f]+);/gi,(_,n)=>String.fromCodePoint(parseInt(n,16)))
+  .replace(/\s+/g," ").trim();
+}
+function mutationRowsFromWiki(source){
+ const tables=[...String(source||"").matchAll(/\{\|[\s\S]*?\|\}/g)].map(m=>m[0]);
+ const table=tables.find(t=>/mutation/i.test(t)&&/multiplier/i.test(t));
+ if(!table)return [];
+ const rows=[];
+ for(const block of table.split(/^\s*\|-\s*$/m)){
+  const cells=[];
+  for(const line of block.split(/\r?\n/)){
+   const trimmed=line.trim();
+   if(!trimmed.startsWith("|")||trimmed.startsWith("|}"))continue;
+   cells.push(...trimmed.replace(/^\|+\s*/,"").split(/\s*\|\|\s*/));
+  }
+  if(cells.length<2)continue;
+  const name=mutationCellText(cells[0]),multiplier=mutationCellText(cells[1]),extra=cells.slice(2).map(mutationCellText).join(" ");
+  if(!name||/^(mutation|name)$/i.test(name)||/multiplier/i.test(name))continue;
+  if(/\b(unobtainable|unavailable|not obtainable|not available|removed|retired|disabled|inactive|event ended|ended)\b/i.test(multiplier+" "+extra))continue;
+  rows.push({name,multiplier:/^(unknown|tba|n\/a|\?)$/i.test(multiplier)?"?":multiplier});
+ }
+ return rows;
+}
+function normalizeMutationRows(rows){
+ const seen=new Set();
+ return rows.map(r=>({name:String(r.name||"").trim(),multiplier:String(r.multiplier||"?").trim()}))
+  .filter(r=>r.name&&!/^black$/i.test(r.name)&&!/\b(unobtainable|unavailable|not obtainable|not available|removed|retired|disabled|inactive|event ended|ended)\b/i.test(r.multiplier))
+  .filter(r=>{const key=r.name.toLowerCase().replace(/[^a-z0-9]+/g,"");if(!key||seen.has(key))return false;seen.add(key);return true;})
+  .sort((a,b)=>{const av=parseFloat(a.multiplier),bv=parseFloat(b.multiplier),an=Number.isFinite(av)?av:Infinity,bn=Number.isFinite(bv)?bv:Infinity;return an-bn||a.name.localeCompare(b.name);});
+}
+async function fetchMutationRowsFromGitHub(){
+ const url="https://api.github.com/repos/ThatOneThing91/Syndicate-Hub/contents/data/mutations-active.json?ref=mutation-data&refresh="+Date.now();
+ const response=await fetch(url,{headers:{accept:"application/vnd.github+json","x-github-api-version":"2022-11-28","user-agent":"SyndicateHubMutationSync/1.0","cache-control":"no-cache"},cf:{cacheTtl:0,cacheEverything:false},signal:AbortSignal.timeout(12000)});
+ if(!response.ok)throw Error("Mutation data HTTP "+response.status);
+ const file=await response.json();
+ if(file?.encoding!=="base64"||typeof file.content!=="string")throw Error("Mutation data file has an invalid encoding");
+ const decoded=Uint8Array.from(atob(file.content.replace(/\s+/g,"")),ch=>ch.charCodeAt(0));
+ const data=JSON.parse(new TextDecoder().decode(decoded));
+ if(data?.source!==MUTATIONS_WIKI_URL||!Array.isArray(data?.mutations))throw Error("Mutation data file has an invalid shape");
+ const rows=normalizeMutationRows(data.mutations);
+ if(rows.length<10)throw Error("Mutation data file returned too few active rows");
+ return rows;
+}
+async function maintainMutationsReferenceChannel(env){
+ if(!env.DB||!env.DISCORD_BOT_TOKEN)return;
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS mutations_reference_state(id INTEGER PRIMARY KEY CHECK(id=1),channel_id TEXT,message_id TEXT,data_signature TEXT,last_attempt INTEGER,last_success INTEGER)").run();
+ const mutationStateCols=await env.DB.prepare("PRAGMA table_info(mutations_reference_state)").all();
+ if(!(mutationStateCols.results||[]).some(c=>c.name==="last_error"))await env.DB.prepare("ALTER TABLE mutations_reference_state ADD COLUMN last_error TEXT").run();
+ const now=Date.now(),state=await env.DB.prepare("SELECT channel_id,message_id,data_signature,last_attempt,last_success FROM mutations_reference_state WHERE id=1").first();
+ const failed=!!(state?.last_success&&state?.last_attempt&&Number(state.last_attempt)>Number(state.last_success));
+ const interval=failed||!state?.last_success?900000:300000;
+ if(state?.last_attempt&&now-Number(state.last_attempt)<interval)return;
+ const norm=v=>String(v||"").toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"");
+ const list=await discordApi(env,"/guilds/"+GUILD_ID+"/channels");
+ if(list.status!==200||!Array.isArray(list.data))throw Error("Could not list Discord channels (HTTP "+list.status+").");
+ let channel=null;
+ if(state?.channel_id){const r=await discordApi(env,"/channels/"+state.channel_id);if(r.status===200&&String(r.data?.guild_id)===String(GUILD_ID))channel=r.data;}
+ if(!channel)channel=list.data.find(c=>c.type===0&&norm(c.name)==="mutations")||null;
+ if(!channel){
+  const updates=list.data.find(c=>String(c.id)===String(SCRIPT_RELEASE_CHANNEL));
+  const category=list.data.find(c=>c.type===4&&/storage-hunters|roblox|game-info|game-guide/.test(norm(c.name)))
+   ||(updates?.parent_id?list.data.find(c=>c.type===4&&String(c.id)===String(updates.parent_id)):null);
+  const created=await discordApi(env,"/guilds/"+GUILD_ID+"/channels","POST",{
+   name:MUTATIONS_CHANNEL_NAME,type:0,topic:MUTATIONS_CHANNEL_TOPIC,
+   ...(category?{parent_id:category.id,permission_overwrites:category.permission_overwrites||[]}:{})
+  });
+  if(![200,201].includes(created.status)||!created.data?.id)throw Error("Could not create mutations channel (HTTP "+created.status+").");
+  channel=created.data;
+ }
+ if(channel.name!==MUTATIONS_CHANNEL_NAME||channel.topic!==MUTATIONS_CHANNEL_TOPIC){
+  const r=await discordApi(env,"/channels/"+channel.id,"PATCH",{name:MUTATIONS_CHANNEL_NAME,topic:MUTATIONS_CHANNEL_TOPIC});
+  if(r.status!==200)throw Error("Could not style mutations channel (HTTP "+r.status+").");channel=r.data;
+ }
+ let rows,usedFallback=false,fetchError="";
+ try{rows=await fetchMutationRowsFromGitHub();}
+ catch(e){
+  usedFallback=true;fetchError=String(e).slice(0,350);
+  if(state?.data_signature){
+   await env.DB.prepare("INSERT INTO mutations_reference_state(id,channel_id,message_id,data_signature,last_attempt,last_success) VALUES(1,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET channel_id=excluded.channel_id,last_attempt=excluded.last_attempt")
+    .bind(String(channel.id),state.message_id||null,state.data_signature,now,state.last_success||null).run();
+   await env.DB.prepare("UPDATE mutations_reference_state SET last_error=? WHERE id=1").bind(fetchError).run();
+   throw e;
+  }
+  rows=normalizeMutationRows(MUTATIONS_FALLBACK);
+ }
+ const signature=rows.map(r=>r.name+"|"+r.multiplier).join("\n"),nowIso=new Date(now).toISOString();
+ const intro=usedFallback?"Showing the last indexed Fandom roster while synced data is unavailable; the bot will retry.":"Currently obtainable mutations with Fandom multipliers. Limited-event entries are included only while their event is live; unknown values remain marked with a question mark.";
+ const lines=rows.map(r=>"• **"+r.name.replace(/([*_~|])/g,"\\$1")+"** — "+r.multiplier.replace(/([*_~|])/g,"\\$1"));
+ const chunks=[];let chunk="";
+ for(const line of lines){if(chunk&&chunk.length+line.length+1>1450){chunks.push(chunk);chunk="";}chunk+=(chunk?"\n":"")+line;}
+ if(chunk)chunks.push(chunk);
+ if(!chunks.length||chunks.length>3)throw Error("Mutation roster could not fit in a single reference message.");
+ const embeds=chunks.map((body,i)=>({title:i===0?"🧬 Storage Hunters: Open World — Mutation Multipliers":"Mutations (continued)",url:MUTATIONS_WIKI_URL,description:(i===0?intro+"\n\n":"")+body,color:0x7655D8,footer:{text:"Fandom multipliers • availability checks hourly"},timestamp:nowIso}));
+ let message=null;
+ if(state?.message_id){const old=await discordApi(env,"/channels/"+channel.id+"/messages/"+state.message_id);if(old.status===200&&old.data?.author?.id===APPLICATION_ID)message=old.data;}
+ if(!message){const recent=await discordApi(env,"/channels/"+channel.id+"/messages?limit=50");if(recent.status===200&&Array.isArray(recent.data))message=recent.data.find(m=>m.author?.id===APPLICATION_ID&&m.embeds?.some(x=>String(x.title||"").startsWith("🧬 Storage Hunters: Open World — Mutation Multipliers")))||null;}
+ if(message&&state?.data_signature===signature){
+  await env.DB.prepare("UPDATE mutations_reference_state SET last_attempt=?,last_success=?,last_error=NULL WHERE id=1").bind(now,now).run();
+  return;
+ }
+ let messageId=message?.id||null;
+ if(messageId){const r=await discordApi(env,"/channels/"+channel.id+"/messages/"+messageId,"PATCH",{embeds,allowed_mentions:{parse:[]}});if(r.status!==200)throw Error("Could not update mutation reference (HTTP "+r.status+").");}
+ else{const r=await discordApi(env,"/channels/"+channel.id+"/messages","POST",{embeds,allowed_mentions:{parse:[]}});if(![200,201].includes(r.status)||!r.data?.id)throw Error("Could not post mutation reference (HTTP "+r.status+").");messageId=r.data.id;}
+ await env.DB.prepare("INSERT INTO mutations_reference_state(id,channel_id,message_id,data_signature,last_attempt,last_success) VALUES(1,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET channel_id=excluded.channel_id,message_id=excluded.message_id,data_signature=excluded.data_signature,last_attempt=excluded.last_attempt,last_success=excluded.last_success")
+  .bind(String(channel.id),String(messageId),signature,now,usedFallback?(state?.last_success||null):now).run();
+ await env.DB.prepare("UPDATE mutations_reference_state SET last_error=? WHERE id=1").bind(fetchError||null).run();
+}
+
+async function verifyMutationSyncWorkflow(req){
+ try{
+  const token=(req.headers.get("authorization")||"").replace(/^Bearer /,""),parts=token.split(".");
+  if(parts.length!==3||token.length>20000)return null;
+  const parse=p=>JSON.parse(new TextDecoder().decode(decodeBase64Url(p)));
+  const header=parse(parts[0]),claims=parse(parts[1]),now=Math.floor(Date.now()/1000);
+  if(header.alg!=="RS256"||typeof header.kid!=="string"||claims.iss!=="https://token.actions.githubusercontent.com"||claims.aud!=="syndicate-mutation-sync"||String(claims.repository_id)!=="1430686359"||claims.repository!=="ThatOneThing91/Syndicate-Hub"||claims.ref!=="refs/heads/main"||claims.workflow_ref!=="ThatOneThing91/Syndicate-Hub/.github/workflows/mutations-sync.yml@refs/heads/main"||!["push","schedule","workflow_dispatch"].includes(claims.event_name)||!Number.isFinite(claims.exp)||claims.exp<=now||!Number.isFinite(claims.nbf)||claims.nbf>now+30)return null;
+  const response=await fetch("https://token.actions.githubusercontent.com/.well-known/jwks",{signal:AbortSignal.timeout(5000)});
+  if(!response.ok)return null;
+  const jwk=(await response.json()).keys.find(k=>k.kid===header.kid&&k.kty==="RSA");
+  if(!jwk)return null;
+  const key=await crypto.subtle.importKey("jwk",jwk,{name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"},false,["verify"]);
+  if(!await crypto.subtle.verify("RSASSA-PKCS1-v1_5",key,decodeBase64Url(parts[2]),new TextEncoder().encode(parts[0]+"."+parts[1])))return null;
+  return claims;
+ }catch{return null}
+}
+async function acceptMutationSync(req,env){
+ const claims=await verifyMutationSyncWorkflow(req);
+ if(!claims)return new Response("Unauthorized",{status:401});
+ let body;try{body=await req.json()}catch{return new Response("Invalid JSON",{status:400})}
+ if(!Array.isArray(body.mutations)||!body.mutations.length||body.mutations.length>150||body.commit!==claims.sha||!/^[a-f0-9]{40}$/i.test(String(body.commit||""))||body.source!==MUTATIONS_WIKI_URL)return new Response("Invalid mutation update",{status:400});
+ const inactive=/\b(unobtainable|unavailable|not obtainable|not available|removed|retired|disabled|inactive|event ended|ended)\b/i;
+ const rows=[];const seen=new Set();
+ for(const item of body.mutations){
+  const name=String(item?.name||"").trim(),multiplier=String(item?.multiplier||"?").trim(),status=String(item?.status||"");
+  if(!name||name.length>100||multiplier.length>80||/[\r\n]/.test(name+multiplier))continue;
+  if(/^black$/i.test(name)||item?.available===false||inactive.test(multiplier+" "+status))continue;
+  const key=name.toLowerCase().replace(/[^a-z0-9]+/g,"");
+  if(!key||seen.has(key))continue;seen.add(key);
+  rows.push({name,multiplier:/^(unknown|tba|n\/a|\?)$/i.test(multiplier)?"?":multiplier});
+ }
+ rows.sort((a,b)=>{const av=parseFloat(a.multiplier),bv=parseFloat(b.multiplier),an=Number.isFinite(av)?av:Infinity,bn=Number.isFinite(bv)?bv:Infinity;return an-bn||a.name.localeCompare(b.name);});
+ if(!rows.length)return new Response("No available mutations in payload",{status:400});
+ const state=await env.DB.prepare("SELECT channel_id,message_id FROM mutations_reference_state WHERE id=1").first();
+ let channel=null;
+ if(state?.channel_id){const found=await discordApi(env,"/channels/"+state.channel_id);if(found.status===200&&String(found.data?.guild_id)===String(GUILD_ID))channel=found.data;}
+ if(!channel){
+  const list=await discordApi(env,"/guilds/"+GUILD_ID+"/channels");
+  if(list.status!==200||!Array.isArray(list.data))return new Response("Discord channel lookup failed",{status:502});
+  channel=list.data.find(c=>c.type===0&&String(c.name||"").toLowerCase().includes("mutations"))||null;
+ }
+ if(!channel)return new Response("Mutations channel not found",{status:404});
+ const lines=rows.map(r=>"• **"+r.name.replace(/([*_~|])/g,"\\$1")+"** — "+r.multiplier.replace(/([*_~|])/g,"\\$1"));
+ const chunks=[];let chunk="";
+ for(const line of lines){if(chunk&&chunk.length+line.length+1>1450){chunks.push(chunk);chunk="";}chunk+=(chunk?"\n":"")+line;}
+ if(chunk)chunks.push(chunk);
+ if(chunks.length>3)return new Response("Mutation list exceeds Discord embed limits",{status:400});
+ const now=Date.now(),nowIso=new Date(now).toISOString();
+ const intro="Current Fandom mutation list. Entries marked unavailable or unobtainable are hidden; unknown multipliers stay marked with a question mark.";
+ const embeds=chunks.map((text,i)=>({title:i===0?"🧬 Storage Hunters: Open World — Mutation Multipliers":"Mutations (continued)",url:MUTATIONS_WIKI_URL,description:(i===0?intro+"\n\n":"")+text,color:0x7655D8,footer:{text:"Fandom • Bot checks hourly"},timestamp:nowIso}));
+ let messageId=state?.message_id||null;
+ if(messageId){const old=await discordApi(env,"/channels/"+channel.id+"/messages/"+messageId);if(old.status!==200||old.data?.author?.id!==APPLICATION_ID)messageId=null;}
+ if(!messageId){
+  const recent=await discordApi(env,"/channels/"+channel.id+"/messages?limit=50");
+  if(recent.status===200&&Array.isArray(recent.data)){const old=recent.data.find(m=>m.author?.id===APPLICATION_ID&&m.embeds?.some(e=>String(e.title||"").startsWith("🧬 Storage Hunters: Open World — Mutation Multipliers")));if(old)messageId=old.id;}
+ }
+ if(messageId){
+  const edited=await discordApi(env,"/channels/"+channel.id+"/messages/"+messageId,"PATCH",{embeds,allowed_mentions:{parse:[]}});
+  if(edited.status!==200)return new Response("Discord message update failed",{status:502});
+ }else{
+  const posted=await discordApi(env,"/channels/"+channel.id+"/messages","POST",{embeds,allowed_mentions:{parse:[]}});
+  if(![200,201].includes(posted.status)||!posted.data?.id)return new Response("Discord message create failed",{status:502});
+  messageId=posted.data.id;
+ }
+ const signature=rows.map(r=>r.name+"|"+r.multiplier).join("\n");
+ await env.DB.prepare("INSERT INTO mutations_reference_state(id,channel_id,message_id,data_signature,last_attempt,last_success,last_error) VALUES(1,?,?,?,?,?,NULL) ON CONFLICT(id) DO UPDATE SET channel_id=excluded.channel_id,message_id=excluded.message_id,data_signature=excluded.data_signature,last_attempt=excluded.last_attempt,last_success=excluded.last_success,last_error=NULL")
+  .bind(String(channel.id),String(messageId),signature,now,now).run();
+ return new Response("Accepted",{status:202});
+}
+
 export default {
 async scheduled(event,env,ctx){
   if(!env.DISCORD_BOT_TOKEN)return;
@@ -4406,9 +4825,12 @@ async scheduled(event,env,ctx){
   if(env.MEMBER_JOIN_GATEWAY)ctx.waitUntil(env.MEMBER_JOIN_GATEWAY.getByName("member-join-listener").fetch("https://internal/start",{method:"POST"}).catch(e=>console.error("member gateway start",String(e))));
   ctx.waitUntil(removeObsoleteGetKeyDescription(env).catch(e=>console.error("bot description update",String(e))));
   ctx.waitUntil(maintainFeatureChannel(env).catch(e=>console.error("features maintenance",String(e))));
+  ctx.waitUntil(maintainMutationsReferenceChannel(env).catch(e=>console.error("mutations reference channel",String(e))));
   ctx.waitUntil(maintainScriptReleaseFeed(env).catch(e=>console.error("script release feed",String(e))));
+
   ctx.waitUntil(cleanupUnwantedReleaseMessage(env).catch(e=>console.error("release message cleanup",String(e))));
   ctx.waitUntil(ensurePremiumChannelAndRemoveCommands(env).catch(e=>console.error("premium channel setup",String(e))));
+  ctx.waitUntil(ensureStaffTicketPanel(env).catch(e=>console.error("staff ticket panel",String(e))));
   ctx.waitUntil(ensureBetaHubAccess(env).catch(e=>console.error("beta hub access",String(e))));
   ctx.waitUntil(ensurePlatformPanel(env).catch(e=>console.error("platform panel",String(e))));
   ctx.waitUntil(syncExistingKeyAccessPanel(env).catch(e=>console.error("key panel layout sync",String(e))));
@@ -4425,6 +4847,7 @@ async scheduled(event,env,ctx){
  },
  async fetch(req,env,ctx) {
   const url=new URL(req.url);
+  if(req.method==="POST"&&url.pathname==="/internal/mutations-sync")return acceptMutationSync(req,env);
   if(req.method==="POST"&&url.pathname==="/internal/script-release")return acceptScriptRelease(req,env,ctx);
   if(req.method==="GET"&&url.pathname==="/roblox/oauth/callback")return robloxOAuthCallback(req,env);
   if(req.method==="GET"&&url.pathname==="/health")return new Response(JSON.stringify({ok:true,app:APPLICATION_ID}),{headers:{"content-type":"application/json"}});
@@ -4444,6 +4867,32 @@ async scheduled(event,env,ctx){
   let i;try{i=JSON.parse(raw)}catch{return new Response("Invalid JSON",{status:400})}
   if(i.type===1)return new Response(JSON.stringify({type:1}),{headers:{"content-type":"application/json"}});
   if(![2,3,4,5].includes(i.type)||i.guild_id!==GUILD_ID)return reply("This bot is only available in the Syndicate Hub server.");
+  const staffTicketAction=String(i.data?.custom_id||"");
+  if(i.type===3&&staffTicketAction==="staff_ticket_panel_open"){
+   if(i.channel_id!==STAFF_TICKET_PANEL_CHANNEL_ID)return reply("Use the Staff Tickets panel to open a ticket.");
+   if(!await isStaffTicketMember(i,env))return reply("Only staff can open member tickets.");
+   return discordResponse({type:4,data:{flags:64,content:"Select the server member you want to contact in a private ticket.",components:[{type:1,components:[{type:5,custom_id:"staff_ticket_select_member",placeholder:"Choose a server member",min_values:1,max_values:1}]}],allowed_mentions:{parse:[]}}});
+  }
+  if(i.type===3&&staffTicketAction==="staff_ticket_select_member"){
+   if(i.channel_id!==STAFF_TICKET_PANEL_CHANNEL_ID)return reply("Use the Staff Tickets panel to open a ticket.");
+   if(!await isStaffTicketMember(i,env))return reply("Only staff can open member tickets.");
+   const targetId=String(i.data?.values?.[0]||"");
+   const targetUser=i.data?.resolved?.users?.[targetId];
+   if(!isUserId(targetId)||!targetUser)return reply("Choose a valid server member.");
+   if(targetId===String(i.member?.user?.id||""))return reply("Choose another server member to open a ticket with.");
+   if(targetUser.bot)return reply("Choose a server member, not a bot.");
+   return delayedReply(i,env,ctx,()=>createStaffSupportTicket(i,env,targetId,targetUser));
+  }
+  if(i.type===3&&staffTicketAction==="staff_ticket_close"){
+   if(!await isStaffTicketMember(i,env))return reply("Only staff can close this ticket.");
+   return confirmStaffTicketClose();
+  }
+  if(i.type===3&&staffTicketAction==="staff_ticket_confirm_close"){
+   if(!await isStaffTicketMember(i,env))return reply("Only staff can close this ticket.");
+   return delayedReply(i,env,ctx,()=>archiveStaffSupportTicket(i,env));
+  }
+  if(i.type===3&&staffTicketAction==="staff_ticket_cancel_close")return reply("The ticket is still open.");
+
   // Route all Introduction Studio interactions before unrelated premium/role work.
   const introAction=String(i.data?.custom_id||"");
   if((i.type===3||i.type===5) &&
