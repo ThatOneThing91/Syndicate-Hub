@@ -4665,6 +4665,60 @@ async function fetchMutationRowsFromGitHub(){
  if(rows.length<10)throw Error("Mutation data file returned too few active rows");
  return rows;
 }
+async function moveMutationsChannelBelowRules(env){
+ if(!env.DB||!env.DISCORD_BOT_TOKEN)return;
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS mutations_reference_state(id INTEGER PRIMARY KEY CHECK(id=1),channel_id TEXT,message_id TEXT,data_signature TEXT,last_attempt INTEGER,last_success INTEGER)").run();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS mutations_category_move_state(id INTEGER PRIMARY KEY CHECK(id=1),status TEXT NOT NULL,channel_id TEXT,category_id TEXT,rules_channel_id TEXT,position INTEGER,last_error TEXT,updated_at TEXT NOT NULL,lease_until INTEGER NOT NULL DEFAULT 0)").run();
+ const now=Date.now(),nowIso=new Date(now).toISOString();
+ await env.DB.prepare("INSERT OR IGNORE INTO mutations_category_move_state(id,status,updated_at,lease_until) VALUES(1,'pending',?,0)").bind(nowIso).run();
+ const prior=await env.DB.prepare("SELECT status,lease_until FROM mutations_category_move_state WHERE id=1").first();
+ if(prior?.status==="done"||Number(prior?.lease_until||0)>now)return;
+ const claim=await env.DB.prepare("UPDATE mutations_category_move_state SET lease_until=? WHERE id=1 AND status!='done' AND lease_until<=?").bind(now+45000,now).run();
+ if(!claim.meta?.changes)return;
+ try{
+  const norm=v=>String(v||"").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"");
+  const list=await discordApi(env,"/guilds/"+GUILD_ID+"/channels");
+  if(list.status!==200||!Array.isArray(list.data))throw Error("Could not read server channels (HTTP "+list.status+").");
+  const state=await env.DB.prepare("SELECT channel_id FROM mutations_reference_state WHERE id=1").first();
+  const channel=list.data.find(c=>c.type===0&&state?.channel_id&&String(c.id)===String(state.channel_id))||list.data.find(c=>c.type===0&&norm(c.name)==="mutations");
+  if(!channel)throw Error("Could not find the existing mutations channel.");
+  const category=list.data.find(c=>c.type===4&&norm(c.name)==="welcome-to-the-society");
+  if(!category)throw Error("Could not find the Welcome to the Society category.");
+  const children=list.data.filter(c=>c.type!==4&&String(c.parent_id||"")===String(category.id)).sort((a,b)=>Number(a.position||0)-Number(b.position||0)||String(a.id).localeCompare(String(b.id)));
+  const rules=children.find(c=>norm(c.name)==="rules");
+  if(!rules)throw Error("Could not find the rules channel in Welcome to the Society.");
+  const withoutMutation=children.filter(c=>String(c.id)!==String(channel.id));
+  const ruleIndex=withoutMutation.findIndex(c=>String(c.id)===String(rules.id));
+  if(ruleIndex<0)throw Error("Could not place mutations below rules.");
+  const ordered=[...withoutMutation.slice(0,ruleIndex+1),channel,...withoutMutation.slice(ruleIndex+1)];
+  const desiredPosition=Number(rules.position||0)+1;
+  const changes=[{id:String(channel.id),parent_id:String(category.id),position:desiredPosition,lock_permissions:true}];
+  let previousPosition=desiredPosition;
+  for(const sibling of ordered.slice(ruleIndex+2)){
+   const oldPosition=Number(sibling.position||0),newPosition=Math.max(oldPosition,previousPosition+1);
+   if(newPosition!==oldPosition)changes.push({id:String(sibling.id),position:newPosition});
+   previousPosition=newPosition;
+  }
+  const currentIndex=children.findIndex(c=>String(c.id)===String(channel.id));
+  const alreadyPlaced=String(channel.parent_id||"")===String(category.id)&&currentIndex===children.findIndex(c=>String(c.id)===String(rules.id))+1;
+  if(!alreadyPlaced){
+   const moved=await discordApi(env,"/guilds/"+GUILD_ID+"/channels","PATCH",changes);
+   if(moved.status!==204)throw Error("Discord rejected the channel move (HTTP "+moved.status+").");
+  }
+  const verifyList=await discordApi(env,"/guilds/"+GUILD_ID+"/channels");
+  if(verifyList.status!==200||!Array.isArray(verifyList.data))throw Error("Could not verify the channel move (HTTP "+verifyList.status+").");
+  const verified=verifyList.data.filter(c=>c.type!==4&&String(c.parent_id||"")===String(category.id)).sort((a,b)=>Number(a.position||0)-Number(b.position||0)||String(a.id).localeCompare(String(b.id)));
+  const ri=verified.findIndex(c=>String(c.id)===String(rules.id)),mi=verified.findIndex(c=>String(c.id)===String(channel.id));
+  if(mi!==ri+1)throw Error("The mutations channel did not settle directly below rules.");
+  await env.DB.prepare("UPDATE mutations_category_move_state SET status='done',channel_id=?,category_id=?,rules_channel_id=?,position=?,last_error=NULL,updated_at=?,lease_until=0 WHERE id=1").bind(String(channel.id),String(category.id),String(rules.id),Number(verified[mi].position||0),new Date().toISOString()).run();
+ }catch(e){
+  await env.DB.prepare("UPDATE mutations_category_move_state SET status='error',last_error=?,updated_at=?,lease_until=0 WHERE id=1").bind(String(e).slice(0,1000),new Date().toISOString()).run();
+  throw e;
+ }finally{
+  await env.DB.prepare("UPDATE mutations_category_move_state SET lease_until=0 WHERE id=1").run().catch(()=>{});
+ }
+}
+
 async function maintainMutationsReferenceChannel(env){
  if(!env.DB||!env.DISCORD_BOT_TOKEN)return;
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS mutations_reference_state(id INTEGER PRIMARY KEY CHECK(id=1),channel_id TEXT,message_id TEXT,data_signature TEXT,last_attempt INTEGER,last_success INTEGER)").run();
@@ -4826,6 +4880,7 @@ async scheduled(event,env,ctx){
   ctx.waitUntil(removeObsoleteGetKeyDescription(env).catch(e=>console.error("bot description update",String(e))));
   ctx.waitUntil(maintainFeatureChannel(env).catch(e=>console.error("features maintenance",String(e))));
   ctx.waitUntil(maintainMutationsReferenceChannel(env).catch(e=>console.error("mutations reference channel",String(e))));
+  ctx.waitUntil(moveMutationsChannelBelowRules(env).catch(e=>console.error("mutations category placement",String(e))));
   ctx.waitUntil(maintainScriptReleaseFeed(env).catch(e=>console.error("script release feed",String(e))));
 
   ctx.waitUntil(cleanupUnwantedReleaseMessage(env).catch(e=>console.error("release message cleanup",String(e))));
