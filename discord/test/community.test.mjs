@@ -15,7 +15,7 @@ const key=publicKey.export({format:"der",type:"spki"}).subarray(-32).toString("h
 const tested=readFileSync(new URL("../src/index.js",import.meta.url),"utf8")
  .replaceAll(/import \{ (DurableObject|WorkerEntrypoint) \} from "cloudflare:workers";/g,(_,name)=>"class "+name+" {}")
  .replace(/const PUBLIC_KEY = "[a-f0-9]+";/,"const PUBLIC_KEY = "+JSON.stringify(key)+";")
- +"\nexport {ensureRobloxLinkTables,withRobloxMemberLock,maintainRobloxUnlinks,encryptRobloxRefreshToken,verifyUnlinkCommand,refreshRobloxUpdates,refreshWelcomeMemberStats,UNLINK_ROBLOX_COMMAND,nicknameBeforeRobloxLink,syncPublicRobloxAccounts,ensureStaffTicketTables,retryStaffTicketDeletions,staffTicketOpeningPayload,staffTicketPanelPayload,ensureStaffTicketPanel};\n";
+ +"\nexport {maintainRobloxUsernameRoles,verifyAdminLinkCommand,ensureRobloxLinkTables,withRobloxMemberLock,maintainRobloxUnlinks,encryptRobloxRefreshToken,verifyUnlinkCommand,refreshRobloxUpdates,refreshWelcomeMemberStats,UNLINK_ROBLOX_COMMAND,nicknameBeforeRobloxLink,syncPublicRobloxAccounts,ensureStaffTicketTables,retryStaffTicketDeletions,staffTicketOpeningPayload,staffTicketPanelPayload,ensureStaffTicketPanel};\n";
 const fname=join(scratch,"fixture-worker.mjs");writeFileSync(fname,'const fetch=(...args)=>globalThis[Symbol.for("syndicate.test.fetch")](...args);\n'+tested);
 const bot=await import(pathToFileURL(fname));
 const guild="1563067666170646558",app="1563150574805983252",rolesChan="1564527127276290098",patchChan="1563199116182425690",welcomeChan="1564527128253436005";
@@ -45,7 +45,7 @@ async function fixture(){
  sql.exec("CREATE TABLE roblox_achievement_role_catalog(role_key TEXT,kind TEXT,role_id TEXT,source_id TEXT); CREATE TABLE roblox_achievement_role_setup(id INTEGER PRIMARY KEY,status TEXT); CREATE TABLE community_intro_drafts(user_id TEXT PRIMARY KEY,data TEXT); CREATE TABLE club_event_host_profiles(discord_user_id TEXT,roblox_username TEXT);");
  sql.prepare("INSERT INTO roblox_achievement_role_catalog VALUES ('fixture','badge',?,'10')").run(controlled);
  const members=new Map([[member,{roles:[controlled,unrelated],nick:"RobloxOne"}],[other,{roles:[unrelated],nick:"OtherName"}]]);
- const state={responses:[],calls:[],members,failRole:null,failNick:null,ackFailures:0,revokeFails:0,revokes:0,commands:[{id:"111",type:1,name:"birthday"},{id:"222",type:1,name:"unlink-roblox",description:"Legacy command"}]};
+ const state={roles:new Map(),responses:[],calls:[],members,failRole:null,failNick:null,ackFailures:0,revokeFails:0,revokes:0,commands:[{id:"111",type:1,name:"birthday"},{id:"222",type:1,name:"unlink-roblox",description:"Legacy command"}]};
  function add(id=member,username="RobloxOne",nickname="Earlier nickname"){sql.prepare("INSERT INTO roblox_public_links VALUES(?,?,?,?,?,NULL,NULL,?,?)").run(id,"12345",username,nickname,"2100","2026-10-01","2026-10-01");}
  const handler=async(input,opts={})=>{
   const u=new URL(input),method=opts.method||"GET",body=opts.body&&typeof opts.body==="string"?JSON.parse(opts.body):opts.body;
@@ -62,11 +62,22 @@ async function fixture(){
   }
   if(p==="/applications/"+app+"/guilds/"+guild+"/commands")return http(state.commands);
   if(p==="/applications/"+app+"/guilds/"+guild+"/commands/222"&&method==="PATCH"){Object.assign(state.commands[1],body);return http(state.commands[1]);}
+  if(p==="/guilds/"+guild+"/roles"){
+   if(method==="GET")return http([...state.roles.values()]);
+   const role={id:String(++id),managed:false,...body};state.roles.set(role.id,role);return http(role);
+  }
+  const roleMatch=p.match(/^\/guilds\/\d+\/roles\/(\d+)$/);
+  if(roleMatch){
+   const role=state.roles.get(roleMatch[1]);if(!role)return http({code:10011},404);
+   if(method==="DELETE"){state.roles.delete(role.id);for(const person of members.values())person.roles=person.roles.filter(r=>r!==role.id);return http(null,204);}
+   if(method==="PATCH"){Object.assign(role,body);return http(role);}
+  }
   const m=p.match(/^\/guilds\/\d+\/members\/(\d+)(?:\/roles\/(\d+))?$/);
   if(m){
    const person=members.get(m[1]);
    if(!person)return http({code:10007},404);
    if(method==="GET")return http(person);
+   if(method==="PUT"&&m[2]){person.roles=[...new Set([...person.roles,m[2]])];return http(null,204);}
    if(method==="DELETE"&&m[2]){
     if(state.failRole){const err=state.failRole;state.failRole=null;return http(err[1],err[0]);}
     person.roles=person.roles.filter(r=>r!==m[2]);return http(null,204);
@@ -94,6 +105,107 @@ async function invoke(f,i){
 }
 const count=(sql,t)=>sql.prepare("SELECT COUNT(*) n FROM "+t).get().n;
 const textOf=f=>f.state.responses.at(-1)?.content||"";
+function adminLinkAction(value="12345",permission="8"){
+ const i=adminAction(member,permission);
+ i.data.name="link-member-roblox";
+ i.data.options.push({name:"username_or_id",type:3,value});
+ return i;
+}
+async function adminLinkFixture(){
+ const f=await fixture();f.env.ROBLOX_OPEN_CLOUD_API_KEY="fixture";
+ f.sql.exec("ALTER TABLE roblox_achievement_role_setup ADD COLUMN completed INTEGER DEFAULT 48; ALTER TABLE roblox_achievement_role_setup ADD COLUMN total INTEGER DEFAULT 48; INSERT INTO roblox_achievement_role_setup(id,status) VALUES(1,'ready')");
+ globalThis[fetchKey]=async(input,opts={})=>{
+  const u=new URL(input);
+  if(u.hostname==="users.roblox.com"){
+   if(u.pathname==="/v1/usernames/users")return http({data:[{id:12345,name:"RobloxOne"}]});
+   return http({id:12345,name:"RobloxOne"});
+  }
+  if(u.hostname==="apis.roblox.com"&&u.pathname.endsWith("/inventory-items"))return http({inventoryItems:[]});
+  return f.handler(input,opts);
+ };
+ return f;
+}
+test("administrator links the selected member by username or ID, preserving the admin account and allowing a repeated request",async()=>{
+ for(const name of ["12345","RobloxOne"]){
+  const f=await adminLinkFixture();f.add(other,"OtherName");
+  f.state.members.get(member).nick="Original nickname";
+  assert.equal((await invoke(f,adminLinkAction(name))).type,5);
+  const row=f.sql.prepare("SELECT * FROM roblox_public_links WHERE discord_user_id=?").get(member);
+  assert.equal(row.roblox_user_id,"12345");assert.equal(row.original_nickname,"Original nickname");
+  assert.equal(f.state.members.get(member).nick,"Original nickname");assert.match(textOf(f),new RegExp(member));
+  assert.equal(f.sql.prepare("SELECT roblox_username FROM roblox_public_links WHERE discord_user_id=?").get(other).roblox_username,"OtherName");
+  await invoke(f,adminLinkAction(name));assert.equal(count(f.sql,"roblox_public_links"),2);
+ }
+});
+test("admin link rejects ordinary users, moderators, bot targets, missing members and incomplete input",async()=>{
+ const f=await fixture();
+ for(const p of ["0","8192","16","268435456"])assert.match((await invoke(f,adminLinkAction("12345",p))).data.content,/Only server administrators/);
+ for(const change of [i=>i.data.resolved.users[member].bot=true,i=>delete i.data.resolved.members[member],i=>i.data.options.pop(),i=>i.data.options[1].value=" ",i=>i.data.options[0].type=3]){
+  const i=adminLinkAction();change(i);await invoke(f,i);assert.match(textOf(f),/Choose a server member|Enter the member/);
+ }
+ const wrong=adminLinkAction();wrong.guild_id="900000000000000099";assert.equal((await invoke(f,wrong)).type,4);
+ assert.equal(count(f.sql,"roblox_public_links"),0);assert.ok(f.state.calls.every(([,p])=>p.includes("/webhooks/")));
+});
+test("admin link preserves an existing different link and waits for the member's active account operation",async()=>{
+ const f=await adminLinkFixture();f.add();
+ f.sql.exec("UPDATE roblox_public_links SET roblox_user_id='54321'");
+ await invoke(f,adminLinkAction());assert.match(textOf(f),/unlink-roblox member first/);
+ assert.equal(f.sql.prepare("SELECT roblox_user_id FROM roblox_public_links").get().roblox_user_id,"54321");
+ await bot.withRobloxMemberLock(f.env,member,false,async()=>{await invoke(f,adminLinkAction());assert.match(textOf(f),/still finishing/);});
+});
+test("administrator link registration adds only its own command and verifies required permissions and inputs",async()=>{
+ const f=await fixture(),path="/api/v10/applications/"+app+"/guilds/"+guild+"/commands";
+ let creates=0;
+ globalThis[fetchKey]=async(input,opts={})=>{
+  if(new URL(input).pathname===path&&opts.method==="POST"){
+   creates++;const c={id:"333",...JSON.parse(opts.body)};f.state.commands.push(c);return http(c,201);
+  }
+  return f.handler(input,opts);
+ };
+ await bot.verifyAdminLinkCommand(f.env);
+ const c=f.state.commands.find(c=>c.name==="link-member-roblox");
+ assert.equal(c.default_member_permissions,"8");assert.deepEqual(c.options.map(o=>[o.name,o.type,o.required]),[["member",6,true],["username_or_id",3,true]]);
+ f.sql.exec("UPDATE roblox_admin_link_command_state SET checked_at=0");
+ await bot.verifyAdminLinkCommand(f.env);assert.equal(creates,1);assert.equal(f.state.commands.length,3);
+});
+test("username roles migrate existing links, retain chosen nicknames, rename in place and are deleted on unlink",async()=>{
+ const f=await fixture();f.add();f.state.members.get(member).nick="Chosen nickname";
+ f.state.roles.set(unrelated,{id:unrelated,name:"RobloxOne",permissions:"0",managed:false});
+ await bot.maintainRobloxUsernameRoles(f.env);
+ const row=f.sql.prepare("SELECT * FROM roblox_username_roles").get();
+ assert.notEqual(row.role_id,unrelated);assert.equal(f.state.roles.get(row.role_id).name,"RobloxOne");assert.ok(f.state.members.get(member).roles.includes(row.role_id));
+ assert.equal(f.state.members.get(member).nick,"Chosen nickname");
+ f.sql.exec("UPDATE roblox_public_links SET roblox_username='NewUsername'; UPDATE roblox_username_roles SET checked_at=0");
+ await bot.maintainRobloxUsernameRoles(f.env);assert.equal(f.state.roles.get(row.role_id).name,"NewUsername");
+ assert.equal(f.state.roles.size,2);
+ await invoke(f,interaction("roblox_self_unlink"));
+ assert.equal(count(f.sql,"roblox_username_roles"),0);assert.equal(f.state.roles.size,1);assert.ok(f.state.roles.has(unrelated));
+ assert.equal(f.state.members.get(member).nick,"Chosen nickname");
+});
+test("departure deletes only that member's username role and a later rejoin can recreate it",async()=>{
+ const f=await fixture();f.add();f.add(other,"OtherName");await bot.maintainRobloxUsernameRoles(f.env);
+ const role=f.sql.prepare("SELECT role_id FROM roblox_username_roles WHERE discord_user_id=?").get(member).role_id;
+ f.state.members.delete(member);f.sql.exec("UPDATE roblox_username_roles SET checked_at=0");
+ await bot.maintainRobloxUsernameRoles(f.env);assert.ok(!f.state.roles.has(role));assert.equal(count(f.sql,"roblox_username_roles"),1);
+ f.state.members.set(member,{roles:[unrelated],nick:"Welcome back"});await bot.maintainRobloxUsernameRoles(f.env);
+ assert.equal(count(f.sql,"roblox_username_roles"),2);assert.equal(f.state.members.get(member).nick,"Welcome back");
+});
+test("lost username-role creation receipts and deletion rate limits recover without duplicate roles",async()=>{
+ const f=await fixture();f.add();let lose=true,limited=false;
+ globalThis[fetchKey]=async(input,opts={})=>{
+  if(new URL(input).pathname==="/api/v10/guilds/"+guild+"/roles"&&opts.method==="POST"&&lose){
+   lose=false;await f.handler(input,opts);throw Error("Lost role receipt");
+  }
+  if(new URL(input).pathname.includes("/roles/")&&opts.method==="DELETE"&&limited)return http({retry_after:180},429);
+  return f.handler(input,opts);
+ };
+ await bot.maintainRobloxUsernameRoles(f.env);assert.equal(f.state.roles.size,1);
+ f.sql.exec("UPDATE roblox_username_roles SET checked_at=0,retry_at=0");
+ await bot.maintainRobloxUsernameRoles(f.env);assert.equal(f.state.roles.size,1);assert.equal(f.state.roles.values().next().value.name,"RobloxOne");
+ limited=true;await invoke(f,interaction("roblox_self_unlink"));assert.equal(count(f.sql,"roblox_public_links"),0);assert.equal(f.state.roles.size,1);
+ limited=false;f.sql.exec("UPDATE roblox_unlinks SET retry_at=0");await bot.maintainRobloxUnlinks(f.env);
+ assert.equal(f.state.roles.size,0);assert.equal(count(f.sql,"roblox_username_roles"),0);
+});
 test("ordinary member unlinks both link types, pending sign-in and preferences in one click",async()=>{
  const f=await fixture();f.add();f.add(other,"OtherName","OriginalOther");
  const token=await bot.encryptRobloxRefreshToken(f.env,"fixture-refresh");
@@ -104,7 +216,7 @@ test("ordinary member unlinks both link types, pending sign-in and preferences i
  const i=interaction("roblox_self_unlink");assert.equal((await invoke(f,i)).type,5);assert.match(textOf(f),/is unlinked/);
  assert.equal(count(f.sql,"roblox_public_links"),1);assert.ok(f.sql.prepare("SELECT 1 FROM roblox_public_links WHERE discord_user_id=?").get(other));
  for(const t of ["roblox_discord_links","roblox_link_states","roblox_index_role_preferences","roblox_unlinks"])assert.equal(count(f.sql,t),0,t);
- assert.deepEqual(f.state.members.get(member),{roles:[unrelated],nick:"Earlier nickname"});
+ assert.deepEqual(f.state.members.get(member),{roles:[unrelated],nick:"RobloxOne"});
  assert.equal(count(f.sql,"roblox_unlink_revocations"),1);
  await bot.maintainRobloxUnlinks(f.env);assert.equal(count(f.sql,"roblox_unlink_revocations"),1);
  f.sql.exec("UPDATE roblox_unlink_revocations SET retry_at=0");await bot.maintainRobloxUnlinks(f.env);assert.equal(count(f.sql,"roblox_unlink_revocations"),0);assert.equal(f.state.revokes,2);
@@ -142,7 +254,7 @@ test("rate limits and a large set of achievement roles recover without another c
  assert.deepEqual(f.state.members.get(member).roles,[unrelated]);assert.equal(count(f.sql,"roblox_unlinks"),0);
 });
 test("Discord hierarchy failures do not keep the account linked or strip roles on a later link",async()=>{
- const f=await fixture();f.add();f.state.failNick=true;await invoke(f,interaction("roblox_self_unlink"));assert.equal(count(f.sql,"roblox_public_links"),0);
+ const f=await fixture();f.add();f.state.failRole=[403,{code:50013}];await invoke(f,interaction("roblox_self_unlink"));assert.equal(count(f.sql,"roblox_public_links"),0);
  assert.equal(f.sql.prepare("SELECT phase FROM roblox_unlinks").get().phase,"blocked");
  const ok=await bot.withRobloxMemberLock(f.env,member,false,()=>{f.add();return true});assert.equal(ok,true);
  f.state.members.get(member).roles.push(controlled);f.sql.exec("UPDATE roblox_unlinks SET retry_at=0");await bot.maintainRobloxUnlinks(f.env);
@@ -323,16 +435,16 @@ test("a short Discord member-lookup limit retries inline and completes the role 
  assert.deepEqual(f.sync.memberCalls,["GET","GET"]);
  assert.equal(f.sql.prepare("SELECT sync_error FROM roblox_public_links").get().sync_error,null);
 });
-test("a long Discord nickname rate limit schedules a retry from Retry-After and preserves the account",async()=>{
+test("a long Discord member rate limit schedules a retry from Retry-After and preserves the account",async()=>{
  const f=await discordRoleSyncFixture();f.state.members.get(member).nick="Old nickname";
- f.sync.onMember=method=>method==="PATCH"?new Response("{}",{status:429,headers:{"Retry-After":"180"}}):null;
+ f.sync.onMember=method=>method==="GET"?new Response("{}",{status:429,headers:{"Retry-After":"180"}}):null;
  await bot.syncPublicRobloxAccounts(f.env);
  const row=f.sql.prepare("SELECT next_sync_at,sync_started_at,sync_error FROM roblox_public_links").get();
  assert.ok(Date.parse(row.next_sync_at)>Date.now()+179000);assert.ok(Date.parse(row.next_sync_at)<Date.now()+182000);
  assert.equal(row.sync_started_at,null);assert.match(row.sync_error,/rate-limited/);
- await bot.syncPublicRobloxAccounts(f.env);assert.deepEqual(f.sync.memberCalls,["GET","PATCH"]);
+ await bot.syncPublicRobloxAccounts(f.env);assert.deepEqual(f.sync.memberCalls,["GET"]);
  f.sync.onMember=()=>null;f.sql.exec("UPDATE roblox_public_links SET next_sync_at='1970'");await bot.syncPublicRobloxAccounts(f.env);
- assert.equal(f.sql.prepare("SELECT sync_error FROM roblox_public_links").get().sync_error,null);assert.equal(f.state.members.get(member).nick,"RobloxOne");
+ assert.equal(f.sql.prepare("SELECT sync_error FROM roblox_public_links").get().sync_error,null);assert.equal(f.state.members.get(member).nick,"Old nickname");
 });
 async function staffFixture(){
  const f=await fixture();
