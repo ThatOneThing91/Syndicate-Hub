@@ -109,6 +109,7 @@ function adminLinkAction(value="12345",permission="8"){
  const i=adminAction(member,permission);
  i.data.name="link-member-roblox";
  i.data.options.push({name:"username_or_id",type:3,value});
+ i.data.resolved.members[member]={roles:[controlled,unrelated],nick:"Original nickname"};
  return i;
 }
 async function adminLinkFixture(){
@@ -117,7 +118,7 @@ async function adminLinkFixture(){
  globalThis[fetchKey]=async(input,opts={})=>{
   const u=new URL(input);
   if(u.hostname==="users.roblox.com"){
-   if(u.pathname==="/v1/usernames/users")return http({data:[{id:12345,name:"RobloxOne"}]});
+   if(["/v1/usernames/users","/v1/users"].includes(u.pathname))return http({data:[{id:12345,name:"RobloxOne"}]});
    return http({id:12345,name:"RobloxOne"});
   }
   if(u.hostname==="apis.roblox.com"&&u.pathname.endsWith("/inventory-items"))return http({inventoryItems:[]});
@@ -167,6 +168,49 @@ test("administrator link registration adds only its own command and verifies req
  assert.equal(c.default_member_permissions,"8");assert.deepEqual(c.options.map(o=>[o.name,o.type,o.required]),[["member",6,true],["username_or_id",3,true]]);
  f.sql.exec("UPDATE roblox_admin_link_command_state SET checked_at=0");
  await bot.verifyAdminLinkCommand(f.env);assert.equal(creates,1);assert.equal(f.state.commands.length,3);
+});
+test("admin linking uses Discord's signed member selection even while member lookups are rate limited",async()=>{
+ const f=await adminLinkFixture(),handler=globalThis[fetchKey];
+ globalThis[fetchKey]=async(input,opts={})=>{
+  if(new URL(input).pathname.endsWith("/members/"+member)&&(!opts.method||opts.method==="GET"))throw Error("Unexpected extra member lookup");
+  return handler(input,opts);
+ };
+ await invoke(f,adminLinkAction());assert.match(textOf(f),/is linked/);
+ assert.equal(count(f.sql,"roblox_public_links"),1);assert.equal(count(f.sql,"roblox_username_roles"),1);
+});
+test("new admin link survives role creation rate limits, then completes automatically once the service recovers",async()=>{
+ const f=await adminLinkFixture(),handler=globalThis[fetchKey];let limited=true;
+ globalThis[fetchKey]=async(input,opts={})=>{
+  if(new URL(input).pathname.endsWith("/roles")&&opts.method==="POST"&&limited)return http({retry_after:120},429);
+  return handler(input,opts);
+ };
+ await invoke(f,adminLinkAction());assert.match(textOf(f),/Saved the Roblox link.*retry automatically/s);
+ const row=f.sql.prepare("SELECT * FROM roblox_public_links").get();
+ assert.equal(row.roblox_user_id,"12345");assert.ok(Date.parse(row.next_sync_at)>Date.now()+119000);
+ limited=false;f.sql.exec("UPDATE roblox_public_links SET next_sync_at='1970'");
+ await bot.syncPublicRobloxAccounts(f.env);
+ assert.equal(f.sql.prepare("SELECT sync_error FROM roblox_public_links").get().sync_error,null);
+ assert.equal(f.state.roles.size,1);assert.equal(f.state.roles.values().next().value.name,"RobloxOne");
+});
+test("unlink cancels an accepted admin link while its initial role assignment is waiting",async()=>{
+ const f=await adminLinkFixture(),handler=globalThis[fetchKey];let failed=true;
+ globalThis[fetchKey]=async(input,opts={})=>{
+  if(new URL(input).pathname.endsWith("/inventory-items")&&failed)return http({},503);
+  return handler(input,opts);
+ };
+ await invoke(f,adminLinkAction());assert.match(textOf(f),/Saved the Roblox link/);
+ await invoke(f,adminAction(member));failed=false;
+ await bot.syncPublicRobloxAccounts(f.env);await bot.maintainRobloxUsernameRoles(f.env);
+ assert.equal(count(f.sql,"roblox_public_links"),0);assert.equal(f.state.roles.size,0);
+});
+test("an administrator can unlink a member they linked and delete that member's username role",async()=>{
+ const f=await adminLinkFixture();f.add(other,"OtherName");
+ await invoke(f,adminLinkAction());const role=f.sql.prepare("SELECT role_id FROM roblox_username_roles WHERE discord_user_id=?").get(member).role_id;
+ assert.ok(f.state.roles.has(role));
+ await invoke(f,adminAction(member));
+ assert.match(textOf(f),/is unlinked/);assert.equal(f.sql.prepare("SELECT 1 FROM roblox_public_links WHERE discord_user_id=?").get(member),undefined);
+ assert.ok(!f.state.roles.has(role));assert.equal(count(f.sql,"roblox_username_roles"),0);
+ assert.equal(f.sql.prepare("SELECT roblox_username FROM roblox_public_links WHERE discord_user_id=?").get(other).roblox_username,"OtherName");
 });
 test("username roles migrate existing links, retain chosen nicknames, rename in place and are deleted on unlink",async()=>{
  const f=await fixture();f.add();f.state.members.get(member).nick="Chosen nickname";

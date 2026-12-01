@@ -2510,11 +2510,13 @@ async function ensureMemberIdRole(env,discordId,robloxId){
 }
 
 async function usernameRoleRequest(env,path,method="GET",body){
- const result=await discordApi(env,path,method,body,AbortSignal.timeout(8000));
+ let result;
+ try{result=await discordApi(env,path,method,body,AbortSignal.timeout(8000));}
+ catch{throw Object.assign(Error("Discord username role request lost its connection."),{retryAfter:60000});}
  if(result.status>=200&&result.status<300)return result.data;
  if(result.status===404&&[10007,10011].includes(result.data?.code))return null;
  const error=Error("Roblox username role HTTP "+result.status);
- error.retryAfter=result.status===429?Math.max(60000,Math.ceil(Number(result.data?.retry_after??result.retryAfter??1)*1000)):60000;
+ if(result.status===429||result.status>=500)error.retryAfter=result.status===429?Math.max(60000,Math.ceil(Number(result.data?.retry_after??result.retryAfter??1)*1000)):60000;
  throw error;
 }
 async function deleteRobloxUsernameRole(env,did){
@@ -2534,6 +2536,7 @@ async function deleteRobloxUsernameRole(env,did){
 async function ensureRobloxUsernameRole(env,link,member){
  const did=String(link.discord_user_id),name=String(link.roblox_username),rid=String(link.roblox_user_id);
  if(!/^[A-Za-z0-9_]{3,20}$/.test(name))throw Error("Roblox username is invalid");
+ try{
  await env.DB.prepare("INSERT OR IGNORE INTO roblox_username_roles(discord_user_id,pending_name,checked_at) VALUES(?,?,0)").bind(did,"roblox-link-"+crypto.randomUUID()).run();
  const row=await env.DB.prepare("SELECT * FROM roblox_username_roles WHERE discord_user_id=?").bind(did).first();
  const path="/guilds/"+GUILD_ID+"/roles";
@@ -2552,6 +2555,10 @@ async function ensureRobloxUsernameRole(env,link,member){
  if(!(member.roles||[]).includes(role.id))await usernameRoleRequest(env,"/guilds/"+GUILD_ID+"/members/"+did+"/roles/"+role.id,"PUT");
  await env.DB.prepare("UPDATE roblox_username_roles SET roblox_user_id=?,username=?,checked_at=?,retry_at=0,last_error=NULL WHERE discord_user_id=?").bind(rid,name,Date.now(),did).run();
  return role.id;
+ }catch(e){
+  await env.DB.prepare("UPDATE roblox_username_roles SET retry_at=?,last_error=? WHERE discord_user_id=?").bind(Date.now()+(e.retryAfter||60000),String(e).slice(0,300),did).run();
+  throw e;
+ }
 }
 async function maintainRobloxUsernameRoles(env){
  await ensureRobloxLinkTables(env);
@@ -2679,8 +2686,11 @@ async function robloxInventoryOwnership(accessToken,robloxUserId,useApiKey=false
  for(let page=0;page<5;page++){
   if(pageToken)url.searchParams.set("pageToken",pageToken);
   const headers=useApiKey?{"x-api-key":String(accessToken)}:{Authorization:"Bearer "+String(accessToken)};
-  const response=await fetch(url.toString(),{headers,signal:AbortSignal.timeout(15000)});
+  let response;
+  try{response=await fetch(url.toString(),{headers,signal:AbortSignal.timeout(15000)});}
+  catch{throw Object.assign(Error("Roblox inventory request lost its connection."),{retryAfter:60000});}
   const data=await response.json().catch(()=>null);
+  if(response.status===429||response.status>=500)throw Object.assign(Error("Roblox inventory HTTP "+response.status),{retryAfter:Math.max(60000,Number(response.headers.get("Retry-After")||0)*1000)});
   if(!response.ok||!Array.isArray(data?.inventoryItems)){
    if(useApiKey&&(response.status===401||response.status===403))throw Error("Roblox did not allow access to this account's inventory (HTTP "+response.status+"). It may be private. Leave the username blank and use the Roblox approval flow, or make the inventory visible to everyone.");
    throw Error("Roblox inventory read failed (HTTP "+response.status+"). Confirm the inventory permission was approved.");
@@ -2785,11 +2795,15 @@ async function beginRobloxPublicLink(i,env,accountInput,targetId=null){
  if(setup?.status!=="ready")return reply("The badge and gamepass roles are still being prepared ("+Number(setup?.completed||0)+"/"+Number(setup?.total||ROBLOX_ACHIEVEMENT_ROLES.length)+"). Try /link-roblox again shortly.");
  let account;
  try{account=await resolveRobloxProfileByInput(accountInput)}catch(e){return reply("I could not resolve that Roblox username or ID. "+String(e).slice(0,300))}
+ // Discord includes the selected guild member in its signed interaction.
+ const providedMember=targetId?i.data?.resolved?.members?.[did]:i.member;
+ const providedUser=targetId?i.data?.resolved?.users?.[did]:i.member?.user;
+ const snapshot=Array.isArray(providedMember?.roles)&&providedUser?.id===did?{status:200,data:{...providedMember,user:providedUser}}:null;
  let [existingOAuth,otherOAuth,link,member]=await Promise.all([
   env.DB.prepare("SELECT roblox_user_id,roblox_username FROM roblox_discord_links WHERE discord_user_id=?").bind(did).first(),
   env.DB.prepare("SELECT discord_user_id FROM roblox_discord_links WHERE roblox_user_id=?").bind(account.id).first(),
   env.DB.prepare("SELECT roblox_user_id,roblox_username,original_nickname FROM roblox_public_links WHERE discord_user_id=?").bind(did).first(),
-  discordRobloxMemberRequest(env,did).catch(error=>({error}))
+  snapshot?Promise.resolve(snapshot):discordRobloxMemberRequest(env,did).catch(error=>({error}))
  ]);
  if(existingOAuth){
   if(String(existingOAuth.roblox_user_id)===account.id)return reply("This Roblox account is already linked and its badge/gamepass roles refresh automatically.");
@@ -2813,8 +2827,12 @@ async function beginRobloxPublicLink(i,env,accountInput,targetId=null){
   const subject=targetId?"<@"+did+">":"Your account";
   return reply(subject+" is linked to **"+account.username+"** (Roblox ID "+account.id+"). Assigned the **"+account.username+"** username role, added "+result.added+" achievement role(s), and removed "+result.removed+" role(s). Roles refresh about every 10 minutes. The username role is deleted when the member unlinks or leaves.");
  }catch(e){
+  if(e.retryAfter){
+   await env.DB.prepare("UPDATE roblox_public_links SET next_sync_at=?,sync_error=?,sync_started_at=NULL,updated_at=? WHERE discord_user_id=? AND roblox_user_id=?")
+    .bind(new Date(Date.now()+e.retryAfter).toISOString(),String(e).slice(0,500),new Date().toISOString(),did,account.id).run();
+   return reply("Saved the Roblox link to **"+account.username+"** for <@"+did+">. The service asked us to wait, so role assignment will retry automatically. You can use **Unlink My Roblox** to cancel your own link, or an administrator can use /unlink-roblox member.");
+  }
   if(newLink)await env.DB.prepare("DELETE FROM roblox_public_links WHERE discord_user_id=? AND roblox_user_id=?").bind(did,account.id).run();
-  if(e.retryAfter)return reply(newLink?"Discord is temporarily unavailable. Please try linking again in a few minutes.":"Your account is already linked. The bot will retry the role check automatically.");
   return reply("I couldn't check that Roblox account. "+String(e).slice(0,500)+(targetId?" If its inventory is private, the member can use /link-roblox with the username blank to approve access.":" If its inventory is private, leave the username blank and use Roblox approval."));
  }
 }
