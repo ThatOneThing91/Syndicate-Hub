@@ -21,7 +21,8 @@ async function refreshWelcomeMemberStats(env){
   const history=await discordApi(env,"/channels/"+welcome.id+"/messages?limit=100");
   if(history.status!==200||!Array.isArray(history.data))return;
   const mostRecent=history.data.find(m=>m.author?.id===APPLICATION_ID&&
-   Array.isArray(m.embeds)&&m.embeds.some(e=>e.title==="Welcome!"||String(e.title||"").startsWith("Welcome, ")));
+   Array.isArray(m.embeds)&&m.embeds.some(e=>e.title==="Welcome!"||String(e.title||"").startsWith("Welcome, "))&&
+   m.components?.some(row=>row.components?.some(c=>c.custom_id?.startsWith("welcome_wave:"))));
   if(!mostRecent)return;
   await env.DB.prepare("INSERT INTO welcome_member_stats(id,channel_id,message_id,last_total,last_online,updated_at) VALUES(1,?,?,NULL,NULL,?) ON CONFLICT(id) DO UPDATE SET channel_id=excluded.channel_id,message_id=excluded.message_id,last_total=NULL,last_online=NULL,updated_at=excluded.updated_at WHERE welcome_member_stats.channel_id<>excluded.channel_id")
    .bind(String(welcome.id),String(mostRecent.id),"1970-01-01T00:00:00Z").run();
@@ -39,12 +40,16 @@ async function refreshWelcomeMemberStats(env){
  if(!totalOk&&!onlineOk)return;
  const stamp=new Date().toISOString();
  if((!totalOk||total===current.last_total)&&(!onlineOk||online===current.last_online)){
-  await env.DB.prepare("UPDATE welcome_member_stats SET updated_at=? WHERE id=1").bind(stamp).run();return;
+  await env.DB.prepare("UPDATE welcome_member_stats SET updated_at=? WHERE id=1 AND message_id=?").bind(stamp,current.message_id).run();return;
  }
  const result=await discordApi(env,"/channels/"+current.channel_id+"/messages/"+current.message_id);
+ if(result.status===404){
+  await env.DB.prepare("DELETE FROM welcome_member_stats WHERE id=1 AND message_id=?").bind(current.message_id).run();return;
+ }
  if(result.status!==200||!result.data?.embeds?.[0])throw Error("Welcome message cannot be retrieved: "+result.status);
+ if(result.data.author?.id!==APPLICATION_ID||!result.data.components?.some(row=>row.components?.some(c=>c.custom_id?.startsWith("welcome_wave:"))))return;
  const old=result.data.embeds[0];
- const fields=(Array.isArray(old.fields)?old.fields:[]).filter(f=>!["👥 Server Members","🟢 Online Now"].includes(f.name));
+ const fields=(Array.isArray(old.fields)?old.fields:[]).filter(f=>!(totalOk&&f.name==="👥 Server Members")&&!(onlineOk&&f.name==="🟢 Online Now"));
  if(totalOk)fields.push({name:"👥 Server Members",value:total.toLocaleString("en-US"),inline:true});
  if(onlineOk)fields.push({name:"🟢 Online Now",value:online.toLocaleString("en-US"),inline:true});
  const embed={title:old.title,description:old.description,color:old.color,fields,footer:{text:"Member count updates automatically."},
@@ -53,8 +58,8 @@ async function refreshWelcomeMemberStats(env){
   ...(old.timestamp?{timestamp:old.timestamp}:{})};
  const edit=await discordApi(env,"/channels/"+current.channel_id+"/messages/"+current.message_id,"PATCH",{embeds:[embed],allowed_mentions:{parse:[]}});
  if(edit.status!==200)throw Error("Welcome count refresh HTTP "+edit.status);
- await env.DB.prepare("UPDATE welcome_member_stats SET last_total=?,last_online=?,updated_at=? WHERE id=1")
-  .bind(totalOk?total:current.last_total,onlineOk?online:current.last_online,stamp).run();
+ await env.DB.prepare("UPDATE welcome_member_stats SET last_total=?,last_online=?,updated_at=? WHERE id=1 AND message_id=?")
+  .bind(totalOk?total:current.last_total,onlineOk?online:current.last_online,stamp,current.message_id).run();
 }
 async function ensureJoinTrackingTable(env){
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS member_join_welcomes(user_id TEXT PRIMARY KEY,role_assigned INTEGER NOT NULL DEFAULT 0,welcome_sent INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,joined_at TEXT,welcome_message_id TEXT,welcome_channel_id TEXT,welcome_lease_until INTEGER NOT NULL DEFAULT 0)").run();
@@ -92,6 +97,10 @@ async function handleMemberJoin(env,state,member){
   roleDone=result.status===204;
   if(!roleDone)await memberJoinDiag(env,"role_failure","Initiate role HTTP "+result.status+" for "+user.id+" "+JSON.stringify(result.data||{}).slice(0,170));
  }else if(!initiate)await memberJoinDiag(env,"role_failure","Initiate role missing or roles HTTP "+rr.status);
+ if(sameJoin&&prior.welcome_sent&&prior.welcome_message_id){
+  if(roleDone&&!prior.role_assigned)await env.DB.prepare("UPDATE member_join_welcomes SET role_assigned=1,updated_at=? WHERE user_id=? AND joined_at=?").bind(new Date().toISOString(),user.id,joinedAt).run();
+  return;
+ }
  const claimTime=Date.now(),leaseUntil=claimTime+90000;
  const claim=await env.DB.prepare("INSERT INTO member_join_welcomes(user_id,role_assigned,welcome_sent,updated_at,joined_at,welcome_message_id,welcome_channel_id,welcome_lease_until) VALUES(?,?,0,?,?,NULL,NULL,?) ON CONFLICT(user_id) DO UPDATE SET role_assigned=excluded.role_assigned,welcome_sent=0,updated_at=excluded.updated_at,joined_at=excluded.joined_at,welcome_message_id=NULL,welcome_channel_id=NULL,welcome_lease_until=excluded.welcome_lease_until WHERE member_join_welcomes.joined_at IS NOT excluded.joined_at OR ((member_join_welcomes.welcome_sent=0 OR member_join_welcomes.welcome_message_id IS NULL) AND member_join_welcomes.welcome_lease_until<=?)")
   .bind(user.id,roleDone?1:0,new Date().toISOString(),joinedAt,leaseUntil,claimTime).run();
@@ -949,7 +958,9 @@ const LINK_ROBLOX_COMMAND = Object.freeze({
  options:[{type:3,name:"username_or_id",description:"Username or ID for public inventory; blank starts Roblox sign-in for private inventory",required:false}]
 });
 const UNLINK_ROBLOX_COMMAND = Object.freeze({
- name:"unlink-roblox",description:"Unlink Roblox and remove your achievement roles",type:1,dm_permission:false
+ name:"unlink-roblox",description:"Unlink a server member’s Roblox account",type:1,dm_permission:false,
+ default_member_permissions:"8",
+ options:[{type:6,name:"member",description:"Server member whose Roblox account you want to unlink",required:true}]
 });
 const BIRTHDAY_COMMAND = Object.freeze({
  name:"birthday",
@@ -2327,6 +2338,23 @@ function discordResponse(value){
  if(value instanceof Response)return value;
  return new Response(JSON.stringify(value),{headers:{"content-type":"application/json"}});
 }
+async function editInteractionReply(i,body){
+ const url="https://discord.com/api/v10/webhooks/"+APPLICATION_ID+"/"+i.token+"/messages/@original";
+ const deadline=Date.now()+22000;
+ for(let attempt=0;attempt<4;attempt++){
+  let delay=300*2**attempt;
+  try{
+   const r=await fetch(url,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(Math.min(6000,Math.max(1,deadline-Date.now())))});
+   if(r.ok)return;
+   const detail=await r.json().catch(()=>({}));
+   const registering=r.status===404&&[10008,10015].includes(detail.code);
+   if(r.status===429)delay=Math.max(delay,Math.ceil(Number(detail.retry_after||0)*1000));
+   else if(!registering&&r.status<500){console.error("interaction reply HTTP",r.status,detail.code);return;}
+  }catch(e){if(attempt===3){console.error("interaction reply network",e.name);return;}}
+  if(attempt===3||Date.now()+delay>=deadline){console.error("interaction reply retry budget exhausted");return;}
+  await new Promise(resolve=>setTimeout(resolve,delay));
+ }
+}
 async function delayedReply(i,env,ctx,work,ephemeral=true){
  ctx.waitUntil((async()=>{
   let response;
@@ -2340,25 +2368,7 @@ async function delayedReply(i,env,ctx,work,ephemeral=true){
    components:data.components||[],
    allowed_mentions:data.allowed_mentions||{parse:[]}
   };
-  const url="https://discord.com/api/v10/webhooks/"+APPLICATION_ID+"/"+i.token+"/messages/@original";
-  for(let attempt=0;attempt<3;attempt++){
-   try{
-    const r=await fetch(url,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),signal:AbortSignal.timeout(6000)});
-    if(r.ok)return;
-    const detail=(await r.text()).slice(0,250);
-    if((r.status===429||r.status>=500)&&attempt<2){
-     let waitMs=250*(2**attempt);
-     if(r.status===429){try{waitMs=Math.min(3000,Math.max(250,Math.ceil(Number(JSON.parse(detail).retry_after||0)*1000)||waitMs))}catch{}}
-     await new Promise(resolve=>setTimeout(resolve,waitMs));
-     continue;
-    }
-    console.error("delayed response",r.status,detail);
-    return;
-   }catch(e){
-    if(attempt<2){await new Promise(resolve=>setTimeout(resolve,250*(2**attempt)));continue}
-    console.error("delayed response network",e);
-   }
-  }
+  await editInteractionReply(i,body);
  })());
  return discordResponse({type:5,data:ephemeral?{flags:64}:{}});
 }
@@ -2395,8 +2405,8 @@ async function managementModal(i){
  return {type:4,data:{flags:64,content:"Revoke all active keys for Roblox ID **"+uid+"**?",components:[{type:1,components:[{type:2,style:4,label:"Confirm Revoke",custom_id:"mg_confirm_"+uid},{type:2,style:2,label:"Cancel",custom_id:"mg_cancel"}]}]}};
 }
 
-async function discordApi(env,path,method="GET",body){
- const r=await fetch("https://discord.com/api/v10"+path,{method,headers:{"Authorization":"Bot "+env.DISCORD_BOT_TOKEN,...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
+async function discordApi(env,path,method="GET",body,signal){
+ const r=await fetch("https://discord.com/api/v10"+path,{method,signal,headers:{"Authorization":"Bot "+env.DISCORD_BOT_TOKEN,...(body?{"Content-Type":"application/json"}:{})},...(body?{body:JSON.stringify(body)}:{})});
  return {status:r.status,data:r.status===204?null:await r.json().catch(()=>null)};
 }
 async function discordRoleMembershipApi(env,path,method){
@@ -2443,7 +2453,11 @@ async function ensureRobloxLinkTables(env){
   env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_link_states(state TEXT PRIMARY KEY,discord_user_id TEXT NOT NULL,code_verifier TEXT NOT NULL,expires_at TEXT NOT NULL,created_at TEXT NOT NULL)"),
   env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_discord_links(discord_user_id TEXT PRIMARY KEY,roblox_user_id TEXT NOT NULL UNIQUE,roblox_username TEXT NOT NULL,refresh_cipher TEXT NOT NULL,refresh_iv TEXT NOT NULL,original_nickname TEXT,next_sync_at TEXT NOT NULL,sync_started_at TEXT,sync_error TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)"),
   env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_public_links(discord_user_id TEXT PRIMARY KEY,roblox_user_id TEXT NOT NULL,roblox_username TEXT NOT NULL,original_nickname TEXT,next_sync_at TEXT NOT NULL,sync_started_at TEXT,sync_error TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)"),
-  env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_index_role_preferences(discord_user_id TEXT NOT NULL,roblox_user_id TEXT NOT NULL,compact INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,PRIMARY KEY(discord_user_id,roblox_user_id))")
+  env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_index_role_preferences(discord_user_id TEXT NOT NULL,roblox_user_id TEXT NOT NULL,compact INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,PRIMARY KEY(discord_user_id,roblox_user_id))"),
+  env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_member_locks(discord_user_id TEXT PRIMARY KEY,owner TEXT NOT NULL,expires_at INTEGER NOT NULL)"),
+  env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_unlinks(discord_user_id TEXT PRIMARY KEY,job_id TEXT NOT NULL,phase TEXT NOT NULL,linked_names TEXT,original_nickname TEXT,retry_at INTEGER NOT NULL DEFAULT 0,last_error TEXT)"),
+  env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_unlink_receipts(interaction_id TEXT PRIMARY KEY,created_at INTEGER NOT NULL)"),
+  env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_unlink_revocations(job_id TEXT PRIMARY KEY,cipher TEXT NOT NULL,iv TEXT NOT NULL,retry_at INTEGER NOT NULL DEFAULT 0)")
  ]);
 }
 
@@ -2490,9 +2504,9 @@ async function beginRobloxLink(i,env){
  if(!did)return reply("I couldn't identify your Discord account.");
  await ensureRobloxLinkTables(env);
  const existing=await env.DB.prepare("SELECT roblox_username FROM roblox_discord_links WHERE discord_user_id=?").bind(did).first();
- if(existing)return reply("Your Discord account is already linked to Roblox username "+String(existing.roblox_username).replace(/[*_~|]/g,"")+". Use /unlink-roblox before linking another account.");
+ if(existing)return reply("Your Discord account is already linked to Roblox username "+String(existing.roblox_username).replace(/[*_~|]/g,"")+". Choose **Unlink My Roblox** in <#1564527127276290098> before linking another account.");
  const publicExisting=await env.DB.prepare("SELECT roblox_username FROM roblox_public_links WHERE discord_user_id=?").bind(did).first();
- if(publicExisting)return reply("Your Discord account is already linked to Roblox username "+String(publicExisting.roblox_username).replace(/[*_~|]/g,"")+". Use /unlink-roblox before linking another account.");
+ if(publicExisting)return reply("Your Discord account is already linked to Roblox username "+String(publicExisting.roblox_username).replace(/[*_~|]/g,"")+". Choose **Unlink My Roblox** in <#1564527127276290098> before linking another account.");
  const config=robloxOAuthConfig(env);
  if(!config.clientId||!config.clientSecret)return reply("Roblox account linking is not configured yet. The server owner needs to register the Roblox OAuth app and add its client ID and secret to the Syndicate Discord Worker.");
  const state=randomBase64Url(32),verifier=randomBase64Url(48);
@@ -2656,12 +2670,19 @@ async function resolveRobloxProfileByInput(input){
  if(profile.name)return {id:String(profile.id),username:String(profile.name)};
  const response=await fetch("https://users.roblox.com/v1/users/"+encodeURIComponent(profile.id),{signal:AbortSignal.timeout(15000)});
  const data=await response.json().catch(()=>null);
- if(!response.ok||!data?.id||!data?.name)throw Error("That Roblox user ID could not be found.");
+ if(response.status===404)throw Error("That Roblox user ID could not be found.");
+ if(!response.ok)throw Error("Roblox profile service HTTP "+response.status+".");
+ if(String(data?.id)!==String(profile.id)||!data?.name)throw Error("Roblox returned an incomplete profile.");
  return {id:String(data.id),username:String(data.name)};
 }
 function robloxPublicLinkModal(){
  const payload={type:9,data:{custom_id:"roblox_public_link_modal",title:"Link Roblox Account",components:[{type:1,components:[{type:4,custom_id:"roblox_username_or_id",label:"Roblox username or user ID",style:1,required:true,min_length:1,max_length:50,placeholder:"Username or numeric ID"}]}]}};
  return new Response(JSON.stringify(payload),{headers:{"content-type":"application/json"}});
+}
+async function nicknameBeforeRobloxLink(env,did,current){
+ const old=await env.DB.prepare("SELECT linked_names,original_nickname FROM roblox_unlinks WHERE discord_user_id=? AND phase!='detach'").bind(did).first();
+ if(current&&old&&JSON.parse(old.linked_names||"[]").includes(current.toLowerCase()))return old.original_nickname;
+ return current??null;
 }
 async function beginRobloxPublicLink(i,env,accountInput){
  const did=String(i.member?.user?.id||i.user?.id||"");
@@ -2686,14 +2707,14 @@ async function beginRobloxPublicLink(i,env,accountInput){
  ]);
  if(existingOAuth){
   if(String(existingOAuth.roblox_user_id)===account.id)return reply("This Roblox account is already linked and its badge/gamepass roles refresh automatically.");
-  return reply("A different Roblox account is already linked. Use /unlink-roblox before linking another one.");
+  return reply("A different Roblox account is already linked. Choose **Unlink My Roblox** in <#1564527127276290098> before linking another one.");
  }
  if(otherOAuth)return reply("That Roblox account is already linked through Roblox approval. Contact an administrator if this is your account.");
- if(link&&String(link.roblox_user_id)!==account.id)return reply("A different Roblox account is already linked. Use /unlink-roblox before linking another one.");
+ if(link&&String(link.roblox_user_id)!==account.id)return reply("A different Roblox account is already linked. Choose **Unlink My Roblox** in <#1564527127276290098> before linking another one.");
  if(member.status!==200)return reply("I couldn't find your Discord membership in Shadow Syndicate.");
  const stamp=new Date().toISOString(),newLink=!link;
  if(newLink){
-  link={discord_user_id:did,roblox_user_id:account.id,roblox_username:account.username,original_nickname:member.data.nick??null};
+  link={discord_user_id:did,roblox_user_id:account.id,roblox_username:account.username,original_nickname:await nicknameBeforeRobloxLink(env,did,member.data.nick)};
   await env.DB.prepare("INSERT INTO roblox_public_links(discord_user_id,roblox_user_id,roblox_username,original_nickname,next_sync_at,sync_started_at,sync_error,created_at,updated_at) VALUES(?,?,?,?,?,NULL,NULL,?,?)")
    .bind(did,account.id,account.username,link.original_nickname,new Date(Date.now()+15*60*1000).toISOString(),stamp,stamp).run();
  }
@@ -2719,7 +2740,11 @@ async function robloxOAuthCallback(request,env){
  if(!/^[A-Za-z0-9_-]{32,100}$/.test(state)||!code)return robloxHtmlPage("Invalid link","The link expired or could not be verified. Start again with /link-roblox.",400);
  const pending=await env.DB.prepare("SELECT discord_user_id,code_verifier,expires_at FROM roblox_link_states WHERE state=?").bind(state).first();
  if(!pending||Date.parse(pending.expires_at)<=Date.now())return robloxHtmlPage("Link expired","Start again with /link-roblox in Discord.",400);
- const deleted=await env.DB.prepare("DELETE FROM roblox_link_states WHERE state=?").bind(state).run();
+ const result=await withRobloxMemberLock(env,pending.discord_user_id,false,()=>finishRobloxOAuth(env,pending,state,code));
+ return result??robloxHtmlPage("Account change in progress","A Roblox account change is finishing in Discord. Start a new link when it is complete.",409);
+}
+async function finishRobloxOAuth(env,pending,state,code){
+ const deleted=await env.DB.prepare("DELETE FROM roblox_link_states WHERE state=? AND expires_at>?").bind(state,new Date().toISOString()).run();
  if(!deleted.meta?.changes)return robloxHtmlPage("Link already used","Start a new link from Discord.",400);
  const config=robloxOAuthConfig(env);
  if(!config.clientId||!config.clientSecret)return robloxHtmlPage("Setup unavailable","The Roblox OAuth app is not configured yet.",503);
@@ -2732,12 +2757,14 @@ async function robloxOAuthCallback(request,env){
   if(!username||username.length>32)throw Error("Roblox did not provide a valid username.");
   const existingRoblox=await env.DB.prepare("SELECT discord_user_id FROM roblox_discord_links WHERE roblox_user_id=?").bind(robloxId).first();
   if(existingRoblox&&String(existingRoblox.discord_user_id)!==String(pending.discord_user_id))return robloxHtmlPage("Account already linked","This Roblox account is already linked to another Discord account. Contact a server administrator if you believe this is an error.",409);
+  const publicLink=await env.DB.prepare("SELECT 1 FROM roblox_public_links WHERE discord_user_id=?").bind(pending.discord_user_id).first();
+  if(publicLink)return robloxHtmlPage("Discord already linked","In Discord, open Reaction Roles and choose Unlink My Roblox before linking another account.",409);
   const existingDiscord=await env.DB.prepare("SELECT roblox_user_id FROM roblox_discord_links WHERE discord_user_id=?").bind(pending.discord_user_id).first();
-  if(existingDiscord&&String(existingDiscord.roblox_user_id)!==robloxId)return robloxHtmlPage("Discord already linked","Unlink the existing Roblox account with /unlink-roblox before linking another one.",409);
+  if(existingDiscord&&String(existingDiscord.roblox_user_id)!==robloxId)return robloxHtmlPage("Discord already linked","In Discord, open Reaction Roles and choose Unlink My Roblox before linking another account.",409);
   const guildMember=await discordApi(env,"/guilds/"+GUILD_ID+"/members/"+pending.discord_user_id);
   if(guildMember.status!==200)return robloxHtmlPage("Discord member not found","Return to the Shadow Syndicate server and start the link again.",404);
   const prior=await env.DB.prepare("SELECT original_nickname FROM roblox_discord_links WHERE discord_user_id=?").bind(pending.discord_user_id).first();
-  const originalNickname=prior?prior.original_nickname:(guildMember.data.nick??null);
+  const originalNickname=prior?prior.original_nickname:await nicknameBeforeRobloxLink(env,pending.discord_user_id,guildMember.data.nick);
   if(!tokens.refresh_token)throw Error("Roblox did not issue a refresh token.");
   const secured=await encryptRobloxRefreshToken(env,tokens.refresh_token);
   const now=new Date(),stamp=now.toISOString(),next=new Date(now.getTime()+60000).toISOString();
@@ -2793,61 +2820,193 @@ async function indexRoleChoice(i,env,compact){
   await env.DB.prepare("UPDATE roblox_public_links SET sync_started_at=NULL,next_sync_at=? WHERE discord_user_id=? AND sync_started_at=?").bind(new Date(Date.now()+10*60*1000).toISOString(),did,stamp).run();
  }
 }
-async function unlinkRobloxAccount(i,env){
- const did=String(i.member?.user?.id||i.user?.id||"");
- if(!did)return reply("I couldn't identify your Discord account.");
- await ensureRobloxLinkTables(env);
- const link=await env.DB.prepare("SELECT roblox_user_id,roblox_username,refresh_cipher,refresh_iv,original_nickname FROM roblox_discord_links WHERE discord_user_id=?").bind(did).first();
- const publicLink=await env.DB.prepare("SELECT roblox_user_id,roblox_username,original_nickname FROM roblox_public_links WHERE discord_user_id=?").bind(did).first();
- if(!link&&!publicLink)return reply("There is no Roblox account linked to your Discord account.");
- const catalog=await env.DB.prepare("SELECT role_id FROM roblox_achievement_role_catalog").all();
- const member=await discordApi(env,"/guilds/"+GUILD_ID+"/members/"+did);
- if(member.status===200){
-  const existing=new Set((member.data.roles||[]).map(String));
-  for(const row of catalog.results||[])if(row.role_id&&existing.has(String(row.role_id))){
-   const removed=await discordRoleMembershipApi(env,"/guilds/"+GUILD_ID+"/members/"+did+"/roles/"+row.role_id,"DELETE");
-   if(removed.status!==204)console.error("Roblox unlink role removal",removed.status,row.role_id);
-  }
-  const originalNickname=link?link.original_nickname:publicLink.original_nickname;
-  const restored=await discordApi(env,"/guilds/"+GUILD_ID+"/members/"+did,"PATCH",{nick:originalNickname||null});
-  if(restored.status!==200)console.error("Roblox unlink nickname restore",restored.status);
- }
- if(link?.refresh_cipher&&link?.refresh_iv){
-  try{
-   const refresh=await decryptRobloxRefreshToken(env,link.refresh_cipher,link.refresh_iv);
-   const config=robloxOAuthConfig(env);
-   await fetch("https://apis.roblox.com/oauth/v1/token/revoke",{method:"POST",headers:{"Content-Type":"application/x-www-form-urlencoded"},body:new URLSearchParams({token:refresh,client_id:config.clientId,client_secret:config.clientSecret}).toString()});
-  }catch(e){console.error("Roblox token revoke",String(e))}
- }
- await env.DB.prepare("DELETE FROM roblox_discord_links WHERE discord_user_id=?").bind(did).run();
- await env.DB.prepare("DELETE FROM roblox_public_links WHERE discord_user_id=?").bind(did).run();
- await env.DB.prepare("DELETE FROM roblox_index_role_preferences WHERE discord_user_id=?").bind(did).run();
- return reply("Your Roblox account was unlinked. Achievement roles were removed, and your previous Discord nickname was restored.");
+async function withRobloxMemberLock(env,did,cleanup,work){
+ const key=(cleanup?"unlink:":"link:")+crypto.randomUUID(),now=Date.now();
+ const lease=await env.DB.prepare(`INSERT INTO roblox_member_locks(discord_user_id,owner,expires_at)
+  SELECT ?,?,? WHERE ?=1 OR NOT EXISTS(SELECT 1 FROM roblox_unlinks WHERE discord_user_id=? AND phase='detach')
+  ON CONFLICT(discord_user_id) DO UPDATE SET owner=excluded.owner,expires_at=excluded.expires_at
+  WHERE roblox_member_locks.expires_at<=?`).bind(did,key,now+600000,cleanup?1:0,did,now).run();
+ if(!lease.meta.changes)return null;
+ try{return await work();}
+ finally{await env.DB.prepare("DELETE FROM roblox_member_locks WHERE discord_user_id=? AND owner=?").bind(did,key).run();}
 }
+async function linkedMemberAction(i,env,work){
+ const did=i.member?.user?.id;
+ if(!did||!env.DB)return reply("The account service is temporarily unavailable.");
+ await ensureRobloxLinkTables(env);
+ const result=await withRobloxMemberLock(env,did,false,work);
+ return result??reply("Your previous Roblox account change is still finishing. Please wait a moment before linking or changing roles.");
+}
+async function detachRobloxLink(env,did){
+ const job=await env.DB.prepare("SELECT job_id,phase,linked_names FROM roblox_unlinks WHERE discord_user_id=?").bind(did).first();
+ if(!job)return "finished";
+ if(job.phase!=="detach")return "detached";
+ const links=await env.DB.prepare(`SELECT roblox_username,original_nickname,created_at FROM roblox_discord_links WHERE discord_user_id=?
+  UNION ALL SELECT roblox_username,original_nickname,created_at FROM roblox_public_links WHERE discord_user_id=? ORDER BY created_at`).bind(did,did).all();
+ const profiles=links.results||[];
+ const writes=[
+  env.DB.prepare("INSERT OR IGNORE INTO roblox_unlink_revocations(job_id,cipher,iv) SELECT ?,refresh_cipher,refresh_iv FROM roblox_discord_links WHERE discord_user_id=?").bind(job.job_id,did),
+  env.DB.prepare("DELETE FROM roblox_discord_links WHERE discord_user_id=?").bind(did),
+  env.DB.prepare("DELETE FROM roblox_public_links WHERE discord_user_id=?").bind(did),
+  env.DB.prepare("DELETE FROM roblox_link_states WHERE discord_user_id=?").bind(did),
+  env.DB.prepare("DELETE FROM roblox_index_role_preferences WHERE discord_user_id=?").bind(did)
+ ];
+ if(profiles.length){
+  const names=JSON.stringify(profiles.map(p=>p.roblox_username.toLowerCase()));
+  writes.push(env.DB.prepare("UPDATE roblox_unlinks SET phase='cleanup',linked_names=?,original_nickname=?,retry_at=0,last_error=NULL WHERE discord_user_id=? AND job_id=?")
+   .bind(names,profiles[0].original_nickname,did,job.job_id));
+ }else if(job.linked_names){
+  writes.push(env.DB.prepare("UPDATE roblox_unlinks SET phase='cleanup' WHERE discord_user_id=? AND job_id=?").bind(did,job.job_id));
+ }else{
+  writes.push(env.DB.prepare("DELETE FROM roblox_unlinks WHERE discord_user_id=? AND job_id=?").bind(did,job.job_id));
+ }
+ await env.DB.batch(writes);
+ return profiles.length||job.linked_names?"detached":"cancelled";
+}
+async function requestRobloxUnlink(i,env,ctx,did){
+ await ensureRobloxLinkTables(env);
+ const id=i.id,now=Date.now();
+ // Save the request before external work. An overlapping sync finishes under the same member lock.
+ const [insert,receipt]=await env.DB.batch([
+  env.DB.prepare(`INSERT INTO roblox_unlinks(discord_user_id,job_id,phase) SELECT ?,?,'detach'
+   WHERE NOT EXISTS(SELECT 1 FROM roblox_unlink_receipts WHERE interaction_id=?) AND
+    (EXISTS(SELECT 1 FROM roblox_discord_links WHERE discord_user_id=?) OR EXISTS(SELECT 1 FROM roblox_public_links WHERE discord_user_id=?)
+     OR EXISTS(SELECT 1 FROM roblox_link_states WHERE discord_user_id=?) OR EXISTS(SELECT 1 FROM roblox_index_role_preferences WHERE discord_user_id=?)
+     OR EXISTS(SELECT 1 FROM roblox_member_locks WHERE discord_user_id=? AND owner LIKE 'link:%' AND expires_at>?))
+   ON CONFLICT(discord_user_id) DO UPDATE SET job_id=excluded.job_id,phase='detach',retry_at=0,last_error=NULL
+   WHERE roblox_unlinks.phase!='detach'`).bind(did,id,id,did,did,did,did,did,now),
+  env.DB.prepare("INSERT OR IGNORE INTO roblox_unlink_receipts(interaction_id,created_at) VALUES(?,?)").bind(id,now)
+ ]);
+ if(!receipt.meta.changes)return reply("This unlink request has already been received.");
+ const subject=did===i.member.user.id?"Your Roblox account":"The Roblox account for <@"+did+">";
+ const queued=insert.meta.changes||await env.DB.prepare("SELECT 1 FROM roblox_unlinks WHERE discord_user_id=?").bind(did).first();
+ if(!queued)return reply(subject+" is already unlinked.");
+ let result;
+ try{result=await withRobloxMemberLock(env,did,true,()=>detachRobloxLink(env,did));}
+ catch(e){console.error("Queued Roblox unlink",String(e));result=null;}
+ if(result===null)return reply(subject+" is queued for unlinking. The bot will finish automatically.");
+ if(result==="cancelled")return reply(subject+" is unlinked. Any pending Roblox sign-in was cancelled.");
+ if(result==="finished")return reply(subject+" is unlinked.");
+ ctx.waitUntil(resumeRobloxUnlink(env,did).catch(e=>console.error("Roblox unlink cleanup",String(e))));
+ return reply(subject+" is unlinked. Role and nickname cleanup continues automatically.");
+}
+
+async function cleanUnlinkedDiscordMember(env,job){
+ const did=job.discord_user_id;
+ const linked=await env.DB.prepare("SELECT 1 FROM roblox_public_links WHERE discord_user_id=? UNION ALL SELECT 1 FROM roblox_discord_links WHERE discord_user_id=? LIMIT 1").bind(did,did).first();
+ if(linked)return; // A new link owns its roles and nickname.
+ const path="/guilds/"+GUILD_ID+"/members/"+did;
+ const request=async(route,method="GET",body)=>{
+  const response=await discordApi(env,route,method,body,AbortSignal.timeout(8000));
+  if(response.status>=200&&response.status<300)return response.data;
+  if(response.status===404&&[10007,10011,10013].includes(response.data?.code))return null;
+  const error=new Error("Discord "+method+" HTTP "+response.status);
+  error.blocked=response.status===403;
+  if(response.status===429)error.retryAfter=Math.ceil(Number(response.data?.retry_after||1)*1000);
+  throw error;
+ };
+ const member=await request(path);
+ if(!member)return;
+ const catalog=await env.DB.prepare("SELECT role_id FROM roblox_achievement_role_catalog WHERE kind IN ('badge','gamepass','mastery')").all();
+ const managed=new Set(catalog.results.map(r=>r.role_id));
+ const roles=(member.roles||[]).filter(id=>managed.has(id));
+ // Delete memberships individually so concurrent staff or platform role changes survive.
+ for(const id of roles.slice(0,8))await request(path+"/roles/"+id,"DELETE");
+ if(roles.length>8)return "more";
+ const linkedNames=JSON.parse(job.linked_names||"[]");
+ if(member.nick!==job.original_nickname&&member.nick&&linkedNames.includes(member.nick.toLowerCase())){
+  await request(path,"PATCH",{nick:job.original_nickname});
+ }
+}
+async function resumeRobloxUnlink(env,did){
+ return withRobloxMemberLock(env,did,true,async()=>{
+  let job=await env.DB.prepare("SELECT * FROM roblox_unlinks WHERE discord_user_id=? AND retry_at<=?").bind(did,Date.now()).first();
+  if(!job)return;
+  try{
+   if(job.phase==="detach"){
+    await detachRobloxLink(env,did);
+    job=await env.DB.prepare("SELECT * FROM roblox_unlinks WHERE discord_user_id=?").bind(did).first();
+    if(!job)return;
+   }
+   const status=await cleanUnlinkedDiscordMember(env,job);
+   if(status==="more")return;
+   await env.DB.prepare("DELETE FROM roblox_unlinks WHERE discord_user_id=? AND job_id=?").bind(did,job.job_id).run();
+  }catch(error){
+   const delay=Math.max(error.blocked?3600000:60000,Number(error.retryAfter)||0);
+   await env.DB.prepare("UPDATE roblox_unlinks SET phase=?,retry_at=?,last_error=? WHERE discord_user_id=? AND job_id=?")
+    .bind(error.blocked?"blocked":job.phase,Date.now()+delay,String(error).slice(0,240),did,job.job_id).run();
+  }
+ });
+}
+async function maintainRobloxUnlinks(env){
+ await ensureRobloxLinkTables(env);
+ const jobs=await env.DB.prepare("SELECT discord_user_id FROM roblox_unlinks WHERE retry_at<=? ORDER BY retry_at,rowid LIMIT 5").bind(Date.now()).all();
+ for(const job of jobs.results)await resumeRobloxUnlink(env,job.discord_user_id);
+ const tokens=await env.DB.prepare("SELECT job_id,cipher,iv FROM roblox_unlink_revocations WHERE retry_at<=? ORDER BY retry_at LIMIT 3").bind(Date.now()).all();
+ for(const job of tokens.results){
+  const claim=await env.DB.prepare("UPDATE roblox_unlink_revocations SET retry_at=? WHERE job_id=? AND retry_at<=?").bind(Date.now()+600000,job.job_id,Date.now()).run();
+  if(!claim.meta.changes)continue;
+  try{
+   const refresh=await decryptRobloxRefreshToken(env,job.cipher,job.iv);
+   const config=robloxOAuthConfig(env);
+   const body=new URLSearchParams({token:refresh,client_id:config.clientId,client_secret:config.clientSecret});
+   const r=await fetch("https://apis.roblox.com/oauth/v1/token/revoke",{method:"POST",body,signal:AbortSignal.timeout(8000)});
+   if(!r.ok){
+    const err=await r.json().catch(()=>({}));
+    if(r.status!==400||err.error!=="invalid_token")throw Error("Roblox revocation HTTP "+r.status);
+   }
+   await env.DB.prepare("DELETE FROM roblox_unlink_revocations WHERE job_id=?").bind(job.job_id).run();
+  }catch(e){console.error("Roblox authorization revocation",String(e));}
+ }
+ await env.DB.prepare("DELETE FROM roblox_unlink_receipts WHERE created_at<?").bind(Date.now()-86400000).run();
+}
+
+async function verifyUnlinkCommand(env){
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_unlink_command_state(id INTEGER PRIMARY KEY CHECK(id=1),checked_at INTEGER NOT NULL,command_id TEXT,lease_until INTEGER NOT NULL DEFAULT 0)").run();
+ const now=Date.now();
+ const claim=await env.DB.prepare("INSERT INTO roblox_unlink_command_state(id,checked_at,lease_until) VALUES(1,0,?) ON CONFLICT(id) DO UPDATE SET lease_until=excluded.lease_until WHERE checked_at<=? AND lease_until<=?").bind(now+120000,now-3600000,now).run();
+ if(!claim.meta.changes)return;
+ const path="/applications/"+APPLICATION_ID+"/guilds/"+GUILD_ID+"/commands";
+ const listed=await discordApi(env,path);
+ if(listed.status!==200||!Array.isArray(listed.data))throw Error("Guild commands HTTP "+listed.status);
+ const matches=c=>c?.name===UNLINK_ROBLOX_COMMAND.name&&c.default_member_permissions==="8"&&c.description===UNLINK_ROBLOX_COMMAND.description&&
+  c.options?.length===1&&c.options[0].name==="member"&&c.options[0].type===6&&c.options[0].required===true;
+ let c=listed.data.find(c=>c.name===UNLINK_ROBLOX_COMMAND.name&&c.type===1);
+ if(!matches(c)){
+  const r=await discordApi(env,c?path+"/"+c.id:path,c?"PATCH":"POST",c?{description:UNLINK_ROBLOX_COMMAND.description,default_member_permissions:"8",options:UNLINK_ROBLOX_COMMAND.options}:UNLINK_ROBLOX_COMMAND);
+  if(![200,201].includes(r.status)||!matches(r.data))throw Error("Unlink command update HTTP "+r.status);
+  c=r.data;
+ }
+ await env.DB.prepare("UPDATE roblox_unlink_command_state SET command_id=?,checked_at=?,lease_until=0 WHERE id=1").bind(c.id,Date.now()).run();
+}
+
 async function syncLinkedRobloxAccounts(env){
  if(!env.DB||!env.ROBLOX_CLIENT_ID||!env.ROBLOX_CLIENT_SECRET)return;
  await ensureRobloxLinkTables(env);
  const roleState=await env.DB.prepare("SELECT status FROM roblox_achievement_role_setup WHERE id=1").first();
  if(roleState?.status!=="ready")return;
  const now=Date.now(),stamp=new Date(now).toISOString();
- const rows=await env.DB.prepare("SELECT discord_user_id,roblox_user_id,roblox_username,refresh_cipher,refresh_iv FROM roblox_discord_links WHERE next_sync_at<=? AND (sync_started_at IS NULL OR sync_started_at<=?) ORDER BY next_sync_at LIMIT 5").bind(stamp,new Date(now-10*60*1000).toISOString()).all();
- for(const row of rows.results||[]){
-  const claim=await env.DB.prepare("UPDATE roblox_discord_links SET sync_started_at=?,updated_at=? WHERE discord_user_id=? AND next_sync_at<=? AND (sync_started_at IS NULL OR sync_started_at<=?)").bind(stamp,stamp,row.discord_user_id,stamp,new Date(now-10*60*1000).toISOString()).run();
-  if(!claim.meta?.changes)continue;
-  try{
-   const refresh=await decryptRobloxRefreshToken(env,row.refresh_cipher,row.refresh_iv);
-   const tokens=await robloxOAuthToken(env,{grant_type:"refresh_token",refresh_token:refresh});
-   if(!tokens.refresh_token)throw Error("Roblox did not rotate the refresh token.");
-   const secured=await encryptRobloxRefreshToken(env,tokens.refresh_token);
-   await env.DB.prepare("UPDATE roblox_discord_links SET refresh_cipher=?,refresh_iv=?,updated_at=? WHERE discord_user_id=?").bind(secured.cipher,secured.iv,new Date().toISOString(),row.discord_user_id).run();
-   const syncResult=await syncRobloxMember(env,row,tokens.access_token);
-   const next=new Date(Date.now()+15*60*1000).toISOString();
-   await env.DB.prepare("UPDATE roblox_discord_links SET next_sync_at=?,sync_started_at=NULL,sync_error=?,updated_at=? WHERE discord_user_id=?").bind(next,syncResult.nicknameError,new Date().toISOString(),row.discord_user_id).run();
-  }catch(e){
-   const next=new Date(Date.now()+30*60*1000).toISOString();
-   await env.DB.prepare("UPDATE roblox_discord_links SET next_sync_at=?,sync_started_at=NULL,sync_error=?,updated_at=? WHERE discord_user_id=?").bind(next,String(e).slice(0,500),new Date().toISOString(),row.discord_user_id).run();
-   console.error("Roblox automatic sync",row.discord_user_id,String(e));
-  }
+ const rows=await env.DB.prepare("SELECT discord_user_id FROM roblox_discord_links WHERE next_sync_at<=? AND (sync_started_at IS NULL OR sync_started_at<=?) ORDER BY next_sync_at LIMIT 5").bind(stamp,new Date(now-10*60*1000).toISOString()).all();
+ for(const {discord_user_id:did} of rows.results||[]){
+  await withRobloxMemberLock(env,did,false,async()=>{
+   const row=await env.DB.prepare("UPDATE roblox_discord_links SET sync_started_at=?,updated_at=? WHERE discord_user_id=? AND next_sync_at<=? AND (sync_started_at IS NULL OR sync_started_at<=?) RETURNING discord_user_id,roblox_user_id,roblox_username,refresh_cipher,refresh_iv")
+    .bind(stamp,stamp,did,stamp,new Date(now-10*60*1000).toISOString()).first();
+   if(!row)return;
+   try{
+    const refresh=await decryptRobloxRefreshToken(env,row.refresh_cipher,row.refresh_iv);
+    const tokens=await robloxOAuthToken(env,{grant_type:"refresh_token",refresh_token:refresh});
+    if(!tokens.refresh_token)throw Error("Roblox did not rotate the refresh token.");
+    const secured=await encryptRobloxRefreshToken(env,tokens.refresh_token);
+    await env.DB.prepare("UPDATE roblox_discord_links SET refresh_cipher=?,refresh_iv=?,updated_at=? WHERE discord_user_id=?").bind(secured.cipher,secured.iv,new Date().toISOString(),row.discord_user_id).run();
+    const syncResult=await syncRobloxMember(env,row,tokens.access_token);
+    const next=new Date(Date.now()+15*60*1000).toISOString();
+    await env.DB.prepare("UPDATE roblox_discord_links SET next_sync_at=?,sync_started_at=NULL,sync_error=?,updated_at=? WHERE discord_user_id=?").bind(next,syncResult.nicknameError,new Date().toISOString(),row.discord_user_id).run();
+   }catch(e){
+    const next=new Date(Date.now()+30*60*1000).toISOString();
+    await env.DB.prepare("UPDATE roblox_discord_links SET next_sync_at=?,sync_started_at=NULL,sync_error=?,updated_at=? WHERE discord_user_id=?").bind(next,String(e).slice(0,500),new Date().toISOString(),row.discord_user_id).run();
+    console.error("Roblox automatic sync",row.discord_user_id,String(e));
+   }
+  });
  }
 }
 async function syncPublicRobloxAccounts(env){
@@ -2856,25 +3015,27 @@ async function syncPublicRobloxAccounts(env){
  const setup=await env.DB.prepare("SELECT status FROM roblox_achievement_role_setup WHERE id=1").first();
  if(setup?.status!=="ready")return;
  const now=Date.now(),stamp=new Date(now).toISOString();
- const rows=await env.DB.prepare("SELECT discord_user_id,roblox_user_id,roblox_username FROM roblox_public_links WHERE next_sync_at<=? AND (sync_started_at IS NULL OR sync_started_at<=?) ORDER BY next_sync_at LIMIT 5")
+ const rows=await env.DB.prepare("SELECT discord_user_id FROM roblox_public_links WHERE next_sync_at<=? AND (sync_started_at IS NULL OR sync_started_at<=?) ORDER BY next_sync_at LIMIT 5")
   .bind(stamp,new Date(now-10*60*1000).toISOString()).all();
- for(const row of rows.results||[]){
-  const claim=await env.DB.prepare("UPDATE roblox_public_links SET sync_started_at=?,updated_at=? WHERE discord_user_id=? AND next_sync_at<=? AND (sync_started_at IS NULL OR sync_started_at<=?)")
-   .bind(stamp,stamp,row.discord_user_id,stamp,new Date(now-10*60*1000).toISOString()).run();
-  if(!claim.meta?.changes)continue;
-  try{
-   const profile=await resolveRobloxProfileByInput(String(row.roblox_user_id));
-   const link={...row,roblox_username:profile.username};
-   const result=await syncRobloxMember(env,link,env.ROBLOX_OPEN_CLOUD_API_KEY,true);
-   const next=new Date(Date.now()+10*60*1000).toISOString();
-   await env.DB.prepare("UPDATE roblox_public_links SET roblox_username=?,next_sync_at=?,sync_started_at=NULL,sync_error=?,updated_at=? WHERE discord_user_id=?")
-    .bind(profile.username,next,result.nicknameError,new Date().toISOString(),row.discord_user_id).run();
-  }catch(e){
-   const next=new Date(Date.now()+30*60*1000).toISOString();
-   await env.DB.prepare("UPDATE roblox_public_links SET next_sync_at=?,sync_started_at=NULL,sync_error=?,updated_at=? WHERE discord_user_id=?")
-    .bind(next,String(e).slice(0,500),new Date().toISOString(),row.discord_user_id).run();
-   console.error("Roblox public inventory sync",row.discord_user_id,String(e));
-  }
+ for(const {discord_user_id:did} of rows.results||[]){
+  await withRobloxMemberLock(env,did,false,async()=>{
+   const row=await env.DB.prepare("UPDATE roblox_public_links SET sync_started_at=?,updated_at=? WHERE discord_user_id=? AND next_sync_at<=? AND (sync_started_at IS NULL OR sync_started_at<=?) RETURNING discord_user_id,roblox_user_id,roblox_username")
+    .bind(stamp,stamp,did,stamp,new Date(now-10*60*1000).toISOString()).first();
+   if(!row)return;
+   try{
+    const profile=await resolveRobloxProfileByInput(String(row.roblox_user_id));
+    const link={...row,roblox_username:profile.username};
+    const result=await syncRobloxMember(env,link,env.ROBLOX_OPEN_CLOUD_API_KEY,true);
+    const next=new Date(Date.now()+10*60*1000).toISOString();
+    await env.DB.prepare("UPDATE roblox_public_links SET roblox_username=?,next_sync_at=?,sync_started_at=NULL,sync_error=?,updated_at=? WHERE discord_user_id=?")
+     .bind(profile.username,next,result.nicknameError,new Date().toISOString(),row.discord_user_id).run();
+   }catch(e){
+    const next=new Date(Date.now()+30*60*1000).toISOString();
+    await env.DB.prepare("UPDATE roblox_public_links SET next_sync_at=?,sync_started_at=NULL,sync_error=?,updated_at=? WHERE discord_user_id=?")
+     .bind(next,String(e).slice(0,500),new Date().toISOString(),row.discord_user_id).run();
+    console.error("Roblox public inventory sync",row.discord_user_id,String(e));
+   }
+  });
  }
 }
 async function ensureRobloxAchievementRoles(env){
@@ -3767,6 +3928,11 @@ function robloxNextData(html) {
 }
 function robloxReleaseVersions(html) {
  const found=new Set();
+ try{
+  const title=robloxNextData(html)?.props?.pageProps?.data?.releaseNoteContents?.title;
+  const current=String(title||"").match(/(?:version|for)\s+(\d+)/i);
+  if(current)found.add(Number(current[1]));
+ }catch{}
  for(const match of String(html).matchAll(/\/release-notes\/release-notes-(\d+)/g))found.add(Number(match[1]));
  return [...found].filter(Number.isFinite).sort((a,b)=>b-a).slice(0,4);
 }
@@ -3803,7 +3969,7 @@ async function robloxReleaseItems() {
  const versions=robloxReleaseVersions(index);
  if(!versions.length)throw Error("No Roblox release note versions found");
  const queue=[...versions];
- const seen=new Set(),items=[];
+ const seen=new Set(),items=[],errors=[];
  while(queue.length&&seen.size<4) {
   const version=queue.shift();
   if(seen.has(version))continue;
@@ -3811,7 +3977,7 @@ async function robloxReleaseItems() {
   const url=ROBLOX_RELEASE_INDEX+"/release-notes-"+version;
   try {
    const data=robloxNextData(await robloxFetchText(url))?.props?.pageProps?.data?.releaseNoteContents;
-   if(!data||!Array.isArray(data.content))continue;
+   if(!Array.isArray(data?.content))throw Error("Missing release content");
    const notes=[];
    for(const note of data.content) {
     const text=robloxShortText(note?.ReleaseNotesText,190,1);
@@ -3820,16 +3986,16 @@ async function robloxReleaseItems() {
     if(notes.length>=5)break;
    }
    const fields=notes.length?[{name:"Quick summary",value:notes.join("\n")}]:[];
-   if(!fields.length)continue;
+   if(!fields.length)throw Error("No readable release notes");
    const title=robloxPlainText(data.title||("Release notes for "+version),256);
    items.push({key:"release:"+version,source:"release_notes",title,url,fields,order:version,published_at:null});
    const next=String(data.next||"").match(/release-notes-(\d+)/);
-   if(next&&!seen.has(Number(next[1])))queue.push(Number(next[1]));
+   if(next&&Number(next[1])>version&&!seen.has(Number(next[1])))queue.unshift(Number(next[1]));
   } catch(e) {
-   console.error("Roblox release page",version,String(e));
+   errors.push("Release "+version+": "+String(e).slice(0,140));
   }
  }
- return items;
+ return {items,errors};
 }
 async function robloxNewsroomItems() {
  const urls=new Set();
@@ -3837,7 +4003,9 @@ async function robloxNewsroomItems() {
  for(const index of ROBLOX_NEWSROOM_INDEXES) {
   try {
    const html=await robloxFetchText(index);
-   for(const match of String(html).matchAll(/href=["'](\/newsroom\/20\d{2}\/\d{2}\/[a-z0-9-]+)["']/gi))urls.add(match[1]);
+   const matches=[...String(html).matchAll(/href=["'](\/newsroom\/20\d{2}\/\d{2}\/[a-z0-9-]+)["']/gi)];
+   if(!matches.length)throw Error("No article links at "+index);
+   for(const match of matches)urls.add(match[1]);
   } catch(e) { sourceErrors.push(String(e).slice(0,180)); }
  }
  const items=[];
@@ -3847,81 +4015,110 @@ async function robloxNewsroomItems() {
   try {
    const html=await robloxFetchText(url);
    const title=robloxMeta(html,"og:title");
-   if(!title)continue;
+   if(!title)throw Error("Missing article title at "+path);
    const description=robloxMeta(html,"og:description")||"Official Roblox Newsroom announcement.";
    const published=robloxMeta(html,"article:published_time");
    const publishedAt=Number.isFinite(Date.parse(published))?new Date(published).toISOString():null;
    items.push({key:"newsroom:"+path,source:"newsroom",title,url,description,published_at:publishedAt,order:publishedAt?Date.parse(publishedAt):0});
   } catch(e) { sourceErrors.push(String(e).slice(0,180)); }
  }
- items._sourceErrors=sourceErrors;
- return items;
+ return {items,errors:sourceErrors};
 }
-async function robloxPostItem(env,item) {
- const channel=await discordApi(env,"/channels/"+ROBLOX_UPDATES_CHANNEL);
- if(channel.status!==200||channel.data?.guild_id!==GUILD_ID||![0,5].includes(channel.data?.type))throw Error("Roblox updates channel is unavailable or is not a text/news channel");
+async function stageRobloxFeedSource(env,source,result,stamp){
+ const items=result.status==="fulfilled"?result.value.items:[];
+ const errors=result.status==="fulfilled"?[...result.value.errors]:[String(result.reason)];
+ if(!items.length&&!errors.length)errors.push("No readable updates");
+ const latest=[...items].sort((a,b)=>b.order-a.order)[0];
+ const previous=await env.DB.prepare("SELECT 1 FROM roblox_feed_items WHERE source=? LIMIT 1").bind(source).first();
+ const writes=[];
+ for(const item of items){
+  const suppress=!previous&&item.key!==latest.key;
+  writes.push(env.DB.prepare("INSERT OR IGNORE INTO roblox_feed_items(item_key,source,title,url,published_at,posted_at,message_id) VALUES(?,?,?,?,?,?,?)")
+   .bind(item.key,source,item.title,item.url,item.published_at,suppress?stamp:null,suppress?"suppressed":null));
+  writes.push(env.DB.prepare("INSERT OR IGNORE INTO roblox_feed_queue(item_key,payload) SELECT item_key,? FROM roblox_feed_items WHERE item_key=? AND message_id IS NULL")
+   .bind(JSON.stringify(item),item.key));
+ }
+ const error=errors.length?errors.join(" | ").slice(0,600):null;
+ writes.push(env.DB.prepare(`INSERT INTO roblox_feed_health(source,checked_at,success_at,item_count,latest_key,last_error) VALUES(?,?,?,?,?,?)
+  ON CONFLICT(source) DO UPDATE SET checked_at=excluded.checked_at,success_at=COALESCE(excluded.success_at,roblox_feed_health.success_at),
+  item_count=excluded.item_count,latest_key=COALESCE(excluded.latest_key,roblox_feed_health.latest_key),last_error=excluded.last_error`)
+  .bind(source,stamp,error?null:stamp,items.length,latest?.key??null,error));
+ await env.DB.batch(writes);
+ return error?source+": "+error:null;
+}
+async function deliverRobloxFeedItem(env,job){
+ const item=JSON.parse(job.payload),path="/channels/"+ROBLOX_UPDATES_CHANNEL+"/messages";
+ function check(response){
+  if(response.status===200)return response.data;
+  const e=new Error("Patch-notes delivery HTTP "+response.status);
+  if(response.status===429)e.retryAfter=Math.ceil(Number(response.data?.retry_after||1)*1000);
+  throw e;
+ }
+ if(job.attempted_at!==null){
+  // A post can succeed before the bot saves its receipt. Search back to the attempt before resending.
+  const history=check(await discordApi(env,path+"?limit=100"+(job.history_before?"&before="+job.history_before:"")));
+  if(!Array.isArray(history))throw Error("Unreadable Discord history");
+  const match=history.find(m=>m.author?.id===APPLICATION_ID&&m.embeds?.some(e=>e.url===item.url));
+  if(match)return match.id;
+  if(history.length===100){
+   const oldest=history.reduce((v,m)=>BigInt(m.id)<v?BigInt(m.id):v,BigInt(history[0].id));
+   const floor=BigInt(Math.max(0,job.attempted_at-10000-1420070400000))<<22n;
+   if(oldest>=floor){
+    await env.DB.prepare("UPDATE roblox_feed_queue SET history_before=? WHERE item_key=?").bind(oldest.toString(),item.key).run();
+    return null;
+   }
+  }
+ }
  const digest=await sha("roblox-feed:"+item.key);
- const nonce=BigInt("0x"+digest.slice(0,18)).toString();
- const payload={allowed_mentions:{parse:[]},embeds:[item.source==="release_notes"?robloxReleaseEmbed(item):robloxNewsEmbed(item)],nonce,enforce_nonce:true};
- const result=await discordApi(env,"/channels/"+ROBLOX_UPDATES_CHANNEL+"/messages","POST",payload);
- if(result.status!==200||!result.data?.id)throw Error("Roblox update message failed: "+result.status);
- return result.data.id;
+ const embed=item.source==="release_notes"?robloxReleaseEmbed(item):robloxNewsEmbed(item);
+ await env.DB.prepare("UPDATE roblox_feed_queue SET attempted_at=?,history_before=NULL WHERE item_key=?").bind(Date.now(),item.key).run();
+ const sent=check(await discordApi(env,path,"POST",{allowed_mentions:{parse:[]},embeds:[embed],nonce:BigInt("0x"+digest.slice(0,18)).toString(),enforce_nonce:true}));
+ if(!sent?.id||sent.channel_id!==ROBLOX_UPDATES_CHANNEL||sent.author?.id!==APPLICATION_ID)throw Error("Missing Discord message receipt");
+ return sent.id;
 }
-async function refreshRobloxUpdates(env) {
+async function refreshRobloxUpdates(env){
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_feed_items(item_key TEXT PRIMARY KEY,source TEXT NOT NULL,title TEXT NOT NULL,url TEXT NOT NULL,published_at TEXT,posted_at TEXT,message_id TEXT)").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_feed_state(id INTEGER PRIMARY KEY CHECK(id=1),next_run INTEGER NOT NULL DEFAULT 0,initialized INTEGER NOT NULL DEFAULT 0,lease_until INTEGER NOT NULL DEFAULT 0,last_error TEXT,updated_at TEXT NOT NULL)").run();
  await env.DB.prepare("INSERT OR IGNORE INTO roblox_feed_state(id,next_run,initialized,lease_until,updated_at) VALUES(1,0,0,0,?)").bind(new Date().toISOString()).run();
- const now=Date.now();
- const state=await env.DB.prepare("SELECT next_run,initialized,lease_until FROM roblox_feed_state WHERE id=1").first();
- if(Number(state?.next_run||0)>now||Number(state?.lease_until||0)>now)return;
- const claim=await env.DB.prepare("UPDATE roblox_feed_state SET lease_until=?,updated_at=? WHERE id=1 AND next_run<=? AND lease_until<=?").bind(now+180000,new Date().toISOString(),now,now).run();
- if(!claim.meta?.changes)return;
- try {
-  const channel=await discordApi(env,"/channels/"+ROBLOX_UPDATES_CHANNEL);
-  if(channel.status!==200||channel.data?.guild_id!==GUILD_ID||![0,5].includes(channel.data?.type))throw Error("Roblox updates channel is unavailable or is not a text/news channel");
+ const now=Date.now(),lease=now+300000,stamp=new Date(now).toISOString();
+ const claim=await env.DB.prepare("UPDATE roblox_feed_state SET lease_until=? WHERE id=1 AND next_run<=? AND lease_until<=?").bind(lease,now,now).run();
+ if(!claim.meta.changes)return;
+ const errors=[];
+ let pending=false,retryAfter=0;
+ try{
+  await env.DB.batch([
+   env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_feed_queue(item_key TEXT PRIMARY KEY,payload TEXT NOT NULL,attempted_at INTEGER,history_before TEXT)"),
+   env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_feed_health(source TEXT PRIMARY KEY,checked_at TEXT NOT NULL,success_at TEXT,item_count INTEGER NOT NULL,latest_key TEXT,last_error TEXT)")
+  ]);
   const results=await Promise.allSettled([robloxReleaseItems(),robloxNewsroomItems()]);
-  const release=results[0].status==="fulfilled"?results[0].value:[];
-  const newsroom=results[1].status==="fulfilled"?results[1].value:[];
-  const errors=results.filter(x=>x.status==="rejected").map(x=>String(x.reason).slice(0,180));
-  if(newsroom._sourceErrors?.length)errors.push(...newsroom._sourceErrors);
-  const items=[...release,...newsroom].filter(x=>x&&x.key&&x.title&&x.url);
-  if(!items.length)throw Error("No official Roblox updates were found"+(errors.length?": "+errors.join(" | "):""));
-  const existingRows=await env.DB.prepare("SELECT item_key,message_id FROM roblox_feed_items").all();
-  const existing=new Map((existingRows.results||[]).map(row=>[row.item_key,row]));
-  for(const item of items) {
-   await env.DB.prepare("INSERT OR IGNORE INTO roblox_feed_items(item_key,source,title,url,published_at,posted_at,message_id) VALUES(?,?,?,?,?,?,?)").bind(item.key,item.source,item.title,item.url,item.published_at,null,null).run();
+  for(const [index,source] of ["release_notes","newsroom"].entries()){
+   const error=await stageRobloxFeedSource(env,source,results[index],stamp);
+   if(error)errors.push(error);
   }
-  const pending=items.filter(item=>!existing.has(item.key)||existing.get(item.key).message_id===null);
-  const isFirst=!Number(state?.initialized);
-  const publishLimit=isFirst?2:8;
-  const ordered=pending.sort((a,b)=>Number(b.order||0)-Number(a.order||0));
-  let selected=[];
-  if(isFirst) {
-   for(const source of ["release_notes","newsroom"]) {
-    const candidate=ordered.find(item=>item.source===source);
-    if(candidate)selected.push(candidate);
-   }
-   for(const candidate of ordered) {
-    if(selected.length>=publishLimit)break;
-    if(!selected.includes(candidate))selected.push(candidate);
-   }
-  } else selected=ordered.slice(0,publishLimit);
-  const selectedKeys=new Set(selected.map(item=>item.key));
-  for(const item of pending) {
-   if(selectedKeys.has(item.key))continue;
-   if(isFirst)await env.DB.prepare("UPDATE roblox_feed_items SET posted_at=?,message_id=COALESCE(message_id,'suppressed') WHERE item_key=? AND message_id IS NULL").bind(new Date().toISOString(),item.key).run();
+  // Retain pending items saved by an earlier bot version even if they have left the source page.
+  await env.DB.prepare(`INSERT OR IGNORE INTO roblox_feed_queue(item_key,payload)
+   SELECT item_key,json_object('key',item_key,'source',source,'title',title,'url',url,'published_at',published_at) FROM roblox_feed_items WHERE message_id IS NULL`).run();
+  const jobs=await env.DB.prepare("SELECT * FROM roblox_feed_queue ORDER BY attempted_at IS NOT NULL,COALESCE(attempted_at,0),rowid LIMIT 8").all();
+  const channel=await discordApi(env,"/channels/"+ROBLOX_UPDATES_CHANNEL);
+  if(channel.status!==200||channel.data?.guild_id!==GUILD_ID||![0,5].includes(channel.data?.type))throw Error("Patch-notes channel HTTP "+channel.status+" or wrong destination");
+  for(const job of jobs.results){
+   try{
+    const id=await deliverRobloxFeedItem(env,job);
+    if(!id)continue;
+    await env.DB.batch([
+     env.DB.prepare("UPDATE roblox_feed_items SET posted_at=?,message_id=? WHERE item_key=? AND message_id IS NULL").bind(new Date().toISOString(),id,job.item_key),
+     env.DB.prepare("DELETE FROM roblox_feed_queue WHERE item_key=?").bind(job.item_key)
+    ]);
+   }catch(e){errors.push(job.item_key+": "+String(e).slice(0,220));if(e.retryAfter){retryAfter=e.retryAfter;break;}}
   }
-  for(const item of selected) {
-   const messageId=await robloxPostItem(env,item);
-   await env.DB.prepare("UPDATE roblox_feed_items SET posted_at=?,message_id=? WHERE item_key=?").bind(new Date().toISOString(),messageId,item.key).run();
-  }
-  await env.DB.prepare("UPDATE roblox_feed_state SET initialized=1,next_run=?,lease_until=0,last_error=?,updated_at=? WHERE id=1").bind(now+600000,errors.length?errors.join(" | ").slice(0,1500):null,new Date().toISOString()).run();
- } catch(e) {
-  await env.DB.prepare("UPDATE roblox_feed_state SET next_run=?,lease_until=0,last_error=?,updated_at=? WHERE id=1").bind(now+60000,String(e).slice(0,1500),new Date().toISOString()).run();
-  throw e;
- }
+  pending=!!await env.DB.prepare("SELECT 1 FROM roblox_feed_queue LIMIT 1").first();
+ }catch(e){errors.push(String(e));}
+ const error=errors.length?errors.join(" | ").slice(0,1500):null;
+ const delay=Math.max(error||pending?60000:600000,retryAfter);
+ await env.DB.prepare("UPDATE roblox_feed_state SET initialized=CASE WHEN EXISTS(SELECT 1 FROM roblox_feed_items) THEN 1 ELSE initialized END,next_run=?,lease_until=0,last_error=?,updated_at=? WHERE id=1 AND lease_until=?")
+  .bind(Date.now()+delay,error,new Date().toISOString(),lease).run();
+ if(error)console.error("Roblox updates",error);
 }
-
 
 async function ensureSuggestionsChannel(e){
  if(!e.DB||!e.DISCORD_BOT_TOKEN)return;
@@ -4028,25 +4225,25 @@ async function ensureCommunityIntroChannels(env){
   }
  }
  
- const linkRevision="roblox-link-panel-v2-short";
+ const linkRevision="roblox-link-panel-v3-self-unlink";
  const linkPanel={embeds:[{
   color:0xB58AF0,
-  title:"🎮 Link Your Roblox",
-  description:"Link your Roblox using your username or user ID to gain access to custom roles.\n\nNo login required. View all available roles in <#1573557645728682114>."
- }],components:[{type:1,components:[{type:2,style:1,label:"Link Roblox",emoji:{name:"🎮"},custom_id:"roblox_public_link_open"}]}],allowed_mentions:{parse:[]}};
+  title:"🎮 Your Roblox Account",
+  description:"Choose **Link Roblox** and enter your username or user ID for badge and gamepass roles. See the roles in <#1573557645728682114>.\n\nChanged your mind or switching accounts? Choose **Unlink My Roblox**. It disconnects your account and removes its Roblox roles."
+ }],components:[{type:1,components:[{type:2,style:1,label:"Link Roblox",emoji:{name:"🎮"},custom_id:"roblox_public_link_open"},{type:2,style:2,label:"Unlink My Roblox",emoji:{name:"🔓"},custom_id:"roblox_self_unlink"}]}],allowed_mentions:{parse:[]}};
  const storedLink=await env.DB.prepare("SELECT value FROM community_intro_setup WHERE key='roblox_panel_id'").first();
  const storedRevision=await env.DB.prepare("SELECT value FROM community_intro_setup WHERE key='roblox_panel_revision'").first();
  let linkMessage=null;
  if(storedLink?.value){
   const found=await discordApi(env,"/channels/"+rolesChannel.id+"/messages/"+storedLink.value);
   if(found.status===200&&found.data?.author?.id===APPLICATION_ID){
-   linkMessage=storedRevision?.value===linkRevision?found:await discordApi(env,"/channels/"+rolesChannel.id+"/messages/"+storedLink.value,"PATCH",linkPanel);
+   linkMessage=storedRevision?.value===linkRevision&&found.data.components?.some(row=>row.components?.some(b=>b.custom_id==="roblox_self_unlink"))?found:await discordApi(env,"/channels/"+rolesChannel.id+"/messages/"+storedLink.value,"PATCH",linkPanel);
   }else if(found.status!==404)throw Error("Roblox panel lookup HTTP "+found.status);
  }
  if(!linkMessage){
   const recent=await discordApi(env,"/channels/"+rolesChannel.id+"/messages?limit=50");
   if(recent.status!==200)throw Error("Roblox panel search HTTP "+recent.status);
-  const existing=recent.data.find(m=>m.author?.id===APPLICATION_ID&&m.embeds?.some(e=>e.title==="🎮 Link Your Roblox"));
+  const existing=recent.data.find(m=>m.author?.id===APPLICATION_ID&&m.components?.some(row=>row.components?.some(b=>b.custom_id==="roblox_public_link_open")));
   linkMessage=existing?await discordApi(env,"/channels/"+rolesChannel.id+"/messages/"+existing.id,"PATCH",linkPanel):await discordApi(env,"/channels/"+rolesChannel.id+"/messages","POST",{...linkPanel,nonce:"roblox-link-panel-v1",enforce_nonce:true});
  }
  if(![200,201].includes(linkMessage.status)||!linkMessage.data?.id)throw Error("Roblox linking panel HTTP "+linkMessage.status);
@@ -4165,14 +4362,14 @@ async function ensureRobloxRoleReferenceChannel(env){
  const badges=roles.filter(item=>item.kind==="badge");
  const passes=roles.filter(item=>item.kind==="gamepass");
  const payload={embeds:[
-  {title:"📚 Grand Archivist",color:0xB58AF0,description:"Complete all 13 index badges to unlock Grand Archivist. Choose whether to swap your individual index roles for this mastery role or keep them. Other roles are unaffected."},
+  {title:"📚 Grand Archivist",color:0xB58AF0,description:"Complete all 13 index badges to unlock Grand Archivist. Choose whether to swap your individual index roles for this mastery role or keep them. Manage your linked account with **Link Roblox** or **Unlink My Roblox** in <#1564527127276290098>."},
   ...buildEmbeds(badges,"badge","🏅 Badge Roles ("+badges.length+")",0x8555D9),
   ...buildEmbeds(passes,"gamepass","🎟️ Game Pass Roles ("+passes.length+")",0xA27A3F)
  ],components:[{type:1,components:[
   {type:2,style:1,label:"Equip Grand Archivist",emoji:{name:"📚"},custom_id:"roblox_index_compact"},
   {type:2,style:2,label:"Keep Individual Roles",custom_id:"roblox_index_individual"}
  ]}],allowed_mentions:{parse:[]}};
- const revision="roblox-role-reference-v5-optional-mastery";
+ const revision="roblox-role-reference-v6-account-panel";
  let message=null;
  if(state?.channel_id===String(channel.id)&&state?.message_id){
   const existing=await discordApi(env,"/channels/"+channel.id+"/messages/"+state.message_id);
@@ -4375,13 +4572,7 @@ function introQueuedWork(i,env,ctx,work,progress){
    components:Array.isArray(data.components)?data.components:[],
    allowed_mentions:{parse:[]}
   };
-  try{
-   const r=await fetch("https://discord.com/api/v10/webhooks/"+APPLICATION_ID+"/"+i.token+"/messages/@original",{
-    method:"PATCH",headers:{"content-type":"application/json"},
-    body:JSON.stringify(response),signal:AbortSignal.timeout(9000)
-   });
-   if(!r.ok)console.error("intro response update HTTP",r.status,(await r.text()).slice(0,400));
-  }catch(e){console.error("intro response update failed",String(e));}
+  await editInteractionReply(i,response);
  })());
  return acknowledge;
 }
@@ -4869,11 +5060,13 @@ async scheduled(event,env,ctx){
   ctx.waitUntil(ensureRobloxAchievementRoles(env).catch(e=>console.error("Roblox role catalog",String(e))));
   ctx.waitUntil(ensureRobloxRoleReferenceChannel(env).catch(e=>console.error("Roblox role reference",String(e))));
 
+  ctx.waitUntil(verifyUnlinkCommand(env).catch(e=>console.error("unlink command",String(e))));
+  ctx.waitUntil(maintainRobloxUnlinks(env).catch(e=>console.error("unlink maintenance",String(e))));
   ctx.waitUntil(syncLinkedRobloxAccounts(env).catch(e=>console.error("Roblox account sync",String(e))));
   ctx.waitUntil(syncPublicRobloxAccounts(env).catch(e=>console.error("Roblox public account sync",String(e))));
   ctx.waitUntil(flushShadowMemberLeaveNotifications(env).catch(e=>console.error("member leave notifications",String(e))));
   ctx.waitUntil(ensureShadowLeaveTestMessage(env).catch(e=>console.error("member leave test message",String(e))));
-  // Native Discord welcome is authoritative; don't edit legacy custom welcome embeds.
+  ctx.waitUntil(refreshWelcomeMemberStats(env).catch(e=>console.error("welcome member counts",String(e))));
   ctx.waitUntil(reconcileRecentJoins(env).catch(e=>console.error("join reconciliation",String(e))));
   ctx.waitUntil(configureNativeJoinGreeting(env).catch(e=>console.error("native welcome settings",String(e))));
   ctx.waitUntil(ensureClubEventPanel(env).catch(e=>console.error('club event panel',String(e))));
@@ -4986,12 +5179,16 @@ async scheduled(event,env,ctx){
     response=reply("The introduction form couldn't open. Please try that section once more.");
    }
    // Store the initial callback type and execution time to pinpoint remaining failures.
-   if(env.DB)ctx.waitUntil((async()=>{
-    await env.DB.prepare("CREATE TABLE IF NOT EXISTS community_intro_button_results(id INTEGER PRIMARY KEY AUTOINCREMENT,custom_id TEXT NOT NULL,interaction_type INTEGER NOT NULL,response_type INTEGER,elapsed_ms INTEGER,created_at TEXT NOT NULL)").run();
-    let kind=null;try{kind=(await response.clone().json())?.type??null}catch{}
-    await env.DB.prepare("INSERT INTO community_intro_button_results(custom_id,interaction_type,response_type,elapsed_ms,created_at) VALUES(?,?,?,?,?)")
-     .bind(introAction.slice(0,90),i.type,kind,Date.now()-started,new Date().toISOString()).run();
-   })().catch(e=>console.error("intro result audit",String(e))));
+   if(env.DB){
+    const elapsed=Date.now()-started;
+    const type=response.clone().json().then(payload=>payload.type??null).catch(()=>null);
+    ctx.waitUntil((async()=>{
+     const kind=await type;
+     await env.DB.prepare("CREATE TABLE IF NOT EXISTS community_intro_button_results(id INTEGER PRIMARY KEY AUTOINCREMENT,custom_id TEXT NOT NULL,interaction_type INTEGER NOT NULL,response_type INTEGER,elapsed_ms INTEGER,created_at TEXT NOT NULL)").run();
+     await env.DB.prepare("INSERT INTO community_intro_button_results(custom_id,interaction_type,response_type,elapsed_ms,created_at) VALUES(?,?,?,?,?)")
+      .bind(introAction.slice(0,90),i.type,kind,elapsed,new Date().toISOString()).run();
+    })().catch(e=>console.error("intro result audit",String(e))));
+   }
    return response;
   }
   if(i.type===4){if(i.data?.name==="role")return roleAutocomplete(i,env);return autocompleteResponse();}
@@ -5005,9 +5202,15 @@ async scheduled(event,env,ctx){
    if(i.data?.name==="payment")return delayedReply(i,env,ctx,()=>sendPremiumPaymentLink(i,env));
    if(i.data?.name==="link-roblox"){
     const account=interactionOption(i,"username_or_id")?.value;
-    return delayedReply(i,env,ctx,()=>account!=null?beginRobloxPublicLink(i,env,String(account)):beginRobloxLink(i,env));
+    return delayedReply(i,env,ctx,()=>linkedMemberAction(i,env,()=>account!=null?beginRobloxPublicLink(i,env,String(account)):beginRobloxLink(i,env)));
    }
-   if(i.data?.name==="unlink-roblox")return delayedReply(i,env,ctx,()=>unlinkRobloxAccount(i,env));
+   if(i.data?.name==="unlink-roblox"){
+    if((BigInt(i.member?.permissions||"0")&8n)===0n)return reply("Administrators use this command to unlink a member. Use **Unlink My Roblox** in <#1564527127276290098> for your own account.");
+    const option=interactionOption(i,"member"),did=String(option?.value||"");
+    const target=i.data.resolved?.users?.[did];
+    if(option?.type!==6||!isUserId(did)||target?.id!==did||target.bot||!i.data.resolved?.members?.[did])return reply("Choose a server member with /unlink-roblox member.");
+    return delayedReply(i,env,ctx,()=>requestRobloxUnlink(i,env,ctx,did));
+   }
    return reply("That slash command is not available.");
   }
   const eventCreateId=String(i.data?.custom_id||"");
@@ -5030,12 +5233,16 @@ async scheduled(event,env,ctx){
   }
   if(i.type===3&&birthdayId==="syndicate_birthday_remove")return delayedReply(i,env,ctx,()=>birthdayRemoveButton(i,env));
   if(i.type===5&&birthdayId==="syndicate_birthday_modal")return delayedReply(i,env,ctx,()=>birthdayModalSubmit(i,env));
+  if(i.type===3&&i.data?.custom_id==="roblox_self_unlink"){
+   if(i.channel_id!==PLATFORM_CHANNEL||!i.member?.user?.id)return reply("Use **Unlink My Roblox** in <#1564527127276290098>.");
+   return delayedReply(i,env,ctx,()=>requestRobloxUnlink(i,env,ctx,i.member.user.id));
+  }
   if(i.type===3&&i.data?.custom_id==="roblox_public_link_open")return robloxPublicLinkModal();
-  if(i.type===3&&["roblox_index_compact","roblox_index_individual"].includes(i.data?.custom_id))return delayedReply(i,env,ctx,()=>indexRoleChoice(i,env,i.data.custom_id==="roblox_index_compact"));
+  if(i.type===3&&["roblox_index_compact","roblox_index_individual"].includes(i.data?.custom_id))return delayedReply(i,env,ctx,()=>linkedMemberAction(i,env,()=>indexRoleChoice(i,env,i.data.custom_id==="roblox_index_compact")));
    if(i.type===5&&i.data?.custom_id==="roblox_public_link_modal"){
     const accountInput=String(i.data.components?.flatMap(row=>row.components||[]).find(component=>component.custom_id==="roblox_username_or_id")?.value||"").trim();
     if(!accountInput||accountInput.length>50)return reply("Enter a Roblox username or user ID (up to 50 characters).");
-    return delayedReply(i,env,ctx,()=>beginRobloxPublicLink(i,env,accountInput));
+    return delayedReply(i,env,ctx,()=>linkedMemberAction(i,env,()=>beginRobloxPublicLink(i,env,accountInput)));
    }
    if(needsBetaAccess(i)&&!hasVipAccess(i))return reply("🔒 The VIP role is required to access Syndicate Hub keys. Use the hub’s Discord invite or ask staff for help.");
   if(!env.DB)return reply("The bot database is temporarily unavailable.");
