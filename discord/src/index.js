@@ -837,7 +837,7 @@ const PUBLIC_KEY = "1eb2b56f7eaa6faf6180f687e9bca30369c0073718fd93247e743c36b5f1
 const GUILD_ID = "1563067666170646558";
 const STAFF_TICKET_PANEL_CHANNEL_ID = "1576809253623046400";
 const STAFF_TICKET_PANEL_NAME = "🎟️・staff-tickets";
-const STAFF_TICKET_PANEL_REVISION = "staff-private-tickets-v1";
+const STAFF_TICKET_PANEL_REVISION = "staff-private-tickets-v2-admin-close";
 const PREMIUM_ROLE_ID = "1564481287710974062";
 const APPLICATION_ID = "1563150574805983252";
 const PURGE_COMMAND = Object.freeze({
@@ -1960,12 +1960,16 @@ async function deletePremiumTicket(i,env){
  if(!hasManageMessages(i))return reply("Only moderators can use /close.");
  await ensurePremiumSupportTables(env);
  const ticket=await env.DB.prepare("SELECT discord_user_id FROM premium_support_tickets WHERE channel_id=?").bind(channelId).first();
+ if(!ticket){
+  await ensureStaffTicketTables(env);
+  if(await env.DB.prepare("SELECT 1 FROM staff_support_tickets WHERE channel_id=?").bind(channelId).first())return reply("A server administrator can delete this staff ticket with its **Close Ticket** button.");
+ }
  const channel=await discordApi(env,"/channels/"+channelId);
  if(channel.status!==200||channel.data?.guild_id!==GUILD_ID)return reply("This channel isn't a premium ticket.");
  const ownerMatch=String(channel.data.topic||"").match(/^Private premium access request for Discord user ([1-9][0-9]{14,21})$/);
  if(!ticket&&!ownerMatch)return reply("This channel isn't a premium ticket.");
  const deleted=await discordApi(env,"/channels/"+channelId,"DELETE");
- if(deleted.status!==204&&deleted.status!==404)throw Error("Could not delete this ticket: "+deleted.status);
+ if(!(deleted.status===200&&deleted.data?.id===channelId)&&deleted.status!==204&&!(deleted.status===404&&deleted.data?.code===10003))throw Error("Could not delete this ticket: "+deleted.status);
  await env.DB.prepare("DELETE FROM premium_support_tickets WHERE channel_id=?").bind(channelId).run();
  return reply("Ticket closed.");
 }
@@ -1979,6 +1983,7 @@ async function ensureStaffTicketTables(env){
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS staff_support_tickets(channel_id TEXT PRIMARY KEY,target_user_id TEXT NOT NULL,opened_by_id TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,closed_at TEXT)").run();
  await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS staff_support_tickets_one_open_per_member ON staff_support_tickets(target_user_id) WHERE status='open'").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS staff_ticket_locks(target_user_id TEXT PRIMARY KEY,lease_until INTEGER NOT NULL)").run();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS staff_ticket_deletions(channel_id TEXT PRIMARY KEY,requested_by TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0,lease_until INTEGER NOT NULL DEFAULT 0,last_error TEXT)").run();
 }
 
 function parseStaffTicketIds(raw){
@@ -1990,7 +1995,7 @@ function parseStaffTicketIds(raw){
 
 function staffTicketPanelPayload(){
  return {
-  embeds:[{title:"🎟️ Private Staff Tickets",description:"Use this panel to start a private conversation with a server member. Only staff can open a ticket. Each ticket is visible to the selected member, the staff team, and the staff member who opened it. Everyone else is kept out.",color:0x7c3aed,footer:{text:"Shadow Syndicate • Staff & Systems"}}],
+  embeds:[{title:"🎟️ Private Staff Tickets",description:"Staff can open a private channel with a server member. Only that member and the staff team can see the conversation.\n\nOnly a server administrator can use **Close Ticket**. One click permanently deletes the ticket channel and its messages.",color:0x7c3aed,footer:{text:"Shadow Syndicate • Staff & Systems"}}],
   components:[{type:1,components:[{type:2,style:1,label:"Open a Private Ticket",custom_id:"staff_ticket_panel_open"}]}],
   allowed_mentions:{parse:[]}
  };
@@ -2027,7 +2032,6 @@ function collectStaffTicketAccess(channel,parent,roles){
 
 async function ensureStaffTicketPanel(env){
  if(!env.DB||!env.DISCORD_BOT_TOKEN)return;
- await ensureStaffTicketTables(env);
  const now=Date.now();
  const prior=await env.DB.prepare("SELECT channel_id,message_id,staff_role_ids_json,staff_user_ids_json,revision,status,updated_at,lease_until FROM staff_ticket_panel_state WHERE id=1").first();
  const age=Date.parse(prior?.updated_at||"");
@@ -2053,24 +2057,23 @@ async function ensureStaffTicketPanel(env){
   }
   const payload=staffTicketPanelPayload();
   let messageId=prior?.channel_id===STAFF_TICKET_PANEL_CHANNEL_ID?String(prior.message_id||""):"";
+  let message;
   if(messageId){
    const current=await discordApi(env,"/channels/"+STAFF_TICKET_PANEL_CHANNEL_ID+"/messages/"+messageId);
-   if(current.status!==200||current.data?.author?.id!==APPLICATION_ID)messageId="";
+   if(current.status!==200&&!(current.status===404&&current.data?.code===10008))throw Error("Could not check the staff ticket panel message: "+current.status);
+   if(current.data?.author?.id===APPLICATION_ID)message=current.data;else messageId="";
   }
   if(!messageId){
    const recent=await discordApi(env,"/channels/"+STAFF_TICKET_PANEL_CHANNEL_ID+"/messages?limit=100");
    if(recent.status!==200||!Array.isArray(recent.data))throw Error("Could not inspect the staff ticket panel channel: "+recent.status);
    const existing=recent.data.find(message=>message.author?.id===APPLICATION_ID&&Array.isArray(message.components)&&message.components.some(row=>(row.components||[]).some(component=>component.custom_id==="staff_ticket_panel_open")));
-   if(existing)messageId=String(existing.id);
+   if(existing){message=existing;messageId=String(existing.id);}
   }
-  let messageResult;
-  if(messageId){
-   messageResult=await discordApi(env,"/channels/"+STAFF_TICKET_PANEL_CHANNEL_ID+"/messages/"+messageId,"PATCH",payload);
-   if(messageResult.status!==200)throw Error("Could not update the staff ticket panel message: "+messageResult.status);
-  }else{
-   messageResult=await discordApi(env,"/channels/"+STAFF_TICKET_PANEL_CHANNEL_ID+"/messages","POST",payload);
-   if(![200,201].includes(messageResult.status)||!messageResult.data?.id)throw Error("Could not post the staff ticket panel: "+messageResult.status);
-   messageId=String(messageResult.data.id);
+  const matches=msg=>msg?.author?.id===APPLICATION_ID&&msg.channel_id===STAFF_TICKET_PANEL_CHANNEL_ID&&msg.embeds?.[0]?.description===payload.embeds[0].description&&msg.components?.[0]?.components?.[0]?.custom_id==="staff_ticket_panel_open";
+  if(!matches(message)){
+   const result=await discordApi(env,"/channels/"+STAFF_TICKET_PANEL_CHANNEL_ID+"/messages"+(messageId?"/"+messageId:""),messageId?"PATCH":"POST",payload);
+   if(![200,201].includes(result.status)||!matches(result.data)||!result.data.id||(messageId&&result.data.id!==messageId))throw Error("Discord did not confirm the staff ticket panel update: "+result.status);
+   messageId=result.data.id;
   }
   await env.DB.prepare("UPDATE staff_ticket_panel_state SET channel_id=?,message_id=?,staff_role_ids_json=?,staff_user_ids_json=?,revision=?,status='ready',last_error=NULL,updated_at=?,lease_until=0 WHERE id=1")
    .bind(STAFF_TICKET_PANEL_CHANNEL_ID,messageId,JSON.stringify(access.roleIds),JSON.stringify(access.userIds),STAFF_TICKET_PANEL_REVISION,new Date().toISOString()).run();
@@ -2109,7 +2112,7 @@ async function staffTicketPermissionOverwrites(env,openerId,targetId,botId){
 function staffTicketOpeningPayload(targetId,openerId){
  return {
   content:"<@"+targetId+"> <@"+openerId+">",
-  embeds:[{title:"Private Staff Ticket",description:"A staff member opened this private conversation with you. Only you, the staff team, and the staff member who opened it can see this channel.",color:0x7c3aed,fields:[{name:"Member",value:"<@"+targetId+">",inline:true},{name:"Opened by",value:"<@"+openerId+">",inline:true}]}],
+  embeds:[{title:"Private Staff Ticket",description:"A staff member opened this private conversation with you. Only you and the staff team can see this channel.\n\nOnly a server administrator can use **Close Ticket**. One click permanently deletes this channel and its messages.",color:0x7c3aed,fields:[{name:"Member",value:"<@"+targetId+">",inline:true},{name:"Opened by",value:"<@"+openerId+">",inline:true}]}],
   components:[{type:1,components:[{type:2,style:4,label:"Close Ticket",custom_id:"staff_ticket_close"}]}],
   allowed_mentions:{users:[targetId,openerId]}
  };
@@ -2125,11 +2128,12 @@ async function createStaffSupportTicket(i,env,targetId,targetUser){
   .bind(targetId,now+60000,now).run();
  if(!locked.meta?.changes)return reply("A ticket for this member is already being set up. Try again in a moment.");
  try{
-  const existing=await env.DB.prepare("SELECT channel_id FROM staff_support_tickets WHERE target_user_id=? AND status='open'").bind(targetId).first();
+  const existing=await env.DB.prepare("SELECT t.channel_id,d.channel_id AS closing FROM staff_support_tickets t LEFT JOIN staff_ticket_deletions d ON d.channel_id=t.channel_id WHERE t.target_user_id=? AND t.status='open'").bind(targetId).first();
   if(existing){
+   if(existing.closing)return reply("The previous staff ticket is being deleted. A new ticket can be opened once that channel closes.");
    const current=await discordApi(env,"/channels/"+existing.channel_id);
    if(current.status===200)return reply("This member already has an open staff ticket: <#"+existing.channel_id+">");
-   if(current.status!==404)throw Error("Could not check the existing staff ticket: "+current.status);
+   if(current.status!==404||current.data?.code!==10003)throw Error("Could not check the existing staff ticket: "+current.status);
    await env.DB.prepare("UPDATE staff_support_tickets SET status='closed',closed_at=? WHERE channel_id=?").bind(new Date().toISOString(),existing.channel_id).run();
   }
   const panel=await discordApi(env,"/channels/"+STAFF_TICKET_PANEL_CHANNEL_ID);
@@ -2163,26 +2167,75 @@ async function createStaffSupportTicket(i,env,targetId,targetUser){
  }
 }
 
-function confirmStaffTicketClose(){
- return discordResponse({type:4,data:{flags:64,content:"Close this ticket and remove the member's access?",components:[{type:1,components:[{type:2,style:4,label:"Close Ticket",custom_id:"staff_ticket_confirm_close"},{type:2,style:2,label:"Keep Open",custom_id:"staff_ticket_cancel_close"}]}],allowed_mentions:{parse:[]}}});
+function requestStaffTicketClose(i,env,ctx){
+ const actor=String(i.member?.user?.id||"");
+ if(i.guild_id!==GUILD_ID||!isUserId(actor)||(BigInt(i.member?.permissions||"0")&8n)===0n)return reply("Only a server administrator can delete a staff ticket.");
+ const channelId=String(i.channel_id||"");
+ if(!isUserId(channelId)||channelId===STAFF_TICKET_PANEL_CHANNEL_ID)return reply("Use **Close Ticket** inside the staff ticket you want to delete.");
+ const notify=content=>editInteractionReply(i,{content,allowed_mentions:{parse:[]}});
+ ctx.waitUntil((async()=>{
+  await ensureStaffTicketTables(env);
+  const queued=await env.DB.prepare("INSERT INTO staff_ticket_deletions(channel_id,requested_by) SELECT channel_id,? FROM staff_support_tickets WHERE channel_id=? AND status IN ('open','closed') ON CONFLICT(channel_id) DO UPDATE SET channel_id=excluded.channel_id RETURNING channel_id")
+   .bind(actor,channelId).first();
+  if(!queued)return notify("This channel is not a recorded staff ticket.");
+  // Acknowledge before Discord removes the channel that holds the interaction.
+  await notify("Closing this staff ticket. Its channel and messages will be permanently deleted.");
+  const notice=await deleteRequestedStaffTicket(env,channelId);
+  if(notice)await notify(notice);
+ })().catch(async e=>{
+  console.error("staff ticket close",channelId,String(e));
+  await notify("I couldn’t confirm the deletion. If the ticket stays open, you can use **Close Ticket** again.");
+ }));
+ return discordResponse({type:5,data:{flags:64}});
 }
 
-async function archiveStaffSupportTicket(i,env){
- const channelId=String(i.channel_id||"");
- if(!channelId||!await isStaffTicketMember(i,env))return reply("Only staff can close this ticket.");
- await ensureStaffTicketTables(env);
- const ticket=await env.DB.prepare("SELECT target_user_id,status FROM staff_support_tickets WHERE channel_id=?").bind(channelId).first();
- if(!ticket)return reply("This channel is not an open staff ticket.");
- if(ticket.status!=="open")return reply("This staff ticket is already closed.");
- const channel=await discordApi(env,"/channels/"+channelId);
- if(channel.status!==200||channel.data?.guild_id!==GUILD_ID)return reply("This staff ticket is no longer available.");
- const denied=await discordApi(env,"/channels/"+channelId+"/permissions/"+ticket.target_user_id,"PUT",{type:1,allow:"0",deny:"3072"});
- if(denied.status!==204)throw Error("Could not remove the member's access: "+denied.status);
- await env.DB.prepare("UPDATE staff_support_tickets SET status='closed',closed_at=? WHERE channel_id=?").bind(new Date().toISOString(),channelId).run();
- const closedName=("closed-"+String(channel.data.name||"staff-ticket").replace(/^closed-/,"")).slice(0,100);
- const renamed=await discordApi(env,"/channels/"+channelId,"PATCH",{name:closedName});
- if(renamed.status!==200)return reply("Ticket closed and member access removed, but the channel could not be renamed.");
- return reply("Ticket closed. The member's access has been removed.");
+async function deleteRequestedStaffTicket(env,channelId){
+ const now=Date.now();
+ const claim=await env.DB.prepare("UPDATE staff_ticket_deletions SET attempts=attempts+1,lease_until=? WHERE channel_id=? AND retry_at<=? AND lease_until<=? RETURNING attempts")
+  .bind(now+90000,channelId,now,now).first();
+ if(!claim)return;
+ const finishJob=env.DB.prepare("DELETE FROM staff_ticket_deletions WHERE channel_id=? AND attempts=?").bind(channelId,claim.attempts);
+ let delay=Math.min(3600000,30000*2**Math.min(claim.attempts-1,7));
+ let notice="Discord couldn’t confirm the deletion yet. I’ll retry automatically.";
+ function throwDiscordError(result){
+  if(result.status===429)delay=Math.max(delay,Math.ceil(Number(result.data?.retry_after)||0)*1000);
+  if([401,403].includes(result.status)){
+   delay=Math.max(delay,300000);
+   notice="Discord denied access to this ticket. Check that Syndicate Hub can view and manage this channel. I’ll retry automatically.";
+  }
+  throw Error("Discord HTTP "+result.status+" (code "+String(result.data?.code??"unknown")+")");
+ }
+ const isUnknownChannel=result=>result.status===404&&result.data?.code===10003;
+ try{
+  // Discord channel IDs are immutable. A ticket can be renamed or moved after it is opened.
+  const ticket=await env.DB.prepare("SELECT 1 FROM staff_support_tickets WHERE channel_id=? AND status IN ('open','closed')").bind(channelId).first();
+  if(!ticket||channelId===STAFF_TICKET_PANEL_CHANNEL_ID){await finishJob.run();return "This channel is not a recorded staff ticket.";}
+  const path="/channels/"+channelId;
+  const channel=await discordApi(env,path,"GET",undefined,AbortSignal.timeout(7000));
+  if(!isUnknownChannel(channel)){
+   if(channel.status!==200||typeof channel.data?.id!=="string")throwDiscordError(channel);
+   if(channel.data?.id!==channelId||channel.data?.guild_id!==GUILD_ID||channel.data?.type!==0){
+    await finishJob.run();
+    return "This channel could not be verified as a staff ticket in this server.";
+   }
+   const removed=await discordApi(env,path,"DELETE",undefined,AbortSignal.timeout(7000));
+   if(!(removed.status===200&&removed.data?.id===channelId)&&removed.status!==204&&!isUnknownChannel(removed))throwDiscordError(removed);
+  }
+  await env.DB.batch([
+   env.DB.prepare("DELETE FROM staff_support_tickets WHERE channel_id=? AND EXISTS (SELECT 1 FROM staff_ticket_deletions WHERE channel_id=? AND attempts=?)").bind(channelId,channelId,claim.attempts),
+   finishJob
+  ]);
+ }catch(e){
+  await env.DB.prepare("UPDATE staff_ticket_deletions SET lease_until=0,retry_at=?,last_error=? WHERE channel_id=? AND attempts=?")
+   .bind(Date.now()+delay,String(e).slice(0,300),channelId,claim.attempts).run();
+  return notice;
+ }
+}
+
+async function retryStaffTicketDeletions(env){
+ const now=Date.now();
+ const due=await env.DB.prepare("SELECT channel_id FROM staff_ticket_deletions WHERE retry_at<=? AND lease_until<=? ORDER BY retry_at,channel_id LIMIT 4").bind(now,now).all();
+ await Promise.all(due.results.map(row=>deleteRequestedStaffTicket(env,row.channel_id)));
 }
 
 function keyAccessPanelPayload(){
@@ -2630,7 +2683,7 @@ async function syncRobloxMember(env,link,accessToken,useApiKey=false,memberSnaps
   else if(!has&&assigned){desiredRoles.delete(roleId);removed++;}
  }
  const hasRoleChanges=added>0||removed>0;
- const nicknameChanged=member.data.nick!==username;
+ const nicknameChanged=link.updateNickname!==false&&member.data.nick!==username;
  let nicknameUpdated=false,nicknameError=null;
  const patchMember=async body=>{
   let result;
@@ -3009,26 +3062,65 @@ async function syncLinkedRobloxAccounts(env){
   });
  }
 }
+async function readLinkedRobloxNames(env,ids){
+ const now=Date.now();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS roblox_username_service(id INTEGER PRIMARY KEY CHECK(id=1),retry_at INTEGER NOT NULL,last_success TEXT,last_error TEXT)").run();
+ const claim=await env.DB.prepare("INSERT INTO roblox_username_service(id,retry_at) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET retry_at=excluded.retry_at WHERE retry_at<=?").bind(now+15000,now).run();
+ if(!claim.meta.changes)return {names:null,error:"Roblox username refresh is waiting to retry."};
+ let wait=60000;
+ try{
+  const idsToRead=[...new Set(ids)].filter(isUserId);
+  // Preserve exact decimal IDs in the JSON request, including IDs beyond the JS safe-integer range.
+  const body='{"userIds":['+idsToRead.join(",")+'],"excludeBannedUsers":false}';
+  const response=await fetch("https://users.roblox.com/v1/users",{method:"POST",headers:{"Content-Type":"application/json"},body,signal:AbortSignal.timeout(6500)});
+  if(!response.ok){
+   if(response.status===429){
+    const hint=response.headers.get("Retry-After");
+    const milliseconds=Number.isFinite(Number(hint))?Number(hint)*1000:Date.parse(hint)-now;
+    if(Number.isFinite(milliseconds))wait=Math.max(wait,milliseconds);
+   }
+   throw Error("Roblox username service HTTP "+response.status);
+  }
+  const data=await response.json();
+  if(!Array.isArray(data?.data))throw Error("Roblox returned an unreadable username response");
+  const names=new Map();
+  for(const user of data.data){
+   if(typeof user.id==="number"&&!Number.isSafeInteger(user.id))continue;
+   const id=String(user.id);
+   if(idsToRead.includes(id)&&typeof user.name==="string"&&user.name.length>0&&user.name.length<=32)names.set(id,user.name);
+  }
+  await env.DB.prepare("UPDATE roblox_username_service SET retry_at=0,last_error=NULL,last_success=? WHERE id=1").bind(new Date().toISOString()).run();
+  return {names,error:null};
+ }catch(e){
+  const error=String(e).slice(0,220);
+  await env.DB.prepare("UPDATE roblox_username_service SET retry_at=?,last_error=? WHERE id=1").bind(now+wait,error).run();
+  return {names:null,error};
+ }
+}
 async function syncPublicRobloxAccounts(env){
  if(!env.DB||!env.ROBLOX_OPEN_CLOUD_API_KEY)return;
  await ensureRobloxLinkTables(env);
  const setup=await env.DB.prepare("SELECT status FROM roblox_achievement_role_setup WHERE id=1").first();
  if(setup?.status!=="ready")return;
  const now=Date.now(),stamp=new Date(now).toISOString();
- const rows=await env.DB.prepare("SELECT discord_user_id FROM roblox_public_links WHERE next_sync_at<=? AND (sync_started_at IS NULL OR sync_started_at<=?) ORDER BY next_sync_at LIMIT 5")
+ const rows=await env.DB.prepare("SELECT discord_user_id,roblox_user_id FROM roblox_public_links WHERE next_sync_at<=? AND (sync_started_at IS NULL OR sync_started_at<=?) ORDER BY next_sync_at LIMIT 5")
   .bind(stamp,new Date(now-10*60*1000).toISOString()).all();
- for(const {discord_user_id:did} of rows.results||[]){
+ if(!rows.results.length)return;
+ const profiles=await readLinkedRobloxNames(env,rows.results.map(r=>r.roblox_user_id));
+ for(const {discord_user_id:did,roblox_user_id:rid} of rows.results){
   await withRobloxMemberLock(env,did,false,async()=>{
-   const row=await env.DB.prepare("UPDATE roblox_public_links SET sync_started_at=?,updated_at=? WHERE discord_user_id=? AND next_sync_at<=? AND (sync_started_at IS NULL OR sync_started_at<=?) RETURNING discord_user_id,roblox_user_id,roblox_username")
-    .bind(stamp,stamp,did,stamp,new Date(now-10*60*1000).toISOString()).first();
+   const row=await env.DB.prepare("UPDATE roblox_public_links SET sync_started_at=?,updated_at=? WHERE discord_user_id=? AND roblox_user_id=? AND next_sync_at<=? AND (sync_started_at IS NULL OR sync_started_at<=?) RETURNING discord_user_id,roblox_user_id,roblox_username")
+    .bind(stamp,stamp,did,rid,stamp,new Date(now-10*60*1000).toISOString()).first();
    if(!row)return;
    try{
-    const profile=await resolveRobloxProfileByInput(String(row.roblox_user_id));
-    const link={...row,roblox_username:profile.username};
+    const name=profiles.names?.get(rid);
+    if(profiles.names&&!name)throw Error("Roblox did not return this linked profile.");
+    // Inventory ownership is checked against the stored ID. A username outage must never change a nickname.
+    const link={...row,roblox_username:name??row.roblox_username,updateNickname:!!name};
     const result=await syncRobloxMember(env,link,env.ROBLOX_OPEN_CLOUD_API_KEY,true);
     const next=new Date(Date.now()+10*60*1000).toISOString();
     await env.DB.prepare("UPDATE roblox_public_links SET roblox_username=?,next_sync_at=?,sync_started_at=NULL,sync_error=?,updated_at=? WHERE discord_user_id=?")
-     .bind(profile.username,next,result.nicknameError,new Date().toISOString(),row.discord_user_id).run();
+     .bind(link.roblox_username,next,profiles.error?"Roles checked. Username refresh pending: "+profiles.error:result.nicknameError,new Date().toISOString(),row.discord_user_id).run();
    }catch(e){
     const next=new Date(Date.now()+30*60*1000).toISOString();
     await env.DB.prepare("UPDATE roblox_public_links SET next_sync_at=?,sync_started_at=NULL,sync_error=?,updated_at=? WHERE discord_user_id=?")
@@ -5080,7 +5172,10 @@ async scheduled(event,env,ctx){
 
   ctx.waitUntil(cleanupUnwantedReleaseMessage(env).catch(e=>console.error("release message cleanup",String(e))));
   ctx.waitUntil(ensurePremiumChannelAndRemoveCommands(env).catch(e=>console.error("premium channel setup",String(e))));
-  ctx.waitUntil(ensureStaffTicketPanel(env).catch(e=>console.error("staff ticket panel",String(e))));
+  ctx.waitUntil((async()=>{
+   await ensureStaffTicketTables(env);
+   await Promise.all([ensureStaffTicketPanel(env),retryStaffTicketDeletions(env)]);
+  })().catch(e=>console.error("staff tickets",String(e))));
   ctx.waitUntil(ensureBetaHubAccess(env).catch(e=>console.error("beta hub access",String(e))));
   ctx.waitUntil(ensurePlatformPanel(env).catch(e=>console.error("platform panel",String(e))));
   ctx.waitUntil(syncExistingKeyAccessPanel(env).catch(e=>console.error("key panel layout sync",String(e))));
@@ -5133,15 +5228,8 @@ async scheduled(event,env,ctx){
    if(targetUser.bot)return reply("Choose a server member, not a bot.");
    return delayedReply(i,env,ctx,()=>createStaffSupportTicket(i,env,targetId,targetUser));
   }
-  if(i.type===3&&staffTicketAction==="staff_ticket_close"){
-   if(!await isStaffTicketMember(i,env))return reply("Only staff can close this ticket.");
-   return confirmStaffTicketClose();
-  }
-  if(i.type===3&&staffTicketAction==="staff_ticket_confirm_close"){
-   if(!await isStaffTicketMember(i,env))return reply("Only staff can close this ticket.");
-   return delayedReply(i,env,ctx,()=>archiveStaffSupportTicket(i,env));
-  }
-  if(i.type===3&&staffTicketAction==="staff_ticket_cancel_close")return reply("The ticket is still open.");
+  if(i.type===3&&(staffTicketAction==="staff_ticket_close"||staffTicketAction==="staff_ticket_confirm_close"))return requestStaffTicketClose(i,env,ctx);
+  if(i.type===3&&staffTicketAction==="staff_ticket_cancel_close")return reply("Dismissed.");
 
   // Route all Introduction Studio interactions before unrelated premium/role work.
   const introAction=String(i.data?.custom_id||"");

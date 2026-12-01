@@ -15,7 +15,7 @@ const key=publicKey.export({format:"der",type:"spki"}).subarray(-32).toString("h
 const tested=readFileSync(new URL("../src/index.js",import.meta.url),"utf8")
  .replaceAll(/import \{ (DurableObject|WorkerEntrypoint) \} from "cloudflare:workers";/g,(_,name)=>"class "+name+" {}")
  .replace(/const PUBLIC_KEY = "[a-f0-9]+";/,"const PUBLIC_KEY = "+JSON.stringify(key)+";")
- +"\nexport {ensureRobloxLinkTables,withRobloxMemberLock,maintainRobloxUnlinks,encryptRobloxRefreshToken,verifyUnlinkCommand,refreshRobloxUpdates,refreshWelcomeMemberStats,UNLINK_ROBLOX_COMMAND,nicknameBeforeRobloxLink};\n";
+ +"\nexport {ensureRobloxLinkTables,withRobloxMemberLock,maintainRobloxUnlinks,encryptRobloxRefreshToken,verifyUnlinkCommand,refreshRobloxUpdates,refreshWelcomeMemberStats,UNLINK_ROBLOX_COMMAND,nicknameBeforeRobloxLink,syncPublicRobloxAccounts,ensureStaffTicketTables,retryStaffTicketDeletions,staffTicketOpeningPayload,staffTicketPanelPayload,ensureStaffTicketPanel};\n";
 const fname=join(scratch,"fixture-worker.mjs");writeFileSync(fname,'const fetch=(...args)=>globalThis[Symbol.for("syndicate.test.fetch")](...args);\n'+tested);
 const bot=await import(pathToFileURL(fname));
 const guild="1563067666170646558",app="1563150574805983252",rolesChan="1564527127276290098",patchChan="1563199116182425690",welcomeChan="1564527128253436005";
@@ -272,4 +272,177 @@ test("two simultaneous unlink clicks share cleanup and preserve the other member
  await bot.maintainRobloxUnlinks(f.env);
  assert.equal(count(f.sql,"roblox_public_links"),1);assert.equal(count(f.sql,"roblox_unlinks"),0);
  assert.equal(f.state.calls.filter(([m,path])=>m==="DELETE"&&path.endsWith("/roles/"+controlled)).length,1);
+});
+test("linked profiles share one username request and an upstream rate limit still permits fresh inventory checks",async()=>{
+ const f=await fixture();f.add();f.add(other,"OtherName",null);f.env.ROBLOX_OPEN_CLOUD_API_KEY="fixture";
+ f.sql.prepare("UPDATE roblox_public_links SET roblox_user_id='54321' WHERE discord_user_id=?").run(other);
+ f.sql.exec("UPDATE roblox_public_links SET next_sync_at='1970'; INSERT INTO roblox_achievement_role_setup VALUES(1,'ready');");
+ let lookups=0,inventories=0,limited=false;
+ globalThis[fetchKey]=async(input,opts={})=>{
+  const u=new URL(input);
+  if(u.hostname==="users.roblox.com"&&u.pathname==="/v1/users"){
+   assert.equal(opts.method,"POST");assert.deepEqual(JSON.parse(opts.body).userIds.sort(),[12345,54321]);
+   lookups++;if(limited)return new Response("{}",{status:429,headers:{"Retry-After":"180"}});
+   return http({data:[{id:12345,name:"RobloxOne"},{id:54321,name:"OtherName"}]});
+  }
+  if(u.hostname==="apis.roblox.com"&&u.pathname.endsWith("/inventory-items")){
+   assert.ok(["12345","54321"].some(id=>u.pathname.includes("/"+id+"/")));inventories++;return http({inventoryItems:[]});
+  }
+  return f.handler(input,opts);
+ };
+ await bot.syncPublicRobloxAccounts(f.env);assert.equal(lookups,1);assert.equal(inventories,2);
+ assert.equal(f.sql.prepare("SELECT COUNT(sync_error) n FROM roblox_public_links").get().n,0);
+ limited=true;f.state.members.get(member).nick="A newer nickname";f.sql.exec("UPDATE roblox_public_links SET next_sync_at='1970'");
+ await bot.syncPublicRobloxAccounts(f.env);assert.equal(lookups,2);assert.equal(inventories,4);assert.equal(f.state.members.get(member).nick,"A newer nickname");
+ assert.ok(f.sql.prepare("SELECT retry_at FROM roblox_username_service").get().retry_at>Date.now()+179000);
+ f.sql.exec("UPDATE roblox_public_links SET next_sync_at='1970'");await bot.syncPublicRobloxAccounts(f.env);
+ assert.equal(lookups,2);assert.equal(inventories,6);
+});
+
+const staffPanel="1576809253623046400",ticketId="800000000000000001",archivedId="800000000000000002";
+async function staffFixture(){
+ const f=await fixture();
+ await bot.ensureStaffTicketTables(f.env);
+ const channels=new Map(),calls=[],events=[];
+ const state={deleteReply:null,deleteStatus:200};
+ const record=(channelId=ticketId,status="open",person=member)=>{
+  f.sql.prepare("INSERT INTO staff_support_tickets VALUES(?,?,?,?,?,NULL)").run(channelId,person,other,status,"2026-11-30");
+  channels.set(channelId,{id:channelId,type:0,guild_id:guild,name:"renamed-ticket",topic:"Staff updated the topic."});
+ };
+ globalThis[fetchKey]=async(input,opts={})=>{
+  const p=new URL(input).pathname.replace("/api/v10",""),method=opts.method||"GET";
+  if(p.includes("/webhooks/"))events.push("ack");
+  const match=p.match(/^\/channels\/(\d+)$/);
+  if(!match)return f.handler(input,opts);
+  calls.push([method,match[1]]);const channel=channels.get(match[1]);
+  if(!channel)return http({code:10003},404);
+  if(method==="GET")return http(channel);
+  assert.equal(method,"DELETE");events.push("delete");
+  if(state.deleteReply)return state.deleteReply(channel);
+  channels.delete(channel.id);return http(channel,state.deleteStatus);
+ };
+ return {...f,channels,calls,record,events,deletion:state};
+}
+function staffClick(perm="8",channelId=ticketId,customId="staff_ticket_close"){
+ return interaction(customId,{channel_id:channelId,member:{user:{id:other},permissions:perm,roles:["400000000000000004"]}});
+}
+test("staff can open a ticket, while both versions of Close Ticket require the signed Administrator permission",async()=>{
+ const f=await staffFixture();f.record();
+ f.sql.prepare("UPDATE staff_ticket_panel_state SET staff_role_ids_json=?").run('["400000000000000004"]');
+ const open=await invoke(f,staffClick("0",staffPanel,"staff_ticket_panel_open"));
+ assert.equal(open.data.components[0].components[0].custom_id,"staff_ticket_select_member");
+ for(const permission of ["0","16","8192","268435456"])for(const action of ["staff_ticket_close","staff_ticket_confirm_close"]){
+  const denied=await invoke(f,staffClick(permission,ticketId,action));
+  assert.equal(denied.type,4);assert.equal(denied.data.flags,64);assert.match(denied.data.content,/Only a server administrator/);
+ }
+ assert.deepEqual(f.calls,[]);assert.equal(count(f.sql,"staff_ticket_deletions"),0);assert.equal(count(f.sql,"staff_support_tickets"),1);
+});
+test("the existing one-click staff button acknowledges first and deletes only the chosen channel and ticket, even on double-click",async()=>{
+ const f=await staffFixture();f.record();f.record(archivedId,"closed",member);
+ const payload=bot.staffTicketOpeningPayload(member,other);
+ assert.equal(payload.components[0].components[0].custom_id,"staff_ticket_close");assert.match(payload.embeds[0].description,/administrator.*permanently deletes/s);
+ const replies=await Promise.all([invoke(f,staffClick()),invoke(f,staffClick("8",ticketId,"staff_ticket_confirm_close"))]);
+ assert.ok(replies.every(r=>r.type===5&&r.data.flags===64));
+ assert.equal(f.events[0],"ack");assert.deepEqual(f.calls.filter(([m])=>m==="DELETE"),[["DELETE",ticketId]]);
+ assert.ok(!f.channels.has(ticketId));assert.ok(f.channels.has(archivedId));
+ assert.equal(count(f.sql,"staff_ticket_deletions"),0);assert.deepEqual(f.sql.prepare("SELECT channel_id FROM staff_support_tickets").all().map(r=>r.channel_id),[archivedId]);
+});
+test("staff can open a new private ticket for the same member after an admin closes the first one",async()=>{
+ const f=await staffFixture(),handler=globalThis[fetchKey],tickets=[ticketId,archivedId],posts=[];
+ let creates=0;
+ globalThis[fetchKey]=async(input,opts={})=>{
+  const p=new URL(input).pathname.replace("/api/v10",""),method=opts.method||"GET";
+  if(p==="/channels/"+staffPanel&&method==="GET")return http({id:staffPanel,type:0,guild_id:guild,parent_id:"800000000000000005"});
+  if(p==="/users/@me")return http({id:app});
+  if(p==="/guilds/"+guild+"/channels"&&method==="POST"){
+   const data=JSON.parse(opts.body),ch={...data,id:tickets[creates++],guild_id:guild};
+   assert.equal(ch.permission_overwrites.find(o=>o.id===guild).deny,"1024");
+   for(const uid of [member,other,app])assert.ok(ch.permission_overwrites.some(o=>o.id===uid&&o.type===1));
+   f.channels.set(ch.id,ch);return http(ch,201);
+  }
+  if(p.endsWith("/messages")&&method==="POST"){posts.push(JSON.parse(opts.body));return http({id:"800000000000000007"},201);}
+  return handler(input,opts);
+ };
+ const open=()=>({...staffClick("8192",staffPanel),data:{custom_id:"staff_ticket_select_member",values:[member],resolved:{users:{[member]:{id:member,username:"fixture-member"}}}}});
+ await invoke(f,open());assert.ok(f.channels.has(ticketId));assert.match(textOf(f),/created/);
+ assert.equal(posts[0].components[0].components[0].custom_id,"staff_ticket_close");
+ f.deletion.deleteReply=()=>http({},503);await invoke(f,staffClick());
+ await invoke(f,open());assert.match(textOf(f),/being deleted/);assert.equal(creates,1);
+ f.deletion.deleteReply=null;f.sql.exec("UPDATE staff_ticket_deletions SET retry_at=0");await bot.retryStaffTicketDeletions(f.env);
+ await invoke(f,open());assert.match(textOf(f),/created/);assert.ok(!f.channels.has(ticketId));assert.ok(f.channels.has(archivedId));
+ assert.equal(count(f.sql,"staff_support_tickets"),1);assert.equal(f.sql.prepare("SELECT channel_id FROM staff_support_tickets").get().channel_id,archivedId);
+});
+test("the panel, a premium or unrecorded channel, and a channel from another guild are protected",async()=>{
+ const f=await staffFixture(),foreign="800000000000000003";f.record(foreign);
+ f.channels.get(foreign).guild_id="800000000000000004";
+ const untracked=await invoke(f,staffClick("8",ticketId));assert.equal(untracked.type,5);assert.match(textOf(f),/not a recorded staff ticket/);
+ const panel=await invoke(f,staffClick("8",staffPanel));assert.match(panel.data.content,/inside the staff ticket/);
+ const foreignInteraction=staffClick("8",foreign);foreignInteraction.guild_id="800000000000000004";
+ assert.equal((await invoke(f,foreignInteraction)).type,4);assert.equal(f.calls.length,0);
+ await invoke(f,staffClick("8",foreign));assert.match(textOf(f),/could not be verified/);
+ f.channels.get(foreign).guild_id=guild;f.channels.get(foreign).type=4;
+ await invoke(f,staffClick("8",foreign));assert.match(textOf(f),/could not be verified/);
+ assert.ok(f.calls.every(([m])=>m==="GET"));assert.equal(count(f.sql,"staff_ticket_deletions"),0);assert.ok(f.channels.has(foreign));
+});
+test("staff ticket deletion respects Discord's retry delay and survives permission errors without another click",async()=>{
+ const f=await staffFixture();f.record();let attempts=0;
+ f.deletion.deleteReply=()=>{attempts++;return http({retry_after:120},429);};
+ await invoke(f,staffClick());assert.match(textOf(f),/retry automatically/);
+ const job=f.sql.prepare("SELECT * FROM staff_ticket_deletions").get();
+ assert.ok(job.retry_at>Date.now()+119000);assert.equal(job.requested_by,other);assert.ok(f.channels.has(ticketId));
+ await bot.retryStaffTicketDeletions(f.env);assert.equal(attempts,1);
+ f.sql.exec("UPDATE staff_ticket_deletions SET retry_at=0");f.deletion.deleteReply=()=>http({code:50013},403);
+ await bot.retryStaffTicketDeletions(f.env);
+ assert.match(f.sql.prepare("SELECT last_error FROM staff_ticket_deletions").get().last_error,/403/);
+ f.sql.exec("UPDATE staff_ticket_deletions SET retry_at=0");f.deletion.deleteReply=null;f.deletion.deleteStatus=204;
+ await bot.retryStaffTicketDeletions(f.env);assert.ok(!f.channels.has(ticketId));assert.equal(count(f.sql,"staff_support_tickets"),0);assert.equal(count(f.sql,"staff_ticket_deletions"),0);
+});
+test("an already archived staff ticket is deleted only after an administrator uses its button",async()=>{
+ const f=await staffFixture();f.record(archivedId,"closed");
+ await bot.retryStaffTicketDeletions(f.env);assert.deepEqual(f.calls,[]);assert.ok(f.channels.has(archivedId));
+ await invoke(f,staffClick("8",archivedId));assert.ok(!f.channels.has(archivedId));assert.equal(count(f.sql,"staff_support_tickets"),0);
+});
+test("a lost delete receipt recovers from Unknown Channel and an unrelated 404 never counts as deletion",async()=>{
+ const f=await staffFixture();f.record();
+ f.deletion.deleteReply=()=>http({code:10008},404);
+ await invoke(f,staffClick());assert.equal(count(f.sql,"staff_support_tickets"),1);assert.ok(f.channels.has(ticketId));
+ f.deletion.deleteReply=channel=>{f.channels.delete(channel.id);throw Error("Simulated lost receipt");};
+ f.sql.exec("UPDATE staff_ticket_deletions SET retry_at=0");await bot.retryStaffTicketDeletions(f.env);
+ assert.ok(!f.channels.has(ticketId));assert.equal(count(f.sql,"staff_support_tickets"),1);
+ f.sql.exec("UPDATE staff_ticket_deletions SET retry_at=0");await bot.retryStaffTicketDeletions(f.env);
+ assert.deepEqual(f.calls.at(-1),["GET",ticketId]);assert.equal(count(f.sql,"staff_ticket_deletions"),0);assert.equal(count(f.sql,"staff_support_tickets"),0);
+});
+test("a moderator cannot use the premium slash command in a registered staff ticket even if its topic changed",async()=>{
+ const f=await staffFixture();f.record();f.channels.get(ticketId).topic="Private premium access request for Discord user "+member;
+ const cmd=interaction(null,{type:2,channel_id:ticketId,member:{user:{id:other},permissions:"8192"},data:{type:1,name:"close"}});
+ await invoke(f,cmd);assert.match(textOf(f),/administrator.*Close Ticket/);assert.deepEqual(f.calls,[]);assert.ok(f.channels.has(ticketId));
+});
+test("the premium close command handles Discord's returned channel object",async()=>{
+ const f=await staffFixture();
+ const cmd=()=>interaction(null,{type:2,channel_id:ticketId,member:{user:{id:other},permissions:"8192"},data:{type:1,name:"close"}});
+ await invoke(f,cmd());
+ f.sql.prepare("INSERT INTO premium_support_tickets VALUES(?,?,'open',?,NULL)").run(member,ticketId,"2026-11-30");
+ f.channels.set(ticketId,{id:ticketId,type:0,guild_id:guild});
+ await invoke(f,cmd());assert.match(textOf(f),/Ticket closed/);assert.equal(count(f.sql,"premium_support_tickets"),0);assert.ok(!f.channels.has(ticketId));
+});
+test("the staff panel is edited in place and its new guidance is verified from Discord",async()=>{
+ const f=await staffFixture(),parent="800000000000000005",mid="800000000000000006";
+ const panel={id:staffPanel,guild_id:guild,type:0,parent_id:parent,name:"🎟️・staff-tickets"};
+ const card={id:mid,author:{id:app},channel_id:staffPanel,embeds:[{description:"Old instructions"}],components:bot.staffTicketPanelPayload().components};
+ f.sql.prepare("UPDATE staff_ticket_panel_state SET channel_id=?,message_id=?,status='ready',revision='old'").run(staffPanel,mid);
+ let patches=0;
+ globalThis[fetchKey]=async(input,opts={})=>{
+  const u=new URL(input),p=u.pathname.replace("/api/v10",""),method=opts.method||"GET";
+  if(p==="/channels/"+staffPanel)return http(panel);
+  if(p==="/channels/"+parent)return http({id:parent,type:4,guild_id:guild,name:"Staff & Systems"});
+  if(p==="/guilds/"+guild+"/roles")return http([]);
+  if(p==="/channels/"+staffPanel+"/messages/"+mid){
+   if(method==="PATCH"){patches++;Object.assign(card,JSON.parse(opts.body));}
+   return http(card);
+  }
+  throw Error("Unexpected staff panel request "+p);
+ };
+ await bot.ensureStaffTicketPanel(f.env);assert.equal(patches,1);assert.match(card.embeds[0].description,/Only a server administrator.*permanently deletes/s);
+ const row=f.sql.prepare("SELECT * FROM staff_ticket_panel_state WHERE id=1").get();assert.equal(row.message_id,mid);assert.equal(row.status,"ready");assert.equal(row.last_error,null);
+ f.sql.exec("UPDATE staff_ticket_panel_state SET updated_at='1970'");await bot.ensureStaffTicketPanel(f.env);assert.equal(patches,1);
 });
