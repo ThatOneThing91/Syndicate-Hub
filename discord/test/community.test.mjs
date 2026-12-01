@@ -300,6 +300,40 @@ test("linked profiles share one username request and an upstream rate limit stil
 });
 
 const staffPanel="1576809253623046400",ticketId="800000000000000001",archivedId="800000000000000002";
+async function discordRoleSyncFixture(){
+ const f=await fixture();f.add();f.env.ROBLOX_OPEN_CLOUD_API_KEY="fixture";
+ f.sql.exec("UPDATE roblox_public_links SET next_sync_at='1970'; INSERT INTO roblox_achievement_role_setup VALUES(1,'ready');");
+ const state={memberCalls:[],onMember:()=>null};
+ globalThis[fetchKey]=async(input,opts={})=>{
+  const u=new URL(input),method=opts.method||"GET";
+  if(u.hostname==="users.roblox.com")return http({data:[{id:12345,name:"RobloxOne"}]});
+  if(u.hostname==="apis.roblox.com")return http({inventoryItems:[]});
+  if(u.pathname.endsWith("/members/"+member)){
+   state.memberCalls.push(method);const response=state.onMember(method);
+   if(response)return response;
+  }
+  return f.handler(input,opts);
+ };
+ return {...f,sync:state};
+}
+test("a short Discord member-lookup limit retries inline and completes the role check",async()=>{
+ const f=await discordRoleSyncFixture();
+ f.sync.onMember=()=>f.sync.memberCalls.length===1?http({retry_after:0.01},429):null;
+ await bot.syncPublicRobloxAccounts(f.env);
+ assert.deepEqual(f.sync.memberCalls,["GET","GET"]);
+ assert.equal(f.sql.prepare("SELECT sync_error FROM roblox_public_links").get().sync_error,null);
+});
+test("a long Discord nickname rate limit schedules a retry from Retry-After and preserves the account",async()=>{
+ const f=await discordRoleSyncFixture();f.state.members.get(member).nick="Old nickname";
+ f.sync.onMember=method=>method==="PATCH"?new Response("{}",{status:429,headers:{"Retry-After":"180"}}):null;
+ await bot.syncPublicRobloxAccounts(f.env);
+ const row=f.sql.prepare("SELECT next_sync_at,sync_started_at,sync_error FROM roblox_public_links").get();
+ assert.ok(Date.parse(row.next_sync_at)>Date.now()+179000);assert.ok(Date.parse(row.next_sync_at)<Date.now()+182000);
+ assert.equal(row.sync_started_at,null);assert.match(row.sync_error,/rate-limited/);
+ await bot.syncPublicRobloxAccounts(f.env);assert.deepEqual(f.sync.memberCalls,["GET","PATCH"]);
+ f.sync.onMember=()=>null;f.sql.exec("UPDATE roblox_public_links SET next_sync_at='1970'");await bot.syncPublicRobloxAccounts(f.env);
+ assert.equal(f.sql.prepare("SELECT sync_error FROM roblox_public_links").get().sync_error,null);assert.equal(f.state.members.get(member).nick,"RobloxOne");
+});
 async function staffFixture(){
  const f=await fixture();
  await bot.ensureStaffTicketTables(f.env);
