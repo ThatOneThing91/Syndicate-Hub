@@ -1433,8 +1433,15 @@ async function ensureClubEventTables(env){
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS club_event_panels(channel_id TEXT PRIMARY KEY,message_id TEXT NOT NULL,created_at TEXT NOT NULL)").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS club_event_host_profiles(discord_user_id TEXT PRIMARY KEY,roblox_username TEXT NOT NULL,roblox_user_id TEXT NOT NULL,updated_at TEXT NOT NULL)").run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS club_event_setup(key TEXT PRIMARY KEY,value TEXT NOT NULL)").run();
+ await env.DB.prepare("INSERT OR IGNORE INTO club_event_setup(key,value) VALUES('count_started_at',?)").bind(new Date().toISOString()).run();
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS club_event_cleanup(event_id TEXT PRIMARY KEY,channel_id TEXT NOT NULL,message_id TEXT NOT NULL,queued_at TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT)").run();
  await env.DB.prepare("INSERT OR IGNORE INTO club_events(event_id,host_id,channel_id,message_id,start_unix,location,profile_url,status,created_at) VALUES(?,?,?,?,?,?,?,?,?)").bind(LEGACY_ACID_EVENT,null,CLUB_EVENTS_CHANNEL,"1569912342442024971",1794371400,"festivesillygirls server",null,"active","2026-11-11T03:11:10.164Z").run();
+}
+function clubEventBunkerChoice(){
+ return discordResponse({type:4,data:{flags:64,content:"Will you open the bunker?",components:[{type:1,components:[
+  {type:2,style:1,label:"Yes",custom_id:"club_event_bunker:yes"},
+  {type:2,style:2,label:"No",custom_id:"club_event_bunker:no"}
+ ]}],allowed_mentions:{parse:[]}}});
 }
 async function clubEventModal(i,env,eventType="acid"){
  const kind=eventType==="bunker"||eventType==="dual"?eventType:"acid";
@@ -1442,7 +1449,7 @@ async function clubEventModal(i,env,eventType="acid"){
  let savedUsername="";
  if(userId&&env.DB){try{const saved=await interactionBounded(env.DB.prepare("SELECT roblox_username FROM club_event_host_profiles WHERE discord_user_id=?").bind(userId).first());if(/^[A-Za-z0-9_]{3,20}$/.test(String(saved?.roblox_username||"")))savedUsername=String(saved.roblox_username)}catch(error){console.error("Saved event username lookup",String(error))}}
  const field=(id,label,placeholder,max=120,defaultValue)=>({type:1,components:[{type:4,custom_id:id,label,style:1,required:true,placeholder,min_length:1,max_length:max,...(defaultValue!==undefined?{value:defaultValue}:{})}]});
- return discordResponse({type:9,data:{custom_id:"club_event_create_modal:"+kind,title:kind==="bunker"?"Create Military Bunker Event":kind==="dual"?"Create Dual Event":"Create Acid Rain Event",components:[
+ return discordResponse({type:9,data:{custom_id:"club_event_create_modal:"+kind,title:"Create Event",components:[
   field("event_username","Roblox username (not display name)","RobloxUsername",20,savedUsername||undefined),
   field("event_hours","Hours until start","0",4,"0"),
   field("event_minutes","Additional minutes until start","0",2,"0")
@@ -1494,7 +1501,8 @@ async function createClubEvent(i,env){
  if(![200,201].includes(posted.status)||!posted.data?.id){await env.DB.prepare("UPDATE club_events SET status='failed' WHERE event_id=?").bind(eventId).run();return reply("Could not post your event. Please try again.");}
  await env.DB.prepare("UPDATE club_events SET status='active',message_id=? WHERE event_id=?").bind(String(posted.data.id),eventId).run();
  try{await env.DB.prepare("INSERT INTO club_event_host_profiles(discord_user_id,roblox_username,roblox_user_id,updated_at) VALUES(?,?,?,?) ON CONFLICT(discord_user_id) DO UPDATE SET roblox_username=excluded.roblox_username,roblox_user_id=excluded.roblox_user_id,updated_at=excluded.updated_at").bind(host.id,robloxName,robloxId,new Date().toISOString()).run()}catch(error){console.error("Save event host Roblox username",String(error))}
- const eventLabel=kind==="bunker"?"Military Bunker":kind==="dual"?"Dual Event (Acid Rain + Military Bunker)":"Acid Rain";
+ try{await ensureClubEventPanel(env)}catch(error){console.error("Event count refresh",String(error))}
+ const eventLabel=kind==="bunker"?"Military Bunker":kind==="dual"?"Acid Rain with bunker":"Acid Rain";
  return reply("✅ Your "+eventLabel+" event is live! [View the announcement](https://discord.com/channels/"+GUILD_ID+"/"+CLUB_EVENTS_CHANNEL+"/"+posted.data.id+"). The signup and End Event buttons are ready.");
 }
 
@@ -1542,17 +1550,17 @@ async function cleanupEndedClubEvents(env){
 async function ensureClubEventPanel(env){
  await ensureClubEventTables(env);
  const channel=CLUB_EVENTS_CHANNEL;
- const panelPayload={embeds:[{title:"☣️ Create an Acid Rain Event",description:"Want to host an Acid Rain event? Tap **Create Acid Rain** and fill in your Roblox username and how many hours and minutes until the event starts. The bot finds and links your profile automatically, then remembers your username for next time.\n\nUse **Create Bunker Event** for the Military Base Bunker or **Host Dual Event** to run Acid Rain and the Bunker together.\n\nYour announcement will be posted here with **Join event**, **See Participants**, and **End Event** buttons. Everyone can sign up; only the host or staff can end it.\n\n**Enter the time until start in hours and minutes.** One active event per host. New event announcements ping @everyone. Please only create events you're hosting.",color:0x9B72CF,footer:{text:"Shadow Syndicate • Club Events"}}],
-  components:[{type:1,components:[
-   {type:2,style:1,custom_id:"club_event_create:acid",label:"Create Acid Rain",emoji:{name:"☣️"}},
-   {type:2,style:2,custom_id:"club_event_create:bunker",label:"Create Bunker Event",emoji:{name:"🪖"}},
-   {type:2,style:3,custom_id:"club_event_create:dual",label:"Host Dual Event",emoji:{name:"⚔️"}}
-  ]}],allowed_mentions:{parse:[]}};
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS club_event_totals(event_id TEXT PRIMARY KEY,message_id TEXT NOT NULL)").run();
+ await env.DB.prepare("INSERT OR IGNORE INTO club_event_setup(key,value) VALUES('count_started_at',?)").bind(new Date().toISOString()).run();
+ await env.DB.prepare("INSERT OR IGNORE INTO club_event_totals(event_id,message_id) SELECT event_id,message_id FROM club_events WHERE message_id IS NOT NULL AND status IN ('active','ended') AND created_at>=(SELECT value FROM club_event_setup WHERE key='count_started_at')").run();
+ const total=await env.DB.prepare("SELECT COUNT(*) AS count FROM club_event_totals").first();
+ const panelPayload={embeds:[{title:"☣️ Create an Event",description:"Tap **Create Event** and enter your Roblox username.\n\n**Enter the time until start in hours and minutes.**\n\nEvents held · **"+Number(total?.count||0)+"**",color:0x9B72CF,footer:{text:"Shadow Syndicate • Club Events"}}],
+  components:[{type:1,components:[{type:2,style:1,custom_id:"club_event_create",label:"Create Event",emoji:{name:"☣️"}}]}],allowed_mentions:{parse:[]}};
  const known=await env.DB.prepare("SELECT message_id FROM club_event_panels WHERE channel_id=?").bind(channel).first();
  let messageId=known?.message_id?String(known.message_id):"";
  if(messageId){
   const current=await discordApi(env,"/channels/"+channel+"/messages/"+messageId);
-  if(current.status===200){const patched=await discordApi(env,"/channels/"+channel+"/messages/"+messageId,"PATCH",panelPayload);if(patched.status!==200)throw Error("Club Event creator panel update HTTP "+patched.status);}
+  if(current.status===200){const patched=await discordApi(env,"/channels/"+channel+"/messages/"+messageId,"PATCH",panelPayload);if(patched.status!==200||patched.data?.embeds?.[0]?.description!==panelPayload.embeds[0].description||patched.data?.components?.[0]?.components?.length!==1)throw Error("Club Event creator panel update HTTP "+patched.status);}
   else if(current.status===404)messageId="";
   else throw Error("Club Event creator panel lookup HTTP "+current.status);
  }
@@ -5391,10 +5399,15 @@ async scheduled(event,env,ctx){
    return reply("That slash command is not available.");
   }
   const eventCreateId=String(i.data?.custom_id||"");
+  const bunkerChoice=/^club_event_bunker:(yes|no)$/.exec(eventCreateId);
+  if(i.type===3&&bunkerChoice){
+   if(i.channel_id!==CLUB_EVENTS_CHANNEL)return reply("Use the Club Events channel to create an event.");
+   return clubEventModal(i,env,bunkerChoice[1]==="yes"?"dual":"acid");
+  }
   const createEventMatch=/^club_event_create:(acid|bunker|dual)$/.exec(eventCreateId);
   if(i.type===3&&(eventCreateId==="club_event_create"||createEventMatch)){
    if(i.channel_id!==CLUB_EVENTS_CHANNEL)return reply("Use the Club Events channel to create an event.");
-   return clubEventModal(i,env,createEventMatch?.[1]||"acid");
+   return clubEventBunkerChoice();
   }
   if(i.type===5&&(eventCreateId==="club_event_create_modal"||/^club_event_create_modal:(acid|bunker|dual)$/.test(eventCreateId))){
    if(i.channel_id!==CLUB_EVENTS_CHANNEL)return reply("Submit event forms in the Club Events channel.");
