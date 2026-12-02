@@ -1410,7 +1410,7 @@ async function sendBirthdayAnnouncements(env){
     const description="Today is all about <@"+userId+">. Wishing you a brilliant birthday and a year full of good company, great finds, and moments worth celebrating.\n\nLeave them a personal wish below. 💜";
     const content="🎂 Happy birthday, <@"+userId+">! 🎉";
     const sticker=await nextCelebrationSticker(env,"birthday");
-    const body={content,embeds:[makeCelebrationEmbed("birthday",description,"The Syndicate crew")],allowed_mentions:{parse:[],users:[userId]},components:[{type:1,components:[{type:2,style:2,label:"Send a birthday wish",custom_id:"birthday_celebrate:"+userId+":"+local.year}]}],nonce:String(local.year)+String(local.month).padStart(2,"0")+String(local.day).padStart(2,"0")+userId,enforce_nonce:true};
+    const body={content,embeds:[makeCelebrationEmbed("birthday",description,"The Syndicate crew")],allowed_mentions:{parse:[],users:[userId]},components:[{type:1,components:[{type:2,style:2,label:"Send a birthday wish",custom_id:"birthday_celebrate:"+userId+":"+local.year}]}],nonce:String(local.year%100)+String(local.month).padStart(2,"0")+String(local.day).padStart(2,"0")+userId,enforce_nonce:true};
     const posted=await sendCelebrationMessage(env,channelId,body,sticker);
     if(posted.status!==200||!posted.data?.id)throw Error("Discord rejected birthday post ("+posted.status+").");
     await env.DB.prepare("INSERT INTO community_birthday_sends(year,user_id,channel_id,message_id,sent_at) VALUES(?,?,?,?,?) ON CONFLICT(year,user_id) DO UPDATE SET channel_id=excluded.channel_id,message_id=excluded.message_id,sent_at=excluded.sent_at").bind(local.year,userId,channelId,String(posted.data.id),new Date().toISOString()).run();
