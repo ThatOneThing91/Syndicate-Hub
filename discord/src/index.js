@@ -1415,7 +1415,7 @@ async function sendBirthdayAnnouncements(env){
     if(posted.status!==200||!posted.data?.id)throw Error("Discord rejected birthday post ("+posted.status+").");
     await env.DB.prepare("INSERT INTO community_birthday_sends(year,user_id,channel_id,message_id,sent_at) VALUES(?,?,?,?,?) ON CONFLICT(year,user_id) DO UPDATE SET channel_id=excluded.channel_id,message_id=excluded.message_id,sent_at=excluded.sent_at").bind(local.year,userId,channelId,String(posted.data.id),new Date().toISOString()).run();
     console.log("Birthday announcement posted",userId,local.year,channelId);
-   }catch(e){console.error("birthday announcement",userId,String(e))}
+   }catch(e){console.error("birthday announcement",userId,String(e));await env.DB.prepare("UPDATE community_birthday_setup SET last_error=?,updated_at=? WHERE id=1").bind(String(e),new Date().toISOString()).run();}
   }
  }finally{
   await env.DB.prepare("UPDATE birthday_scheduler_lock SET lease_until=0 WHERE id=1 AND lease_until=?").bind(lease).run().catch(()=>{});
