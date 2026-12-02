@@ -1233,6 +1233,7 @@ async function nextCelebrationSticker(env,scope){
 }
 function makeCelebrationEmbed(scope,description,fromLabel){
  const birthday=scope==="birthday";
+ if(birthday)return {color:0x8955DD,title:"🎂 It’s your day!",description,footer:{text:"With love from Shadow Syndicate"}};
  return {
   color:birthday?0xF6BD60:0x8B5CF6,
   author:{name:birthday?"A Birthday Wish from "+fromLabel:"A Welcome from "+fromLabel},
@@ -1263,7 +1264,7 @@ async function postCelebrationReply(i,env,{scope,targetId,actorId}){
  const sourceId=String(i.message?.id||"");
  if(!/^\d{17,20}$/.test(sourceId))return reply("That celebration button is no longer valid.");
  const claim=await env.DB.prepare("INSERT OR IGNORE INTO celebration_reply_claims(source_message_id,actor_id,created_at) VALUES(?,?,?)").bind(sourceId,actorId,new Date().toISOString()).run();
- if(!(claim?.meta?.changes>0))return reply("You already sent a sticker for this welcome.");
+ if(!(claim?.meta?.changes>0))return reply(scope==="birthday"?"Your birthday wish has already been sent.":"You already sent a sticker for this welcome.");
  try{
   if(scope==="welcome"){
    await env.DB.prepare("CREATE TABLE IF NOT EXISTS welcome_message_sequence(id INTEGER PRIMARY KEY CHECK(id=1),cursor INTEGER NOT NULL)").run();
@@ -1288,15 +1289,15 @@ async function postCelebrationReply(i,env,{scope,targetId,actorId}){
    if(![200,201].includes(posted.status)||!posted.data?.id)throw Error("Welcome reply failed HTTP "+posted.status);
    return reply("Your welcome greeting was sent!");
   }
-  const template=await nextCelebrationItem(env,"prompts:"+scope,CELEBRATION_BIRTHDAY_PROMPTS);
-  const actorLabel=String(i.member?.user?.global_name||i.member?.user?.username||i.user?.global_name||i.user?.username||"A friend");
-  const description=template.replaceAll("{actor}",actorLabel).replaceAll("{target}","you");
-  const content="🎂 Happy birthday, <@"+targetId+">! 🎉";
-  const sticker=await nextCelebrationSticker(env,scope);
-  const payload={content,allowed_mentions:{parse:[],users:[targetId]},embeds:[makeCelebrationEmbed(scope,description,actorLabel)]};
-  const posted=await sendCelebrationMessage(env,i.channel_id,payload,sticker);
-  if(posted.status!==200||!posted.data?.id)throw Error("Discord rejected the celebration post ("+posted.status+").");
-  return reply(posted.stickerRejected?"Your message posted, but Discord rejected the sticker. Check the bot's sticker permissions and the server's available stickers.":!sticker?"Your message posted, but this server has no available stickers for the bot to send yet.":"Celebration posted with a sticker!");
+  const template=await nextCelebrationItem(env,"prompts:birthday",CELEBRATION_BIRTHDAY_PROMPTS);
+  const note=String(i.data.components?.flatMap(row=>row.components||[]).find(c=>c.custom_id==="birthday_note")?.value||"").trim().slice(0,1000);
+  const actorLabel=String(i.member?.user?.global_name||i.member?.user?.username||"A friend");
+  const description=note||template.replaceAll("{actor}","<@"+actorId+">").replaceAll("{target}","<@"+targetId+">");
+  const payload={content:"💌 <@"+actorId+"> sent a birthday wish to <@"+targetId+">",embeds:[{color:0xB58AF0,author:{name:"A wish from "+actorLabel},description}],message_reference:{message_id:sourceId,channel_id:String(i.channel_id),fail_if_not_exists:false},allowed_mentions:{parse:[],replied_user:false},nonce:String(i.id),enforce_nonce:true};
+  const posted=await discordApi(env,"/channels/"+i.channel_id+"/messages","POST",payload);
+  if(![200,201].includes(posted.status)||!posted.data?.id)throw Error("Birthday wish HTTP "+posted.status);
+  return reply("Your birthday wish was sent!");
+
  }catch(e){
   await env.DB.prepare("DELETE FROM celebration_reply_claims WHERE source_message_id=? AND actor_id=?").bind(sourceId,actorId).run().catch(()=>{});
   console.error("celebration reply",String(e));
@@ -1348,7 +1349,7 @@ async function upgradeBirthdayAnnouncementEmbeds(env){
    const message=current.data;
    if(!Array.isArray(message.embeds)||message.embeds.length===0){
     const template=await nextCelebrationItem(env,"prompts:birthday",CELEBRATION_BIRTHDAY_PROMPTS);
-    const description=template.replaceAll("{actor}","The Syndicate crew").replaceAll("{target}","you");
+    const description="Today is all about <@"+userId+">. Wishing you a brilliant birthday and a year full of good company, great finds, and moments worth celebrating.\n\nLeave them a personal wish below. 💜";
     const patched=await discordApi(env,path,"PATCH",{
      content:"🎂 Happy birthday, <@"+userId+">! 🎉",
      embeds:[makeCelebrationEmbed("birthday",description,"The Syndicate crew")],
@@ -1387,7 +1388,7 @@ async function sendBirthdayAnnouncements(env){
  await ensureBirthdayTable(env);
  await ensureCelebrationTables(env);
  const local=birthdayLocalNow();
- if(local.hour<9)return;
+
  const lease=await acquireBirthdaySchedulerLock(env,Date.now());
  if(!lease)return;
  try{
@@ -1399,16 +1400,20 @@ async function sendBirthdayAnnouncements(env){
    const userId=String(row.user_id||"");
    if(!/^\d{17,20}$/.test(userId))continue;
    const already=await env.DB.prepare("SELECT message_id FROM community_birthday_sends WHERE year=? AND user_id=?").bind(local.year,userId).first();
-   if(already)continue;
+   if(already){
+    const record=await env.DB.prepare("SELECT sent_at FROM community_birthday_sends WHERE year=? AND user_id=?").bind(local.year,userId).first();
+    const sentDay=birthdayLocalNow(new Date(record.sent_at));
+    if(sentDay.month===local.month&&sentDay.day===local.day)continue;
+   }
    try{
     const template=await nextCelebrationItem(env,"prompts:birthday",CELEBRATION_BIRTHDAY_PROMPTS);
-    const description=template.replaceAll("{actor}","The Syndicate crew").replaceAll("{target}","you");
+    const description="Today is all about <@"+userId+">. Wishing you a brilliant birthday and a year full of good company, great finds, and moments worth celebrating.\n\nLeave them a personal wish below. 💜";
     const content="🎂 Happy birthday, <@"+userId+">! 🎉";
     const sticker=await nextCelebrationSticker(env,"birthday");
-    const body={content,embeds:[makeCelebrationEmbed("birthday",description,"The Syndicate crew")],allowed_mentions:{parse:[],users:[userId]},components:[{type:1,components:[{type:2,style:2,label:"Send a birthday wish",custom_id:"birthday_celebrate:"+userId+":"+local.year}]}],nonce:String(local.year)+userId,enforce_nonce:true};
+    const body={content,embeds:[makeCelebrationEmbed("birthday",description,"The Syndicate crew")],allowed_mentions:{parse:[],users:[userId]},components:[{type:1,components:[{type:2,style:2,label:"Send a birthday wish",custom_id:"birthday_celebrate:"+userId+":"+local.year}]}],nonce:String(local.year)+String(local.month).padStart(2,"0")+String(local.day).padStart(2,"0")+userId,enforce_nonce:true};
     const posted=await sendCelebrationMessage(env,channelId,body,sticker);
     if(posted.status!==200||!posted.data?.id)throw Error("Discord rejected birthday post ("+posted.status+").");
-    await env.DB.prepare("INSERT OR IGNORE INTO community_birthday_sends(year,user_id,channel_id,message_id,sent_at) VALUES(?,?,?,?,?)").bind(local.year,userId,channelId,String(posted.data.id),new Date().toISOString()).run();
+    await env.DB.prepare("INSERT INTO community_birthday_sends(year,user_id,channel_id,message_id,sent_at) VALUES(?,?,?,?,?) ON CONFLICT(year,user_id) DO UPDATE SET channel_id=excluded.channel_id,message_id=excluded.message_id,sent_at=excluded.sent_at").bind(local.year,userId,channelId,String(posted.data.id),new Date().toISOString()).run();
     console.log("Birthday announcement posted",userId,local.year,channelId);
    }catch(e){console.error("birthday announcement",userId,String(e))}
   }
@@ -5220,7 +5225,7 @@ async function acceptMutationSync(req,env){
 export default {
 async scheduled(event,env,ctx){
   if(!env.DISCORD_BOT_TOKEN)return;
-  ctx.waitUntil((async()=>{await sendBirthdayAnnouncements(env);await upgradeBirthdayAnnouncementEmbeds(env)})().catch(e=>console.error("birthday scheduler",String(e))));
+  ctx.waitUntil((async()=>{await sendBirthdayAnnouncements(env)})().catch(e=>console.error("birthday scheduler",String(e))));
   ctx.waitUntil(ensureSuggestionsChannel(env).catch(e=>console.error("suggestions channel setup",String(e))));
   ctx.waitUntil(ensureCommunityIntroChannels(env).catch(e=>console.error("introductions setup",String(e))));
   ctx.waitUntil(introStudioDiagnostics(env).catch(e=>console.error("introductions diagnostics",String(e))));
@@ -5420,7 +5425,13 @@ async scheduled(event,env,ctx){
   if(!env.DB)return reply("The bot database is temporarily unavailable.");
    ctx.waitUntil(ensurePremiumChannelAndRemoveCommands(env).catch(e=>console.error("premium command setup",String(e))));
   try {
-   if(i.type===3&&i.data?.custom_id?.startsWith("birthday_celebrate:"))return delayedReply(i,env,ctx,()=>birthdayCelebrationInteraction(i,env));
+   if(i.type===3&&/^birthday_celebrate:\d{17,20}:\d{4}$/.test(i.data?.custom_id||"")){
+    return discordResponse({type:9,data:{custom_id:i.data.custom_id.replace("birthday_celebrate:","birthday_wish:")+":"+i.message.id,title:"Send a birthday wish",components:[{type:1,components:[{type:4,custom_id:"birthday_note",label:"Your personal birthday wish",style:2,required:false,max_length:1000,placeholder:"Write your own wish, or leave blank for a surprise greeting."}]}]}});
+   }
+   if(i.type===5&&/^birthday_wish:\d{17,20}:\d{4}:\d{17,20}$/.test(i.data?.custom_id||"")){
+    const [,target,year,source]=i.data.custom_id.split(":");
+    return delayedReply(i,env,ctx,()=>birthdayCelebrationInteraction({...i,message:{id:source},data:{...i.data,custom_id:"birthday_celebrate:"+target+":"+year}},env));
+   }
    if(i.type===3&&i.data?.custom_id?.startsWith("welcome_wave:"))return delayedReply(i,env,ctx,()=>welcomeWaveInteraction(i,env));
    if(i.type===3&&["long_intro_open","intro_studio_open"].includes(i.data?.custom_id))return delayedReply(i,env,ctx,()=>introHome(i,env));
    if(i.type===3&&i.data?.custom_id?.startsWith("intro_edit:"))return await introModal(i,env,i.data.custom_id.slice(11));
