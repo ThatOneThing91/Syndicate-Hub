@@ -1554,7 +1554,7 @@ async function ensureClubEventPanel(env){
  await env.DB.prepare("INSERT OR IGNORE INTO club_event_setup(key,value) VALUES('count_started_at',?)").bind(new Date().toISOString()).run();
  await env.DB.prepare("INSERT OR IGNORE INTO club_event_totals(event_id,message_id) SELECT event_id,message_id FROM club_events WHERE message_id IS NOT NULL AND status IN ('active','ended') AND created_at>=(SELECT value FROM club_event_setup WHERE key='count_started_at')").run();
  const total=await env.DB.prepare("SELECT COUNT(*) AS count FROM club_event_totals").first();
- const panelPayload={embeds:[{title:"☣️ Create an Event",description:"Tap **Create Event** and enter your Roblox username.\n\n**Enter the time until start in hours and minutes.**\n\nEvents held · **"+Number(total?.count||0)+"**",color:0x9B72CF,footer:{text:"Shadow Syndicate • Club Events"}}],
+ const panelPayload={embeds:[{title:"☣️ Host an Acid Rain",description:"Tap **Create Event** and enter your Roblox username.\n\n**Enter the time until start in hours and minutes.**\n\nEvents held · **"+Number(total?.count||0)+"**",color:0x9B72CF,footer:{text:"Shadow Syndicate • Club Events"}}],
   components:[{type:1,components:[{type:2,style:1,custom_id:"club_event_create",label:"Create Event",emoji:{name:"☣️"}}]}],allowed_mentions:{parse:[]}};
  const known=await env.DB.prepare("SELECT message_id FROM club_event_panels WHERE channel_id=?").bind(channel).first();
  let messageId=known?.message_id?String(known.message_id):"";
