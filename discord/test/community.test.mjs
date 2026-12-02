@@ -15,7 +15,7 @@ const key=publicKey.export({format:"der",type:"spki"}).subarray(-32).toString("h
 const tested=readFileSync(new URL("../src/index.js",import.meta.url),"utf8")
  .replaceAll(/import \{ (DurableObject|WorkerEntrypoint) \} from "cloudflare:workers";/g,(_,name)=>"class "+name+" {}")
  .replace(/const PUBLIC_KEY = "[a-f0-9]+";/,"const PUBLIC_KEY = "+JSON.stringify(key)+";")
- +"\nexport {retirePurchaseFlow,maintainRobloxUsernameRoles,verifyAdminLinkCommand,ensureRobloxLinkTables,withRobloxMemberLock,maintainRobloxUnlinks,encryptRobloxRefreshToken,verifyUnlinkCommand,refreshRobloxUpdates,refreshWelcomeMemberStats,UNLINK_ROBLOX_COMMAND,nicknameBeforeRobloxLink,syncPublicRobloxAccounts,ensureStaffTicketTables,retryStaffTicketDeletions,staffTicketOpeningPayload,staffTicketPanelPayload,ensureStaffTicketPanel};\n";
+ +"\nexport {ensureBetaHubAccess,betaOverwrites,verifyVipVisibility,syncExistingKeyAccessPanel,keyAccessPanelPayload,modal,retirePurchaseFlow,maintainRobloxUsernameRoles,verifyAdminLinkCommand,ensureRobloxLinkTables,withRobloxMemberLock,maintainRobloxUnlinks,encryptRobloxRefreshToken,verifyUnlinkCommand,refreshRobloxUpdates,refreshWelcomeMemberStats,UNLINK_ROBLOX_COMMAND,nicknameBeforeRobloxLink,syncPublicRobloxAccounts,ensureStaffTicketTables,retryStaffTicketDeletions,staffTicketOpeningPayload,staffTicketPanelPayload,ensureStaffTicketPanel};\n";
 const fname=join(scratch,"fixture-worker.mjs");writeFileSync(fname,'const fetch=(...args)=>globalThis[Symbol.for("syndicate.test.fetch")](...args);\n'+tested);
 const bot=await import(pathToFileURL(fname));
 const guild="1563067666170646558",app="1563150574805983252",rolesChan="1564527127276290098",patchChan="1563199116182425690",welcomeChan="1564527128253436005";
@@ -658,4 +658,95 @@ test("the staff panel is edited in place and its new guidance is verified from D
  await bot.ensureStaffTicketPanel(f.env);assert.equal(patches,1);assert.match(card.embeds[0].description,/Only a server administrator.*permanently deletes/s);
  const row=f.sql.prepare("SELECT * FROM staff_ticket_panel_state WHERE id=1").get();assert.equal(row.message_id,mid);assert.equal(row.status,"ready");assert.equal(row.last_error,null);
  f.sql.exec("UPDATE staff_ticket_panel_state SET updated_at='1970'");await bot.ensureStaffTicketPanel(f.env);assert.equal(patches,1);
+});
+
+const vipRole="1563210797780303983",premiumRole="1564481287710974062",hubCategory="1563112370950246440",scriptChannel="1563145457910153319";
+test("VIP replaces Premium access and a submitted modal rechecks access",async()=>{
+ const f=await fixture();
+ const vipMember={user:{id:member},roles:[vipRole],permissions:"0"};
+ const vip=await bot.modal(interaction(null,{member:vipMember})).json();
+ assert.equal(vip.type,9);
+ for(const roles of [[],[premiumRole]]){
+  const denied=await bot.modal(interaction(null,{member:{...vipMember,roles}})).json();
+  assert.equal(denied.type,4);assert.match(denied.data.content,/VIP role/);
+ }
+ const submitted=await invoke(f,interaction("syndicate_key_modal",{type:5,member:{...vipMember,roles:[]}}));
+ assert.equal(submitted.type,4);assert.match(submitted.data.content,/VIP role/);
+ assert.equal(f.state.calls.length,0);
+});
+function hubFixture(f,{name="Premium",failDelete=false}={}){
+ const roles=[{id:guild,name:"@everyone",permissions:"1024"},{id:vipRole,name:"VIP",permissions:"0"},{id:premiumRole,name,permissions:"0",managed:false},{id:controlled,name:"Enforcer",permissions:"0"}];
+ const overwrites=[{id:guild,type:0,allow:"3072",deny:"0"},{id:premiumRole,type:0,allow:"1024",deny:"0"},{id:controlled,type:0,allow:"3072",deny:"0"},{id:member,type:1,allow:"1024",deny:"0"},{id:other,type:1,allow:"0",deny:"1024"}];
+ const channels=new Map([[hubCategory,{id:hubCategory,type:4,name:"SYNDICATE HUB",parent_id:null,permission_overwrites:structuredClone(overwrites)}],[scriptChannel,{id:scriptChannel,type:0,name:"script",parent_id:hubCategory,permission_overwrites:structuredClone(overwrites)}],[unrelated,{id:unrelated,type:0,name:"staff",parent_id:null,permission_overwrites:[]}]]),calls=[];
+ let dropDelete=failDelete;
+ globalThis[fetchKey]=async(input,opts={})=>{
+  const p=new URL(input).pathname.replace("/api/v10",""),method=opts.method||"GET";
+  calls.push([method,p]);
+  if(p==="/users/@me")return http({id:app});
+  if(p==="/guilds/"+guild+"/roles")return http(roles);
+  if(p==="/guilds/"+guild+"/channels")return http([...channels.values()]);
+  if(p==="/guilds/"+guild+"/roles/"+premiumRole&&method==="DELETE"){
+   for(const c of [channels.get(hubCategory),channels.get(scriptChannel)])bot.verifyVipVisibility(c,roles,app);
+   roles.splice(roles.findIndex(r=>r.id===premiumRole),1);
+   if(dropDelete){dropDelete=false;throw Error("lost delete receipt");}
+   return http(null,204);
+  }
+  const match=p.match(/^\/channels\/(\d+)$/);
+  if(match&&method==="PATCH"){
+   const c=channels.get(match[1]);assert.ok(c);Object.assign(c,JSON.parse(opts.body));return http(c);
+  }
+  throw Error("Unexpected hub request "+method+" "+p);
+ };
+ return {roles,channels,calls};
+}
+test("VIP visibility removes role and individual bypasses before deleting Premium, with safe retry",async()=>{
+ const f=await fixture(),h=hubFixture(f,{failDelete:true});
+ await assert.rejects(bot.ensureBetaHubAccess(f.env),/lost delete receipt/);
+ assert.equal(f.sql.prepare("SELECT status FROM beta_hub_access").get().status,"error");
+ f.sql.exec("UPDATE beta_hub_access SET lease_until=0");
+ await bot.ensureBetaHubAccess(f.env);
+ const calls=h.calls.length;await bot.ensureBetaHubAccess(f.env);assert.equal(h.calls.length,calls);
+ assert.equal(f.sql.prepare("SELECT status FROM beta_hub_access").get().status,"ready");
+ assert.ok(!h.roles.some(r=>r.id===premiumRole));
+ assert.ok(h.roles.some(r=>r.id===vipRole));
+ assert.deepEqual(h.channels.get(unrelated).permission_overwrites,[]);
+ for(const id of [hubCategory,scriptChannel]){
+  const c=h.channels.get(id),o=c.permission_overwrites;
+  bot.verifyVipVisibility(c,h.roles,app);
+  assert.ok(!o.some(x=>x.id===premiumRole));
+  assert.equal(o.find(x=>x.id===controlled).allow,"2048");
+  assert.equal(o.find(x=>x.id===member).allow,"0");
+  assert.equal(o.find(x=>x.id===other).deny,"0");
+ }
+});
+test("an unexpected Premium role identity prevents channel changes and role deletion",async()=>{
+ const f=await fixture(),h=hubFixture(f,{name:"Unrelated role"});
+ await assert.rejects(bot.ensureBetaHubAccess(f.env),/identity mismatch/);
+ assert.ok(!h.calls.some(([m])=>m!=="GET"));
+ assert.ok(h.roles.some(r=>r.id===premiumRole));
+});
+test("the classic script panel is edited in place and read back without key instructions",async()=>{
+ const f=await fixture(),message={id:"1563172153464197131",author:{id:app},content:"legacy text",...bot.keyAccessPanelPayload()};
+ const requests=[];let altered=false;
+ globalThis[fetchKey]=async(input,opts={})=>{
+  const p=new URL(input).pathname.replace("/api/v10",""),method=opts.method||"GET";requests.push([method,p]);
+  if(p==="/channels/"+scriptChannel)return http({id:scriptChannel,guild_id:guild,type:0,name:"📜・script"});
+  if(p==="/channels/"+scriptChannel+"/messages"&&method==="POST")throw Error("Duplicate message post forbidden");
+  if(p==="/channels/"+scriptChannel+"/messages/"+message.id){
+   if(method==="PATCH"){Object.assign(message,JSON.parse(opts.body));altered=true;}
+   return http(message);
+  }
+  // URL.pathname excludes the history query.
+  if(p==="/channels/"+scriptChannel+"/messages"&&method==="GET")return http([message]);
+  throw Error("Unexpected panel request "+method+" "+p);
+ };
+ f.sql.exec("CREATE TABLE key_access_panel_layout(id INTEGER PRIMARY KEY,revision TEXT,status TEXT,channel_id TEXT,message_id TEXT,checked_at TEXT)");
+ f.sql.prepare("INSERT INTO key_access_panel_layout VALUES(1,'old','updated',?,?,'old')").run(scriptChannel,message.id);
+ await bot.syncExistingKeyAccessPanel(f.env);
+ assert.equal(altered,true);assert.equal(message.content,"");
+ assert.equal(message.embeds[0].title,"Syndicate Hub");assert.equal(message.embeds[0].color,8414381);
+ assert.doesNotMatch(message.embeds[0].description,/key|premium|24.hour/i);
+ assert.equal(message.components[0].components.length,3);
+ assert.deepEqual(requests.at(-1),["GET","/channels/"+scriptChannel+"/messages/"+message.id]);
+ const before=requests.length;await bot.syncExistingKeyAccessPanel(f.env);assert.equal(requests.length,before);
 });

@@ -838,7 +838,7 @@ const GUILD_ID = "1563067666170646558";
 const STAFF_TICKET_PANEL_CHANNEL_ID = "1576809253623046400";
 const STAFF_TICKET_PANEL_NAME = "🎟️・staff-tickets";
 const STAFF_TICKET_PANEL_REVISION = "staff-private-tickets-v2-admin-close";
-const PREMIUM_ROLE_ID = "1564481287710974062";
+const RETIRED_PREMIUM_ROLE_ID = "1564481287710974062";
 const APPLICATION_ID = "1563150574805983252";
 const PURGE_COMMAND = Object.freeze({
  name:"purge",
@@ -1615,11 +1615,8 @@ const isUserId = x => typeof x==="string" && /^[1-9][0-9]{0,19}$/.test(x);
 const OWNER_DISCORD_ID = "251135432459419648";
 // Always recognize the server owner even if Discord omits permission bits on an interaction.
 const isAdmin = i => String(i.member?.user?.id||i.user?.id||"")===OWNER_DISCORD_ID || (BigInt(i.member?.permissions||"0") & 8n)!==0n;
-// Read roles from each verified Discord interaction, including modal submission.
-// No administrator bypass: lifetime generation requires this exact Premium role.
-const hasPremiumRole = i => i.guild_id===GUILD_ID && Array.isArray(i.member?.roles)
- && i.member.roles.includes(PREMIUM_ROLE_ID);
-const premiumRequired = () => reply("This account does not have access to lifetime key generation.");
+// Evaluate access on every verified interaction, including submitted modals.
+const scriptAccessRequired = () => reply("🔒 You need the VIP role to use the Syndicate Hub panel.");
 async function audit(env,kind,uid) {
  try {await env.DB.prepare("INSERT INTO auth_events(roblox_user_id,event_type,created_at) VALUES(?,?,?)").bind(uid||null,kind,new Date().toISOString()).run()}catch(e){console.error("audit",e)}
 }
@@ -1664,7 +1661,7 @@ function keyRemaining(expires){if(!expires)return "♾️ Lifetime access";const
 async function viewKey(i,env){
  const did=i.member?.user?.id;if(!did)return reply("Discord member information unavailable.");
  const row=await env.DB.prepare("SELECT m.key_hash,m.key_prefix,m.user_id,m.expires_at,v.cipher,v.iv FROM discord_key_issuance d JOIN member_keys m ON d.key_hash=m.key_hash LEFT JOIN discord_key_vault v ON v.key_hash=m.key_hash WHERE d.discord_user_id=? AND d.guild_id=? AND m.revoked=0 AND (m.expires_at IS NULL OR m.expires_at>?) ORDER BY d.issued_at DESC LIMIT 1").bind(did,GUILD_ID,new Date().toISOString()).first();
- if(!row)return hasPremiumRole(i)?modal(i):freeModal();
+ if(!row)return modal(i);
  
  if(!row.cipher)return reply("🔑 You have an active key for Roblox ID `"+row.user_id+"` (prefix `"+row.key_prefix+"`).\n**Time remaining:** "+keyRemaining(row.expires_at)+"\nThis key predates secure retrieval; your existing key remains unchanged. Please use your original copy or contact an administrator.");
  if(!env.KEY_ISSUER?.hashKey)return reply("The key verification service is unavailable right now. Your active key is unchanged.");
@@ -1672,7 +1669,7 @@ async function viewKey(i,env){
 }
 
 async function getkey(i,env,overrideId,ctx) {
- if(!hasPremiumRole(i))return premiumRequired();
+ if(!hasVipAccess(i))return scriptAccessRequired();
  const discordId=i.member?.user?.id;
  const input=String(overrideId||i.data?.options?.find(o=>o.name==="roblox_id")?.value||"");
  if(!discordId)return reply("Discord member information was unavailable.");
@@ -1836,7 +1833,7 @@ async function revokeOwnKey(i,env,ctx){
 function confirmOwnRevoke(){
  return new Response(JSON.stringify({type:4,data:{flags:64,content:"⚠️ **Revoke your Syndicate Hub key?** This will disable your current key and stop the hub at its next verification check. This only affects the key issued to your Discord account.",components:[{type:1,components:[{type:2,style:4,label:"Yes, Revoke My Key",custom_id:"syndicate_confirm_self_revoke"},{type:2,style:2,label:"Cancel",custom_id:"syndicate_cancel_self_revoke"}]}],allowed_mentions:{parse:[]}}}),{headers:{"content-type":"application/json"}});
 }
-function modal(i){if(!hasPremiumRole(i))return premiumRequired();return new Response(JSON.stringify({type:9,data:{custom_id:"syndicate_key_modal",title:"Generate Syndicate Hub Key",components:[{type:1,components:[{type:4,custom_id:"roblox_id",label:"Roblox Username or User ID",style:1,min_length:1,max_length:20,required:true,placeholder:"Username (not display name) or numeric ID"}]}]}}),{headers:{"content-type":"application/json"}})}
+function modal(i){if(!hasVipAccess(i))return scriptAccessRequired();return new Response(JSON.stringify({type:9,data:{custom_id:"syndicate_key_modal",title:"Generate Syndicate Hub Key",components:[{type:1,components:[{type:4,custom_id:"roblox_id",label:"Roblox Username or User ID",style:1,min_length:1,max_length:20,required:true,placeholder:"Username (not display name) or numeric ID"}]}]}}),{headers:{"content-type":"application/json"}})}
 const STAFF_TICKET_ALLOW = 1024n | 2048n | 32768n | 65536n;
 const STAFF_TICKET_MODERATOR_MASK = 8n | 16n | 2n | 4n | 32n | 8192n | 268435456n | (1n << 40n);
 
@@ -2103,10 +2100,11 @@ async function retryStaffTicketDeletions(env){
 
 function keyAccessPanelPayload(){
  return {
+  "content": "",
   "embeds": [
     {
-      "title": "Syndicate Hub • Keys",
-      "description": "Your key is shown privately. Use **Revoke Key** to disable it.",
+      "title": "Syndicate Hub",
+      "description": "**Storage Hunters • Open World**\n\nExplore the current features in <#1564527153108750366>.",
       "color": 8414381
     }
   ],
@@ -2143,39 +2141,35 @@ function keyAccessPanelPayload(){
 // Upgrade the existing bot-owned lifetime panel once, without posting duplicates.
 async function syncExistingKeyAccessPanel(env){
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS key_access_panel_layout(id INTEGER PRIMARY KEY CHECK(id=1),revision TEXT NOT NULL,status TEXT NOT NULL,channel_id TEXT,message_id TEXT,checked_at TEXT NOT NULL)").run();
- const revision="keys-panel-retire-purchases-v1";
+ const revision="script-panel-classic-vip-v1", channelId="1563145457910153319";
  const current=await env.DB.prepare("SELECT revision,status,channel_id,message_id FROM key_access_panel_layout WHERE id=1").first();
  if(current?.revision===revision&&current.status==="updated")return;
- const channelName="📜・script";
- const renamed=await discordApi(env,"/channels/1563145457910153319","PATCH",{name:channelName});
- if(renamed.status!==200||renamed.data?.name!==channelName)throw Error("Premium script channel rename failed: "+renamed.status);
- const panelId = current?.message_id;
- if(current?.channel_id==="1563145457910153319" && panelId){
-  const direct=await discordApi(env,"/channels/"+current.channel_id+"/messages/"+panelId,"PATCH",keyAccessPanelPayload());
-  if(direct.status===200){
-   await env.DB.prepare("UPDATE key_access_panel_layout SET revision=?,status='updated',checked_at=? WHERE id=1").bind(revision,new Date().toISOString()).run();
-   return;
-  }
-  if(direct.status!==404)throw Error("Premium panel edit failed: "+direct.status);
+ const path="/channels/"+channelId;
+ const channel=(await platformDiscord(env,path)).data;
+ if(channel.guild_id!==GUILD_ID||channel.type!==0)throw Error("Script channel identity mismatch.");
+ if(channel.name!=="📜・script"){
+  const renamed=(await platformDiscord(env,path,"PATCH",{name:"📜・script"})).data;
+  if(renamed.id!==channelId||renamed.name!=="📜・script")throw Error("Script channel rename not confirmed.");
  }
-
- const listed=await discordApi(env,"/guilds/"+GUILD_ID+"/channels");
- if(listed.status!==200||!Array.isArray(listed.data))throw Error("Cannot find key panel channels: "+listed.status);
- const channels=listed.data.filter(c=>[0,5].includes(c.type)&&c.id!==FREE_PANEL_CHANNEL);
- channels.sort((a,b)=>Number(/premium|key|access/i.test(b.name||""))-Number(/premium|key|access/i.test(a.name||"")));
- for(const channel of channels.slice(0,25)){
-  const response=await discordApi(env,"/channels/"+channel.id+"/messages?limit=100");
-  if(response.status===403||response.status===404)continue;
-  if(response.status!==200||!Array.isArray(response.data))throw Error("Cannot read key panels: "+response.status);
-  const panel=response.data.find(message=>message.author?.id===APPLICATION_ID
-   && message.components?.some(row=>row.components?.some(button=>button.custom_id==="syndicate_generate_key")));
-  if(!panel)continue;
-  const changed=await discordApi(env,"/channels/"+channel.id+"/messages/"+panel.id,"PATCH",keyAccessPanelPayload());
-  if(changed.status!==200)throw Error("Cannot update key panel: "+changed.status);
-  await env.DB.prepare("INSERT INTO key_access_panel_layout(id,revision,status,channel_id,message_id,checked_at) VALUES(1,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,status=excluded.status,channel_id=excluded.channel_id,message_id=excluded.message_id,checked_at=excluded.checked_at").bind(revision,"updated",channel.id,panel.id,new Date().toISOString()).run();
-  return;
+ let panel;
+ if(current?.channel_id===channelId&&current.message_id){
+  const saved=await discordApi(env,path+"/messages/"+current.message_id);
+  if(saved.status===200)panel=saved.data;
+  else if(saved.status!==404||saved.data?.code!==10008)throw Error("Script panel lookup HTTP "+saved.status);
  }
- await env.DB.prepare("INSERT INTO key_access_panel_layout(id,revision,status,checked_at) VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,status=excluded.status,checked_at=excluded.checked_at").bind(revision,"not_found",new Date().toISOString()).run();
+ if(!panel){
+  const history=(await platformDiscord(env,path+"/messages?limit=100")).data;
+  panel=history.find(m=>m.author?.id===APPLICATION_ID&&m.components?.some(row=>row.components?.some(c=>c.custom_id==="syndicate_generate_key")));
+ }
+ if(!panel||panel.author?.id!==APPLICATION_ID||!panel.components?.some(row=>row.components?.some(c=>c.custom_id==="syndicate_generate_key")))throw Error("Bot-owned script panel could not be verified.");
+ const payload=keyAccessPanelPayload(), messagePath=path+"/messages/"+panel.id;
+ await platformDiscord(env,messagePath,"PATCH",payload);
+ const verified=(await platformDiscord(env,messagePath)).data;
+ const expected=payload.embeds[0], actual=verified.embeds?.[0];
+ if(verified.author?.id!==APPLICATION_ID||verified.id!==panel.id||verified.content
+  ||actual?.title!==expected.title||actual?.description!==expected.description||actual?.color!==expected.color
+  ||JSON.stringify(verified.components?.flatMap(r=>r.components.map(c=>[c.custom_id,c.label])))!==JSON.stringify(payload.components.flatMap(r=>r.components.map(c=>[c.custom_id,c.label]))))throw Error("Script panel edit not confirmed.");
+ await env.DB.prepare("INSERT INTO key_access_panel_layout(id,revision,status,channel_id,message_id,checked_at) VALUES(1,?,'updated',?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,status=excluded.status,channel_id=excluded.channel_id,message_id=excluded.message_id,checked_at=excluded.checked_at").bind(revision,channelId,panel.id,new Date().toISOString()).run();
 }
 async function postPanel(i,env){
  const channel=i.channel_id;
@@ -3304,7 +3298,6 @@ async function togglePlatformRole(i,env) {
 
 const VIP_ROLE_ID = "1563210797780303983";
 const BETA_HUB_CATEGORY_ID = "1563112370950246440";
-const BETA_INVITE_CODE = "6K2qGPpuEH";
 const hasVipAccess = i => i.guild_id===GUILD_ID &&
  (isAdmin(i)||Array.isArray(i.member?.roles)&&i.member.roles.includes(VIP_ROLE_ID));
 
@@ -3454,61 +3447,79 @@ function needsBetaAccess(i) {
  if(i.type===5)return i.data?.custom_id==="syndicate_key_modal";
  return i.type===3&&["syndicate_generate_key","syndicate_get_script","syndicate_revoke_own_key","syndicate_confirm_self_revoke"].includes(i.data?.custom_id);
 }
-function betaOverwrites(channel,roles,botId,accessRoleId=VIP_ROLE_ID) {
+function betaOverwrites(channel,roles,botId) {
  const VIEW=1024n;
- const allowedRoles=new Set(roles.filter(r=>r.tags?.bot_id||(BigInt(r.permissions||"0")&8n)!==0n
-   ||["Sovereign","Enforcer"].includes(r.name)).map(r=>r.id));
- allowedRoles.add(accessRoleId);
- const overwrites=(channel.permission_overwrites||[]).map(o=>({...o,allow:String(o.allow||"0"),deny:String(o.deny||"0")}));
+ const allowedRoles=new Set(roles.filter(r=>r.tags?.bot_id||(BigInt(r.permissions||"0")&8n)!==0n).map(r=>r.id));
+ allowedRoles.add(VIP_ROLE_ID);
+ const overwrites=(channel.permission_overwrites||[]).filter(o=>o.id!==RETIRED_PREMIUM_ROLE_ID).map(o=>({...o,allow:String(o.allow||"0"),deny:String(o.deny||"0")}));
  for(const o of overwrites){
   if(o.id===GUILD_ID&&o.type===0){o.allow=String(BigInt(o.allow)&~VIEW);o.deny=String(BigInt(o.deny)|VIEW);}
   else if(o.type===0&&allowedRoles.has(o.id)||o.type===1&&o.id===botId){o.allow=String(BigInt(o.allow)|VIEW);o.deny=String(BigInt(o.deny)&~VIEW);}
-  else {o.allow=String(BigInt(o.allow)&~VIEW);}
+  else {
+   o.allow=String(BigInt(o.allow)&~VIEW);
+   // Individual overrides must not bypass VIP or block an otherwise eligible VIP.
+   if(o.type===1)o.deny=String(BigInt(o.deny)&~VIEW);
+  }
  }
  if(!overwrites.some(o=>o.type===0&&o.id===GUILD_ID))overwrites.push({id:GUILD_ID,type:0,allow:"0",deny:"1024"});
- if(!overwrites.some(o=>o.type===0&&o.id===accessRoleId))overwrites.push({id:accessRoleId,type:0,allow:"1024",deny:"0"});
+ if(!overwrites.some(o=>o.type===0&&o.id===VIP_ROLE_ID))overwrites.push({id:VIP_ROLE_ID,type:0,allow:"1024",deny:"0"});
  if(!overwrites.some(o=>o.type===1&&o.id===botId))overwrites.push({id:botId,type:1,allow:"1024",deny:"0"});
  return overwrites;
 }
+function verifyVipVisibility(channel,roles,botId){
+ const overwrites=channel.permission_overwrites||[];
+ const everyone=overwrites.find(o=>o.id===GUILD_ID&&o.type===0);
+ const vip=overwrites.find(o=>o.id===VIP_ROLE_ID&&o.type===0);
+ if(!(BigInt(everyone?.deny||"0")&1024n)||(BigInt(everyone?.allow||"0")&1024n)
+  ||!(BigInt(vip?.allow||"0")&1024n)||(BigInt(vip?.deny||"0")&1024n))throw Error("VIP visibility not confirmed for "+channel.id);
+ const expected=betaOverwrites(channel,roles,botId);
+ if(overwrites.some(o=>{
+  const e=expected.find(x=>x.id===o.id&&x.type===o.type);
+  return !e||e.allow!==String(o.allow||"0")||e.deny!==String(o.deny||"0");
+ }))throw Error("Conflicting channel visibility for "+channel.id);
+}
 async function ensureBetaHubAccess(env) {
- const revision="vip-hub-access-v2";
+ const revision="vip-hub-access-v3-retire-premium";
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS beta_hub_access(id INTEGER PRIMARY KEY CHECK(id=1),revision TEXT NOT NULL,status TEXT NOT NULL,backup TEXT,details TEXT,last_error TEXT,lease_until INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL)").run();
  await env.DB.prepare("INSERT OR IGNORE INTO beta_hub_access(id,revision,status,updated_at) VALUES(1,?,'pending',?)").bind(revision,new Date().toISOString()).run();
  const claim=await env.DB.prepare("UPDATE beta_hub_access SET lease_until=? WHERE id=1 AND (revision!=? OR status!='ready') AND lease_until<=?").bind(Date.now()+180000,revision,Date.now()).run();
  if(!claim.meta?.changes)return;
  try {
   const roles=(await platformDiscord(env,"/guilds/"+GUILD_ID+"/roles")).data;
-  const beta=roles.find(r=>r.id===VIP_ROLE_ID);
-  if(!beta||beta.managed||beta.name.toLowerCase()!=="vip")throw Error("VIP role could not be verified.");
+  const vip=roles.find(r=>r.id===VIP_ROLE_ID);
+  if(!vip||vip.managed||vip.name.toLowerCase()!=="vip")throw Error("VIP role could not be verified.");
+  const premium=roles.find(r=>r.id===RETIRED_PREMIUM_ROLE_ID);
+  if(premium&&(premium.managed||!/^premium$/i.test(premium.name.trim())))throw Error("Premium role identity mismatch.");
   const me=(await platformDiscord(env,"/users/@me")).data;
+  if(me.id!==APPLICATION_ID)throw Error("Bot identity mismatch.");
   const channels=(await platformDiscord(env,"/guilds/"+GUILD_ID+"/channels")).data;
   const category=channels.find(c=>c.id===BETA_HUB_CATEGORY_ID);
   if(!category||category.type!==4||!category.name.toLowerCase().includes("syndicate"))throw Error("Syndicate Hub category could not be verified.");
-  const affected=channels.filter(c=>c.id===BETA_HUB_CATEGORY_ID||c.parent_id===BETA_HUB_CATEGORY_ID);
-  let inviteRoles=[],grantsBeta=false,inviteStatus="unavailable",inviteError=null;
-  try {
-   const invite=(await platformDiscord(env,"/invites/"+BETA_INVITE_CODE+"?with_counts=true")).data;
-   if(invite?.guild?.id===GUILD_ID){
-    inviteRoles=invite.roles||[];
-    grantsBeta=inviteRoles.some(r=>r.id===VIP_ROLE_ID)||(invite.role_ids||[]).includes(VIP_ROLE_ID);
-    inviteStatus="verified";
-   }else inviteStatus="missing_or_expired";
-  }catch(e){
-   inviteError=String(e).slice(0,180);
-   console.warn("VIP hub invite check",inviteError);
-  }
-  await env.DB.prepare("UPDATE beta_hub_access SET backup=COALESCE(backup,?),updated_at=? WHERE id=1").bind(JSON.stringify(affected),new Date().toISOString()).run();
-  const modified=[];
+  if(!channels.some(c=>c.id==="1563145457910153319"&&c.parent_id===category.id))throw Error("Script channel is not in the expected category.");
+  const affected=channels.filter(c=>c.id===category.id||c.parent_id===category.id);
+  await env.DB.prepare("UPDATE beta_hub_access SET backup=COALESCE(backup,?),updated_at=? WHERE id=1").bind(JSON.stringify({channels:affected,premium_role:premium||null}),new Date().toISOString()).run();
   for(const channel of affected) {
-   const requiredRole=channel.id==="1563145457910153319"?PREMIUM_ROLE_ID:VIP_ROLE_ID;
-   const overwrites=betaOverwrites(channel,roles,me.id,requiredRole);
+   const overwrites=betaOverwrites(channel,roles,me.id);
    const changed=(await platformDiscord(env,"/channels/"+channel.id,"PATCH",{permission_overwrites:overwrites})).data;
-   const everyone=changed.permission_overwrites?.find(o=>o.id===GUILD_ID&&o.type===0);
-   const betaOverwrite=changed.permission_overwrites?.find(o=>o.id===requiredRole&&o.type===0);
-   if(!(BigInt(everyone?.deny||"0")&1024n)||!(BigInt(betaOverwrite?.allow||"0")&1024n))throw Error("Could not confirm channel visibility for "+channel.id);
-   modified.push({id:channel.id,name:channel.name});
+   if(changed.id!==channel.id)throw Error("Channel update identity mismatch.");
+   verifyVipVisibility(changed,roles,me.id);
   }
-  const details={invite:BETA_INVITE_CODE,invite_status:inviteStatus,invite_error:inviteError,invite_roles:inviteRoles.map(r=>({id:r.id,name:r.name})),grants_beta:grantsBeta,beta_role_id:beta.id,channels:modified};
+  // Read every channel back before removing the old role, including unsynced children.
+  const verified=(await platformDiscord(env,"/guilds/"+GUILD_ID+"/channels")).data;
+  for(const channel of affected){
+   const found=verified.find(c=>c.id===channel.id);
+   if(!found||found.parent_id!==channel.parent_id)throw Error("Channel changed during VIP migration.");
+   verifyVipVisibility(found,roles,me.id);
+  }
+  const latestChildren=verified.filter(c=>c.id===category.id||c.parent_id===category.id);
+  if(latestChildren.length!==affected.length)throw Error("Category changed during VIP migration.");
+  if(premium){
+   const deleted=await discordApi(env,"/guilds/"+GUILD_ID+"/roles/"+RETIRED_PREMIUM_ROLE_ID,"DELETE");
+   if(deleted.status!==204&&!(deleted.status===404&&deleted.data?.code===10011))throw Error("Premium role deletion HTTP "+deleted.status);
+  }
+  const remainingRoles=(await platformDiscord(env,"/guilds/"+GUILD_ID+"/roles")).data;
+  if(remainingRoles.some(r=>r.id===RETIRED_PREMIUM_ROLE_ID)||!remainingRoles.some(r=>r.id===VIP_ROLE_ID))throw Error("Role removal not confirmed.");
+  const details={vip_role_id:vip.id,premium_role_removed:true,visibility_verified:true,channels:affected.map(c=>({id:c.id,name:c.name}))};
   await env.DB.prepare("UPDATE beta_hub_access SET revision=?,status='ready',details=?,last_error=NULL,lease_until=0,updated_at=? WHERE id=1").bind(revision,JSON.stringify(details),new Date().toISOString()).run();
  }catch(e){
   await env.DB.prepare("UPDATE beta_hub_access SET status='error',last_error=?,lease_until=?,updated_at=? WHERE id=1").bind(String(e).slice(0,1500),Date.now()+60000,new Date().toISOString()).run();
@@ -3701,7 +3712,7 @@ async function cleanupUnwantedReleaseMessage(env){
 async function maintainFeatureChannel(env){
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS feature_channel_maintenance(id INTEGER PRIMARY KEY CHECK(id=1),snapshot TEXT,status TEXT NOT NULL,details TEXT,last_error TEXT,updated_at TEXT NOT NULL)").run();
  const state=await env.DB.prepare("SELECT snapshot,status,details FROM feature_channel_maintenance WHERE id=1").first();
- const revision="features-current-2026-11-16-v3";
+ const revision="features-vip-access-no-premium-v4";
  if(state?.status==="completed"&&JSON.parse(state.details||"{}").revision===revision)return;
  if(!state?.snapshot)throw Error("Feature channel snapshot unavailable");
  try{
@@ -3713,7 +3724,7 @@ async function maintainFeatureChannel(env){
   const channel=await discordApi(env,"/channels/"+featureId);
   if(channel.status!==200||channel.data.guild_id!==GUILD_ID)throw Error("Features channel unavailable or wrong server");
   const message=await discordApi(env,"/channels/"+featureId+"/messages/"+messageId);
-  const content="💜 SYNDICATE HUB — STORAGE HUNTERS\n\n**AUCTION & FARMING**\n• Automated auction runs with garage and tier priorities, retries, affordability checks, and inventory-full stops\n• Auto Bid, Pause Auction, Instant Auction Entry, and Lost & Found collection\n• Military Base auction area and expanded garage selections\n• Auto Plant, Water, Harvest, and selected one-click activities\n\n**SHOP & POTIONS**\n• Auto Wash, Auto Repair, Daily Rewards, Museum gifts, and Shop Offers with a minimum discount setting\n• Separate Auto Buy and Auto Drink lists; drink stock, prices, restock timer, and one-tap Luck/Rush actions\n\n**QUICK SELL & GRADING**\n• Independent Quick Sell and Grading filters with Sell Selected or Keep Selected\n• Filter by rarity, mutations, event mutations, and consumables\n• Protects seeds, cleaning sprays, fishing rods, crates, safes, consumables, worn accessories, and favorites\n• Batch selling, manual sale-rate control, auto-unload options, and filter diagnostics\n\n**PLOT & ACTIVITIES**\n• Garden automation and potion placement; move selected potions to your truck\n• Plot Studio tools for saving and loading builds\n• Auto Basketball, Fishing, Obby, King of the Hill, and Hay Collector\n• Carnival x1/x5 rolls teleport beside the Monkey, retry while the booth is busy, and restore your starting spot when stopped or inventory is full\n• Quest Auto Continue teleports beside the NPC before accepting and restores your starting spot when stopped\n\n**MENU & ACCESS**\n• Draggable, resizable menu with collapsible sidebar, minimize button, and mobile-friendly controls\n• Touch, controller, mouse, and keyboard support; adjustable colors, transparency, animated sky, and pixel stars\n• Main Automation and Preset 2.0 quick setups\n• Free 24-hour and Premium lifetime key access";
+  const content="💜 SYNDICATE HUB — STORAGE HUNTERS\n\n**AUCTION & FARMING**\n• Automated auction runs with garage and tier priorities, retries, affordability checks, and inventory-full stops\n• Auto Bid, Pause Auction, Instant Auction Entry, and Lost & Found collection\n• Military Base auction area and expanded garage selections\n• Auto Plant, Water, Harvest, and selected one-click activities\n\n**SHOP & POTIONS**\n• Auto Wash, Auto Repair, Daily Rewards, Museum gifts, and Shop Offers with a minimum discount setting\n• Separate Auto Buy and Auto Drink lists; drink stock, prices, restock timer, and one-tap Luck/Rush actions\n\n**QUICK SELL & GRADING**\n• Independent Quick Sell and Grading filters with Sell Selected or Keep Selected\n• Filter by rarity, mutations, event mutations, and consumables\n• Protects seeds, cleaning sprays, fishing rods, crates, safes, consumables, worn accessories, and favorites\n• Batch selling, manual sale-rate control, auto-unload options, and filter diagnostics\n\n**PLOT & ACTIVITIES**\n• Garden automation and potion placement; move selected potions to your truck\n• Plot Studio tools for saving and loading builds\n• Auto Basketball, Fishing, Obby, King of the Hill, and Hay Collector\n• Carnival x1/x5 rolls teleport beside the Monkey, retry while the booth is busy, and restore your starting spot when stopped or inventory is full\n• Quest Auto Continue teleports beside the NPC before accepting and restores your starting spot when stopped\n\n**MENU & ACCESS**\n• Draggable, resizable menu with collapsible sidebar, minimize button, and mobile-friendly controls\n• Touch, controller, mouse, and keyboard support; adjustable colors, transparency, animated sky, and pixel stars\n• Main Automation and Preset 2.0 quick setups";
   if(message.status!==200||message.data.author?.id!==APPLICATION_ID)throw Error("Features message unavailable or wrong author");
   const changed=await discordApi(env,"/channels/"+featureId+"/messages/"+messageId,"PATCH",{content,allowed_mentions:{parse:[]}});
   if(changed.status!==200||changed.data.content!==content)throw Error("Feature list update was not confirmed");
@@ -5124,7 +5135,7 @@ async scheduled(event,env,ctx){
     if(!accountInput||accountInput.length>50)return reply("Enter a Roblox username or user ID (up to 50 characters).");
     return delayedReply(i,env,ctx,()=>linkedMemberAction(i,env,()=>beginRobloxPublicLink(i,env,accountInput)));
    }
-   if(needsBetaAccess(i)&&!hasVipAccess(i))return reply("🔒 This panel requires existing access.");
+   if(needsBetaAccess(i)&&!hasVipAccess(i))return scriptAccessRequired();
   if(!env.DB)return reply("The bot database is temporarily unavailable.");
 
   try {
@@ -5168,7 +5179,7 @@ async scheduled(event,env,ctx){
    if(i.type===3&&i.data?.custom_id==="syndicate_cancel_self_revoke")return reply("Cancelled. Your key is still active.");
    if(i.type===3&&i.data?.custom_id==="syndicate_get_script")return reply("📜 **Syndicate Hub — Get Script**\n\n**Desktop — copy from code block:**\n```lua\nloadstring(game:HttpGet(\"https://raw.githubusercontent.com/ThatOneThing91/Syndicate-Hub/main/StorageHunters\"))()\n```\n**📱 Mobile — press and hold to copy this separate line:**\n`loadstring(game:HttpGet(\"https://raw.githubusercontent.com/ThatOneThing91/Syndicate-Hub/main/StorageHunters\"))()`\n\nBoth options run the same script. An active member key is required.");
    if(i.type===5&&i.data?.custom_id==="syndicate_key_modal"){
-    if(!hasPremiumRole(i))return premiumRequired();
+    if(!hasVipAccess(i))return scriptAccessRequired();
     const id=i.data.components?.flatMap(x=>x.components||[]).find(x=>x.custom_id==="roblox_id")?.value;
     return delayedReply(i,env,ctx,()=>getkey(i,env,id,ctx));
    }
