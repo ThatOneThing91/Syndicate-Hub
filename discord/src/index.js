@@ -2104,7 +2104,7 @@ function keyAccessPanelPayload(){
   "embeds": [
     {
       "title": "Syndicate Hub",
-      "description": "**Storage Hunters • Open World**\n\nExplore the current features in <#1564527153108750366>.",
+      "description": "**Storage Hunters • Open World**\n\nWelcome to Syndicate Hub. 💜",
       "color": 8414381
     }
   ],
@@ -2141,7 +2141,7 @@ function keyAccessPanelPayload(){
 // Upgrade the existing bot-owned lifetime panel once, without posting duplicates.
 async function syncExistingKeyAccessPanel(env){
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS key_access_panel_layout(id INTEGER PRIMARY KEY CHECK(id=1),revision TEXT NOT NULL,status TEXT NOT NULL,channel_id TEXT,message_id TEXT,checked_at TEXT NOT NULL)").run();
- const revision="script-panel-classic-vip-v1", channelId="1563145457910153319";
+ const revision="script-panel-classic-vip-v2", channelId="1563145457910153319";
  const current=await env.DB.prepare("SELECT revision,status,channel_id,message_id FROM key_access_panel_layout WHERE id=1").first();
  if(current?.revision===revision&&current.status==="updated")return;
  const path="/channels/"+channelId;
@@ -3722,7 +3722,11 @@ async function maintainFeatureChannel(env){
   const expected=snapshot.messages.find(m=>m.id===messageId);
   if(!expected||snapshot.features.id!==featureId)throw Error("Unexpected features snapshot");
   const channel=await discordApi(env,"/channels/"+featureId);
-  if(channel.status!==200||channel.data.guild_id!==GUILD_ID)throw Error("Features channel unavailable or wrong server");
+  if(channel.status===404&&channel.data?.code===10003){
+   await env.DB.prepare("UPDATE feature_channel_maintenance SET status='completed',details=?,last_error=NULL,updated_at=? WHERE id=1").bind(JSON.stringify({revision,feature_channel:featureId,absent:true}),new Date().toISOString()).run();
+   return;
+  }
+  if(channel.status!==200||channel.data.guild_id!==GUILD_ID)throw Error("Features channel unavailable or wrong server: HTTP "+channel.status);
   const message=await discordApi(env,"/channels/"+featureId+"/messages/"+messageId);
   const content="💜 SYNDICATE HUB — STORAGE HUNTERS\n\n**AUCTION & FARMING**\n• Automated auction runs with garage and tier priorities, retries, affordability checks, and inventory-full stops\n• Auto Bid, Pause Auction, Instant Auction Entry, and Lost & Found collection\n• Military Base auction area and expanded garage selections\n• Auto Plant, Water, Harvest, and selected one-click activities\n\n**SHOP & POTIONS**\n• Auto Wash, Auto Repair, Daily Rewards, Museum gifts, and Shop Offers with a minimum discount setting\n• Separate Auto Buy and Auto Drink lists; drink stock, prices, restock timer, and one-tap Luck/Rush actions\n\n**QUICK SELL & GRADING**\n• Independent Quick Sell and Grading filters with Sell Selected or Keep Selected\n• Filter by rarity, mutations, event mutations, and consumables\n• Protects seeds, cleaning sprays, fishing rods, crates, safes, consumables, worn accessories, and favorites\n• Batch selling, manual sale-rate control, auto-unload options, and filter diagnostics\n\n**PLOT & ACTIVITIES**\n• Garden automation and potion placement; move selected potions to your truck\n• Plot Studio tools for saving and loading builds\n• Auto Basketball, Fishing, Obby, King of the Hill, and Hay Collector\n• Carnival x1/x5 rolls teleport beside the Monkey, retry while the booth is busy, and restore your starting spot when stopped or inventory is full\n• Quest Auto Continue teleports beside the NPC before accepting and restores your starting spot when stopped\n\n**MENU & ACCESS**\n• Draggable, resizable menu with collapsible sidebar, minimize button, and mobile-friendly controls\n• Touch, controller, mouse, and keyboard support; adjustable colors, transparency, animated sky, and pixel stars\n• Main Automation and Preset 2.0 quick setups";
   if(message.status!==200||message.data.author?.id!==APPLICATION_ID)throw Error("Features message unavailable or wrong author");
@@ -4935,6 +4939,8 @@ async function acceptMutationSync(req,env){
 export default {
 async scheduled(event,env,ctx){
   if(!env.DISCORD_BOT_TOKEN)return;
+  // Finish access migrations before routine jobs consume the per-invocation request budget.
+  try{await ensureBetaHubAccess(env)}catch(e){console.error("VIP hub access",String(e))}
   ctx.waitUntil((async()=>{await sendBirthdayAnnouncements(env)})().catch(e=>console.error("birthday scheduler",String(e))));
   ctx.waitUntil(ensureSuggestionsChannel(env).catch(e=>console.error("suggestions channel setup",String(e))));
   ctx.waitUntil(ensureCommunityIntroChannels(env).catch(e=>console.error("introductions setup",String(e))));
@@ -4971,7 +4977,6 @@ async scheduled(event,env,ctx){
    await ensureStaffTicketTables(env);
    await Promise.all([ensureStaffTicketPanel(env),retryStaffTicketDeletions(env)]);
   })().catch(e=>console.error("staff tickets",String(e))));
-  ctx.waitUntil(ensureBetaHubAccess(env).catch(e=>console.error("beta hub access",String(e))));
   ctx.waitUntil(ensurePlatformPanel(env).catch(e=>console.error("platform panel",String(e))));
   ctx.waitUntil(syncExistingKeyAccessPanel(env).catch(e=>console.error("key panel layout sync",String(e))));
   ctx.waitUntil(maintainCommunitySetup(env).catch(e=>console.error("community setup",String(e))));
