@@ -847,8 +847,9 @@ const PURGE_COMMAND = Object.freeze({
  dm_permission:false,
  default_member_permissions:"8192",
  options:[
-  {type:4,name:"amount",description:"Number of messages to delete",required:true,min_value:1,max_value:100},
-  {type:6,name:"user",description:"Only delete messages from this user",required:false}
+  {type:4,name:"amount",description:"Total messages to delete across the selected users (or anyone if none selected)",required:true,min_value:1,max_value:100},
+  {type:6,name:"user",description:"Only delete messages from selected users",required:false},
+  ...Array.from({length:9},(_,index)=>({type:6,name:"user"+(index+2),description:"Also include messages from this user",required:false}))
  ]
 });
 const ROLE_COMMAND = Object.freeze({
@@ -3321,6 +3322,38 @@ function purgeMessageTimestamp(message) {
  if(Number.isFinite(parsed))return parsed;
  try{return Number((BigInt(String(message.id))>>22n)+1420070400000n)}catch{return 0}
 }
+async function verifyPurgeCommand(env){
+ const revision="purge-multi-user-v1",now=Date.now();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS purge_command_state(id INTEGER PRIMARY KEY CHECK(id=1),revision TEXT NOT NULL DEFAULT '',checked_at INTEGER NOT NULL DEFAULT 0,lease_until INTEGER NOT NULL DEFAULT 0,details TEXT,last_error TEXT)").run();
+ const claim=await env.DB.prepare("INSERT INTO purge_command_state(id,lease_until) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET lease_until=excluded.lease_until WHERE (revision<>? OR checked_at<=?) AND lease_until<=?").bind(now+120000,revision,now-3600000,now).run();
+ if(!claim.meta.changes)return;
+ const definition=PURGE_COMMAND;
+ const matches=c=>c?.name===definition.name&&c.type===1&&c.description===definition.description
+  &&c.default_member_permissions===definition.default_member_permissions&&c.options?.length===definition.options.length
+  &&definition.options.every((o,n)=>Object.entries(o).every(([k,v])=>k==="required"?Boolean(c.options[n]?.[k])===v:c.options[n]?.[k]===v));
+ try{
+  const base="/applications/"+APPLICATION_ID, verified=[];
+  for(const [scope,path] of [["global",base+"/commands"],["guild",base+"/guilds/"+GUILD_ID+"/commands"]]){
+   const listed=await discordApi(env,path);
+   if(listed.status!==200||!Array.isArray(listed.data))throw Error("Purge command lookup HTTP "+listed.status);
+   let command=listed.data.find(c=>c.name===definition.name&&c.type===1);
+   if(!command&&scope==="global")continue;
+   if(!matches(command)){
+    const changed=await discordApi(env,path+(command?"/"+command.id:""),command?"PATCH":"POST",definition);
+    if(![200,201].includes(changed.status)||!matches(changed.data))throw Error("Purge registration HTTP "+changed.status);
+    command=changed.data;
+   }
+   const readback=await discordApi(env,path+"/"+command.id);
+   if(readback.status!==200||!matches(readback.data))throw Error("Purge command readback failed");
+   verified.push({scope,command_id:command.id,user_options:10});
+  }
+  await env.DB.prepare("UPDATE purge_command_state SET revision=?,checked_at=?,lease_until=0,details=?,last_error=NULL WHERE id=1").bind(revision,Date.now(),JSON.stringify(verified)).run();
+ }catch(e){
+  await env.DB.prepare("UPDATE purge_command_state SET lease_until=?,last_error=? WHERE id=1").bind(Date.now()+60000,String(e).slice(0,500)).run();
+  throw e;
+ }
+}
+
 async function purgeDiscord(env,path,method="GET",body) {
  for(let attempt=0;attempt<3;attempt++){
   const result=await discordApi(env,path,method,body);
@@ -3333,13 +3366,15 @@ async function purgeMessages(i,env) {
  if(!hasManageMessages(i))return reply("⛔ You need Manage Messages permission to use /purge.");
  const amount=Number(interactionOption(i,"amount")?.value);
  if(!Number.isInteger(amount)||amount<1||amount>100)return reply("Choose a purge amount from 1 to 100.");
- const userId=String(interactionOption(i,"user")?.value||"");
- if(userId&&!isUserId(userId))return reply("That user could not be resolved.");
+ const userOptions=interactionOptions(i).filter(option=>/^user(?:[2-9]|10)?$/.test(option.name));
+ if(userOptions.some(option=>option.type!==6||!isUserId(option.value)))return reply("One of the selected users could not be resolved. Select users from the command's member fields.");
+ const userIds=new Set(userOptions.map(option=>option.value));
+ const userMentions=[...userIds].map(id=>"<@"+id+">").join(", ");
  const channelId=String(i.channel_id||"");
  if(!isUserId(channelId))return reply("This command can only run inside a Discord text channel.");
  const selected=[];
  let before="";
- const pages=userId?20:1;
+ const pages=userIds.size?20:1;
  for(let page=0;page<pages&&selected.length<amount;page++){
   const query="/channels/"+channelId+"/messages?limit=100"+(before?"&before="+encodeURIComponent(before):"");
   const result=await purgeDiscord(env,query);
@@ -3347,13 +3382,13 @@ async function purgeMessages(i,env) {
   const batch=result.data;
   if(!batch.length)break;
   for(const message of batch){
-   if(!userId||message.author?.id===userId)selected.push(message);
+   if(!userIds.size||userIds.has(message.author?.id))selected.push(message);
    if(selected.length>=amount)break;
   }
   before=batch[batch.length-1]?.id||"";
   if(batch.length<100)break;
  }
- if(!selected.length)return reply(userId?"No messages from <@"+userId+"> were found in the recent history I scanned.":"There were no messages to purge in this channel.");
+ if(!selected.length)return reply(userIds.size?"No messages from "+userMentions+" were found in the recent history I scanned.":"There were no messages to purge in this channel.");
  const cutoff=Date.now()-14*24*60*60*1000;
  const recent=[],individual=[];
  for(const message of selected){
@@ -3377,7 +3412,7 @@ async function purgeMessages(i,env) {
   else for(const message of chunk)await deleteIndividually(message);
  }
  for(const message of individual)await deleteIndividually(message);
- const scope=userId?" from <@"+userId+">":"";
+ const scope=userIds.size?" from "+userMentions:"";
  const suffix=failed?" "+failed+" message(s) could not be deleted; check my Manage Messages permission.":"";
  return reply("🧹 Deleted **"+deleted+"** message"+(deleted===1?"":"s")+scope+"."+suffix);
 }
@@ -4941,6 +4976,7 @@ async scheduled(event,env,ctx){
   if(!env.DISCORD_BOT_TOKEN)return;
   // Finish access migrations before routine jobs consume the per-invocation request budget.
   try{await ensureBetaHubAccess(env)}catch(e){console.error("VIP hub access",String(e))}
+  try{await verifyPurgeCommand(env)}catch(e){console.error("Purge command registration",String(e))}
   ctx.waitUntil((async()=>{await sendBirthdayAnnouncements(env)})().catch(e=>console.error("birthday scheduler",String(e))));
   ctx.waitUntil(ensureSuggestionsChannel(env).catch(e=>console.error("suggestions channel setup",String(e))));
   ctx.waitUntil(ensureCommunityIntroChannels(env).catch(e=>console.error("introductions setup",String(e))));

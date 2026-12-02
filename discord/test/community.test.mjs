@@ -15,7 +15,7 @@ const key=publicKey.export({format:"der",type:"spki"}).subarray(-32).toString("h
 const tested=readFileSync(new URL("../src/index.js",import.meta.url),"utf8")
  .replaceAll(/import \{ (DurableObject|WorkerEntrypoint) \} from "cloudflare:workers";/g,(_,name)=>"class "+name+" {}")
  .replace(/const PUBLIC_KEY = "[a-f0-9]+";/,"const PUBLIC_KEY = "+JSON.stringify(key)+";")
- +"\nexport {ensureBetaHubAccess,betaOverwrites,verifyVipVisibility,syncExistingKeyAccessPanel,keyAccessPanelPayload,modal,retirePurchaseFlow,maintainRobloxUsernameRoles,verifyAdminLinkCommand,ensureRobloxLinkTables,withRobloxMemberLock,maintainRobloxUnlinks,encryptRobloxRefreshToken,verifyUnlinkCommand,refreshRobloxUpdates,refreshWelcomeMemberStats,UNLINK_ROBLOX_COMMAND,nicknameBeforeRobloxLink,syncPublicRobloxAccounts,ensureStaffTicketTables,retryStaffTicketDeletions,staffTicketOpeningPayload,staffTicketPanelPayload,ensureStaffTicketPanel};\n";
+ +"\nexport {purgeMessages,verifyPurgeCommand,PURGE_COMMAND,ensureBetaHubAccess,betaOverwrites,verifyVipVisibility,syncExistingKeyAccessPanel,keyAccessPanelPayload,modal,retirePurchaseFlow,maintainRobloxUsernameRoles,verifyAdminLinkCommand,ensureRobloxLinkTables,withRobloxMemberLock,maintainRobloxUnlinks,encryptRobloxRefreshToken,verifyUnlinkCommand,refreshRobloxUpdates,refreshWelcomeMemberStats,UNLINK_ROBLOX_COMMAND,nicknameBeforeRobloxLink,syncPublicRobloxAccounts,ensureStaffTicketTables,retryStaffTicketDeletions,staffTicketOpeningPayload,staffTicketPanelPayload,ensureStaffTicketPanel};\n";
 const fname=join(scratch,"fixture-worker.mjs");writeFileSync(fname,'const fetch=(...args)=>globalThis[Symbol.for("syndicate.test.fetch")](...args);\n'+tested);
 const bot=await import(pathToFileURL(fname));
 const guild="1563067666170646558",app="1563150574805983252",rolesChan="1564527127276290098",patchChan="1563199116182425690",welcomeChan="1564527128253436005";
@@ -749,4 +749,94 @@ test("the classic script panel is edited in place and read back without key inst
  assert.equal(message.components[0].components.length,3);
  assert.deepEqual(requests.at(-1),["GET","/channels/"+scriptChannel+"/messages/"+message.id]);
  const before=requests.length;await bot.syncExistingKeyAccessPanel(f.env);assert.equal(requests.length,before);
+});
+
+function purgeAction(amount=10,users=[],permissions="8192"){
+ return interaction(null,{type:2,member:{user:{id:member},roles:[],permissions},data:{name:"purge",type:1,options:[{name:"amount",type:4,value:amount},...users.map((value,index)=>({name:index?"user"+(index+1):"user",type:6,value}))]}});
+}
+function purgeFixture(pages,{failedIds=[]}={}){
+ const reads=[],deleted=[],bulk=[],failures=new Set(failedIds);
+ globalThis[fetchKey]=async(input,opts={})=>{
+  const u=new URL(input),method=opts.method||"GET",p=u.pathname.replace("/api/v10","");
+  if(p==="/channels/"+rolesChan+"/messages"&&method==="GET"){
+   reads.push(u.searchParams.get("before"));
+   return http(pages[reads.length-1]||[]);
+  }
+  if(p==="/channels/"+rolesChan+"/messages/bulk-delete"&&method==="POST"){
+   const ids=JSON.parse(opts.body).messages;bulk.push(ids);deleted.push(...ids);return http(null,204);
+  }
+  const prefix="/channels/"+rolesChan+"/messages/";
+  if(p.startsWith(prefix)&&method==="DELETE"){
+   const id=p.slice(prefix.length);if(failures.has(id))return http({code:50013},403);
+   deleted.push(id);return http(null,204);
+  }
+  throw Error("Unexpected purge call "+method+" "+p);
+ };
+ return {reads,deleted,bulk};
+}
+const purgeMessage=(id,author,age=0)=>({id:String(id),author:{id:author},timestamp:new Date(Date.now()-age).toISOString()});
+test("multi-user purge deletes a combined total across pages and never other authors",async()=>{
+ const f=await fixture();
+ const first=Array.from({length:100},(_,n)=>purgeMessage(8000+n,n===1||n===4?member:unrelated));
+ const second=[purgeMessage(7003,other),purgeMessage(7002,unrelated),purgeMessage(7001,member)];
+ const h=purgeFixture([first,second]);
+ const result=await (await bot.purgeMessages(purgeAction(4,[member,other]),f.env)).json();
+ assert.deepEqual(h.deleted,["8001","8004","7003","7001"]);
+ assert.deepEqual(h.reads,[null,"8099"]);assert.equal(h.bulk.length,1);
+ assert.match(result.data.content,/Deleted \*\*4\*\*/);
+ assert.ok(result.data.content.includes("<@"+member+">")&&result.data.content.includes("<@"+other+">"));
+ assert.deepEqual(result.data.allowed_mentions,{parse:[]});
+});
+test("purge keeps no-user and single-user behavior and de-duplicates selected users",async()=>{
+ const f=await fixture(),messages=[purgeMessage(1001,member),purgeMessage(1002,other),purgeMessage(1003,member)];
+ let h=purgeFixture([messages]);await bot.purgeMessages(purgeAction(2),f.env);assert.deepEqual(h.deleted,["1001","1002"]);
+ h=purgeFixture([messages]);await bot.purgeMessages(purgeAction(2,[member]),f.env);assert.deepEqual(h.deleted,["1001","1003"]);
+ h=purgeFixture([messages]);const r=await (await bot.purgeMessages(purgeAction(2,[member,member]),f.env)).json();
+ assert.deepEqual(h.deleted,["1001","1003"]);assert.equal(r.data.content.split("<@"+member+">").length,2);
+});
+test("any optional user slot can be used alone, including user10",async()=>{
+ const f=await fixture(),h=purgeFixture([[purgeMessage(1001,member),purgeMessage(1002,other)]]);
+ const i=purgeAction(1,[other]);i.data.options[1].name="user10";
+ await bot.purgeMessages(i,f.env);assert.deepEqual(h.deleted,["1002"]);
+});
+test("invalid users, amounts and unauthorized purge requests make no Discord requests",async()=>{
+ const f=await fixture(),h=purgeFixture([]);
+ const invalid=[purgeAction(1,[member],"0"),purgeAction(0,[member]),purgeAction(101,[member]),purgeAction(2,[member,"invalid"])];
+ const wrongType=purgeAction(1,[member]);wrongType.data.options[1].type=3;invalid.push(wrongType);
+ const wrongGuild=purgeAction(1,[member]);wrongGuild.guild_id=other;invalid.push(wrongGuild);
+ for(const i of invalid){const r=await (await bot.purgeMessages(i,f.env)).json();assert.equal(r.type,4);assert.doesNotMatch(r.data.content,/Deleted/);}
+ assert.deepEqual(h.reads,[]);assert.deepEqual(h.deleted,[]);
+});
+test("a filtered purge with no matches never falls back to deleting other messages",async()=>{
+ const f=await fixture(),h=purgeFixture([[purgeMessage(1001,unrelated)]]);
+ const r=await (await bot.purgeMessages(purgeAction(10,[member,other]),f.env)).json();
+ assert.match(r.data.content,/No messages from/);assert.deepEqual(h.deleted,[]);
+});
+test("selected older messages use individual deletion and report partial failures",async()=>{
+ const f=await fixture(),old=15*24*60*60*1000;
+ const h=purgeFixture([[purgeMessage(1001,member,old),purgeMessage(1002,other,old),purgeMessage(1003,unrelated,old)]],{failedIds:["1002"]});
+ const r=await (await bot.purgeMessages(purgeAction(2,[member,other]),f.env)).json();
+ assert.deepEqual(h.bulk,[]);assert.deepEqual(h.deleted,["1001"]);assert.match(r.data.content,/Deleted \*\*1\*\*/);assert.match(r.data.content,/1 message\(s\) could not/);
+});
+test("purge registration updates only existing purge definitions and verifies both scopes",async()=>{
+ const f=await fixture(),base="/applications/"+app;
+ const scopes=new Map([[base+"/commands",[{id:"101",type:1,name:"purge"},{id:"102",type:1,name:"other"}]],[base+"/guilds/"+guild+"/commands",[{id:"201",type:1,name:"purge"},{id:"202",type:1,name:"other"}]]]);
+ const calls=[];
+ globalThis[fetchKey]=async(input,opts={})=>{
+  const p=new URL(input).pathname.replace("/api/v10",""),method=opts.method||"GET";calls.push([method,p]);
+  for(const [scope,commands] of scopes){
+   if(p===scope&&method==="GET")return http(commands);
+   const c=commands.find(c=>p===scope+"/"+c.id);
+   if(c){if(method==="PATCH"){assert.equal(c.name,"purge");Object.assign(c,JSON.parse(opts.body));for(const o of c.options)if(o.required===false)delete o.required;}return http(c);}
+  }
+  throw Error("Unexpected command request "+method+" "+p);
+ };
+ await bot.verifyPurgeCommand(f.env);
+ assert.equal(calls.filter(([method])=>method==="PATCH").length,2);
+ for(const commands of scopes.values()){
+  assert.equal(commands[1].name,"other");assert.equal(commands[0].options.length,11);
+  assert.equal(commands[0].options.filter(o=>o.type===6).length,10);assert.equal(commands[0].default_member_permissions,"8192");
+ }
+ const record=f.sql.prepare("SELECT * FROM purge_command_state").get();assert.equal(record.last_error,null);assert.equal(JSON.parse(record.details).length,2);
+ const n=calls.length;await bot.verifyPurgeCommand(f.env);assert.equal(calls.length,n);
 });
