@@ -15,7 +15,7 @@ const key=publicKey.export({format:"der",type:"spki"}).subarray(-32).toString("h
 const tested=readFileSync(new URL("../src/index.js",import.meta.url),"utf8")
  .replaceAll(/import \{ (DurableObject|WorkerEntrypoint) \} from "cloudflare:workers";/g,(_,name)=>"class "+name+" {}")
  .replace(/const PUBLIC_KEY = "[a-f0-9]+";/,"const PUBLIC_KEY = "+JSON.stringify(key)+";")
- +"\nexport {maintainRobloxUsernameRoles,verifyAdminLinkCommand,ensureRobloxLinkTables,withRobloxMemberLock,maintainRobloxUnlinks,encryptRobloxRefreshToken,verifyUnlinkCommand,refreshRobloxUpdates,refreshWelcomeMemberStats,UNLINK_ROBLOX_COMMAND,nicknameBeforeRobloxLink,syncPublicRobloxAccounts,ensureStaffTicketTables,retryStaffTicketDeletions,staffTicketOpeningPayload,staffTicketPanelPayload,ensureStaffTicketPanel};\n";
+ +"\nexport {retirePurchaseFlow,maintainRobloxUsernameRoles,verifyAdminLinkCommand,ensureRobloxLinkTables,withRobloxMemberLock,maintainRobloxUnlinks,encryptRobloxRefreshToken,verifyUnlinkCommand,refreshRobloxUpdates,refreshWelcomeMemberStats,UNLINK_ROBLOX_COMMAND,nicknameBeforeRobloxLink,syncPublicRobloxAccounts,ensureStaffTicketTables,retryStaffTicketDeletions,staffTicketOpeningPayload,staffTicketPanelPayload,ensureStaffTicketPanel};\n";
 const fname=join(scratch,"fixture-worker.mjs");writeFileSync(fname,'const fetch=(...args)=>globalThis[Symbol.for("syndicate.test.fetch")](...args);\n'+tested);
 const bot=await import(pathToFileURL(fname));
 const guild="1563067666170646558",app="1563150574805983252",rolesChan="1564527127276290098",patchChan="1563199116182425690",welcomeChan="1564527128253436005";
@@ -326,7 +326,9 @@ test("member-facing introduction, birthdays, club events and staff entry control
   const data=await invoke(f,interaction(fid));assert.equal(data.type,t,fid);
  }
  const log=f.sql.prepare("SELECT * FROM community_intro_button_results").all();assert.equal(log.length,7);assert.ok(log.every(l=>l.response_type===4||l.response_type===9));
- for(const v of ["acid","bunker","dual"])assert.equal((await invoke(f,interaction("club_event_create:"+v,{channel_id:"1564527132720234556"}))).type,9);
+ const eventChannel={channel_id:"1564527132720234556"};
+ const prompt=await invoke(f,interaction("club_event_create",eventChannel));assert.equal(prompt.type,4);
+ for(const choice of ["yes","no"])assert.equal((await invoke(f,interaction("club_event_bunker:"+choice,eventChannel))).type,9);
  f.sql.exec("CREATE TABLE staff_ticket_panel_state(id INTEGER,staff_role_ids_json TEXT,staff_user_ids_json TEXT); INSERT INTO staff_ticket_panel_state VALUES(1,'[]','[]');");
  const c="1576809253623046400";const denied=await invoke(f,interaction("staff_ticket_panel_open",{channel_id:c}));assert.match(denied.data.content,/Only staff/);
  const allowed=await invoke(f,interaction("staff_ticket_panel_open",{channel_id:c,member:{user:{id:other},permissions:"8",roles:[]}}));assert.equal(allowed.data.components[0].components[0].type,5);
@@ -602,18 +604,39 @@ test("a lost delete receipt recovers from Unknown Channel and an unrelated 404 n
  f.sql.exec("UPDATE staff_ticket_deletions SET retry_at=0");await bot.retryStaffTicketDeletions(f.env);
  assert.deepEqual(f.calls.at(-1),["GET",ticketId]);assert.equal(count(f.sql,"staff_ticket_deletions"),0);assert.equal(count(f.sql,"staff_support_tickets"),0);
 });
-test("a moderator cannot use the premium slash command in a registered staff ticket even if its topic changed",async()=>{
- const f=await staffFixture();f.record();f.channels.get(ticketId).topic="Private premium access request for Discord user "+member;
- const cmd=interaction(null,{type:2,channel_id:ticketId,member:{user:{id:other},permissions:"8192"},data:{type:1,name:"close"}});
- await invoke(f,cmd);assert.match(textOf(f),/administrator.*Close Ticket/);assert.deepEqual(f.calls,[]);assert.ok(f.channels.has(ticketId));
+test("retired purchase commands and old free-key controls cannot issue keys, take payments or remove staff tickets",async()=>{
+ const f=await staffFixture();f.record();
+ for(const name of ["close","payment","verified"]){
+  const cmd=interaction(null,{type:2,channel_id:ticketId,member:{user:{id:other},permissions:"8"},data:{type:1,name}});
+  assert.match((await invoke(f,cmd)).data.content,/retired/);
+ }
+ for(const [type,action] of [[3,"syndicate_free_generate"],[5,"syndicate_free_modal"],[3,"syndicate_premium_ticket"],[3,"syndicate_premium_payment_select"],[3,"syndicate_premium_ticket_confirm_close"]]){
+  assert.match((await invoke(f,interaction(action,{type,channel_id:ticketId}))).data.content,/retired/);
+ }
+ assert.deepEqual(f.calls,[]);assert.ok(f.channels.has(ticketId));
 });
-test("the premium close command handles Discord's returned channel object",async()=>{
- const f=await staffFixture();
- const cmd=()=>interaction(null,{type:2,channel_id:ticketId,member:{user:{id:other},permissions:"8192"},data:{type:1,name:"close"}});
- await invoke(f,cmd());
- f.sql.prepare("INSERT INTO premium_support_tickets VALUES(?,?,'open',?,NULL)").run(member,ticketId,"2026-11-30");
- f.channels.set(ticketId,{id:ticketId,type:0,guild_id:guild});
- await invoke(f,cmd());assert.match(textOf(f),/Ticket closed/);assert.equal(count(f.sql,"premium_support_tickets"),0);assert.ok(!f.channels.has(ticketId));
+test("purchase retirement checks bot ownership, deletes only purchase channels and preserves unrelated commands",async()=>{
+ const f=await staffFixture();f.record();
+ const old="1564527144330334258",kept="1563145457910153319",purchase="800000000000000099";
+ const commands=["close","payment","verified","purge","role","link-roblox","unlink-roblox","link-member-roblox","birthday","extra"].map((name,n)=>({id:String(100+n),name,type:1}));
+ const channels=new Map([[kept,{id:kept,type:0}],[old,{id:old,type:0,name:"📜・script"}],[ticketId,{id:ticketId,type:0}],[purchase,{id:purchase,type:0,name:"premium-test",topic:"Private premium access request for Discord user "+member}]]);
+ f.sql.exec("CREATE TABLE premium_support_tickets(channel_id TEXT,discord_user_id TEXT)");
+ f.sql.prepare("INSERT INTO premium_support_tickets VALUES(?,?)").run(purchase,member);
+ let owner="wrong";
+ globalThis[fetchKey]=async(input,opts={})=>{
+  const path=new URL(input).pathname.slice("/api/v10".length),method=opts.method||"GET";
+  if(path==="/guilds/"+guild+"/channels")return http([...channels.values()]);
+  if(path==="/applications/"+app+"/commands")return http([]);
+  if(path==="/applications/"+app+"/guilds/"+guild+"/commands")return http(commands);
+  if(path.includes("/commands/")&&method==="DELETE"){const idx=commands.findIndex(c=>path.endsWith("/"+c.id));assert.ok(idx>=0);commands.splice(idx,1);return http(null,204);}
+  if(path.startsWith("/channels/"+old+"/messages/"))return http({author:{id:owner},components:[{components:[{custom_id:"syndicate_free_generate"}]}]});
+  if(method==="DELETE"&&path.startsWith("/channels/")){const id=path.split("/").pop();assert.ok([old,purchase].includes(id));channels.delete(id);return http({id});}
+  throw Error("Unexpected retirement operation "+method+" "+path);
+ };
+ await assert.rejects(bot.retirePurchaseFlow(f.env),/identity mismatch/);assert.equal(channels.size,4);
+ owner=app;f.sql.exec("UPDATE purchase_retirement SET lease_until=0");await bot.retirePurchaseFlow(f.env);await bot.retirePurchaseFlow(f.env);
+ assert.deepEqual([...channels.keys()],[kept,ticketId]);assert.ok(commands.some(c=>c.name==="extra"));assert.ok(!commands.some(c=>["close","verified","payment"].includes(c.name)));
+ assert.equal(count(f.sql,"premium_support_tickets"),0);assert.equal(count(f.sql,"staff_support_tickets"),1);
 });
 test("the staff panel is edited in place and its new guidance is verified from Discord",async()=>{
  const f=await staffFixture(),parent="800000000000000005",mid="800000000000000006";

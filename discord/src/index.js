@@ -866,35 +866,6 @@ const ROLE_COMMAND = Object.freeze({
   {type:3,name:"role",description:"Search the available roles",required:true,autocomplete:true}
  ]
 });
-const CLOSE_COMMAND = Object.freeze({
- name:"close",
- description:"Close this premium support ticket",
- type:1,
- dm_permission:false,
- default_member_permissions:"8192"
-});
-const VERIFIED_COMMAND = Object.freeze({
- name:"verified",
- description:"Give the premium role to the member in this ticket",
- type:1,
- dm_permission:false,
- default_member_permissions:"268435456"
-});
-const PAYMENT_COMMAND = Object.freeze({
- name:"payment",
- description:"Post a Premium payment option in this ticket",
- type:1,
- dm_permission:false,
- default_member_permissions:"268435456",
- options:[{type:3,name:"method",description:"Choose the payment method",required:true,choices:[
-  {name:"Cash App",value:"cash_app"},
-  {name:"PayPal",value:"paypal"},
-  {name:"Bitcoin",value:"bitcoin"},
-  {name:"Apple Pay",value:"apple_pay"}
- ]}]
-});
-
-
 const ROBLOX_ACHIEVEMENT_ROLES = Object.freeze([
  {key:"badge_347118512651055",kind:"badge",source_id:"347118512651055",name:"Yard Rookie",emoji:"🎉",color:0x76539A},
  {key:"badge_4493384153488115",kind:"badge",source_id:"4493384153488115",name:"Bid Starter",emoji:"🔨",color:0x76539A},
@@ -1648,7 +1619,7 @@ const isAdmin = i => String(i.member?.user?.id||i.user?.id||"")===OWNER_DISCORD_
 // No administrator bypass: lifetime generation requires this exact Premium role.
 const hasPremiumRole = i => i.guild_id===GUILD_ID && Array.isArray(i.member?.roles)
  && i.member.roles.includes(PREMIUM_ROLE_ID);
-const premiumRequired = () => reply("🔒 You need the **Premium** role to generate a lifetime key. You can use the Free Access panel for a 24-hour key.");
+const premiumRequired = () => reply("This account does not have access to lifetime key generation.");
 async function audit(env,kind,uid) {
  try {await env.DB.prepare("INSERT INTO auth_events(roblox_user_id,event_type,created_at) VALUES(?,?,?)").bind(uid||null,kind,new Date().toISOString()).run()}catch(e){console.error("audit",e)}
 }
@@ -1866,135 +1837,6 @@ function confirmOwnRevoke(){
  return new Response(JSON.stringify({type:4,data:{flags:64,content:"⚠️ **Revoke your Syndicate Hub key?** This will disable your current key and stop the hub at its next verification check. This only affects the key issued to your Discord account.",components:[{type:1,components:[{type:2,style:4,label:"Yes, Revoke My Key",custom_id:"syndicate_confirm_self_revoke"},{type:2,style:2,label:"Cancel",custom_id:"syndicate_cancel_self_revoke"}]}],allowed_mentions:{parse:[]}}}),{headers:{"content-type":"application/json"}});
 }
 function modal(i){if(!hasPremiumRole(i))return premiumRequired();return new Response(JSON.stringify({type:9,data:{custom_id:"syndicate_key_modal",title:"Generate Syndicate Hub Key",components:[{type:1,components:[{type:4,custom_id:"roblox_id",label:"Roblox Username or User ID",style:1,min_length:1,max_length:20,required:true,placeholder:"Username (not display name) or numeric ID"}]}]}}),{headers:{"content-type":"application/json"}})}
-const PREMIUM_PAYMENT_OPTIONS=[
- {label:"Cash App",value:"cash_app"},
- {label:"PayPal",value:"paypal"},
- {label:"Apple Pay",value:"apple_pay"},
- {label:"Bitcoin",value:"bitcoin"}
-];
-async function ensurePremiumSupportTables(env){
- await env.DB.prepare("CREATE TABLE IF NOT EXISTS premium_support_tickets(discord_user_id TEXT PRIMARY KEY,channel_id TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,payment_method TEXT)").run();
- const columns=await env.DB.prepare("PRAGMA table_info(premium_support_tickets)").all();
- if(!(columns.results||[]).some(column=>column.name==="payment_method"))await env.DB.prepare("ALTER TABLE premium_support_tickets ADD COLUMN payment_method TEXT").run();
-}
-function ticketOpeningPayload(userId,paymentMethod){
- const method=PREMIUM_PAYMENT_OPTIONS.find(option=>option.value===paymentMethod);
- const description="$10 · Lifetime Premium\n\n"+(method?"Payment option: **"+method.label+"**\n\n":"Choose a payment option below.\n\n")+"A staff member will be with you shortly.";
- return {
-  content:"<@"+userId+">",
-  embeds:[{title:"Premium Pricing",description,color:0x9B72CF}],
-  components:[
-   {type:1,components:[{type:3,custom_id:"syndicate_premium_payment_select",placeholder:"Choose a payment option",min_values:1,max_values:1,options:PREMIUM_PAYMENT_OPTIONS}]},
-   {type:1,components:[{type:2,style:2,label:"Close Ticket",custom_id:"syndicate_premium_ticket_close"}]}
-  ],
-  allowed_mentions:{users:[userId]}
- };
-}
-async function createPremiumTicket(i,env){
- const user=i.member?.user;
- const userId=user?.id;
- if(!userId)return reply("I couldn't identify your Discord account.");
- await ensurePremiumSupportTables(env);
- await env.DB.prepare("CREATE TABLE IF NOT EXISTS premium_ticket_locks(discord_user_id TEXT PRIMARY KEY,lease_until INTEGER NOT NULL)").run();
- const now=Date.now();
- const locked=await env.DB.prepare("INSERT INTO premium_ticket_locks(discord_user_id,lease_until) VALUES(?,?) ON CONFLICT(discord_user_id) DO UPDATE SET lease_until=excluded.lease_until WHERE premium_ticket_locks.lease_until<=?").bind(userId,now+60000,now).run();
- if(!locked.meta?.changes)return reply("Your premium request is already being set up. Try again in a moment.");
- try{
-  const existing=await env.DB.prepare("SELECT channel_id FROM premium_support_tickets WHERE discord_user_id=? AND status='open'").bind(userId).first();
-  if(existing){
-   const current=await discordApi(env,"/channels/"+existing.channel_id);
-   if(current.status===200)return reply("You already have an open premium request: <#"+existing.channel_id+">");
-   if(current.status!==404)throw Error("Could not check your existing premium request: "+current.status);
-   await env.DB.prepare("DELETE FROM premium_support_tickets WHERE discord_user_id=?").bind(userId).run();
-  }
-  const channels=await discordApi(env,"/guilds/"+GUILD_ID+"/channels");
-  if(channels.status!==200||!Array.isArray(channels.data))throw Error("Could not list server channels: "+channels.status);
-  const categories=channels.data.filter(c=>c.type===4&&/(staff|support|ticket)/i.test(c.name||""));
-  const parent=categories.length===1?categories[0]:null;
-  const me=await discordApi(env,"/users/@me");
-  if(me.status!==200||!me.data?.id)throw Error("Could not verify the bot account.");
-  const VIEW=1024, SEND=2048, HISTORY=65536, ATTACH=32768;
-  const allow=String(VIEW|SEND|HISTORY|ATTACH);
-  const channelBody={
-   name:"premium-"+String(user.username||"member").toLowerCase().replace(/[^a-z0-9-]/g,"-").replace(/-+/g,"-").replace(/^-|-$/g,"").slice(0,65),
-   type:0,topic:"Private premium access request for Discord user "+userId,
-   ...(parent?{parent_id:parent.id}:{}),
-   permission_overwrites:[
-    {id:GUILD_ID,type:0,allow:"0",deny:String(VIEW)},
-    {id:userId,type:1,allow,deny:"0"},
-    {id:me.data.id,type:1,allow,deny:"0"}
-   ]
-  };
-  const created=await discordApi(env,"/guilds/"+GUILD_ID+"/channels","POST",channelBody);
-  if(created.status!==201||!created.data?.id)throw Error("Could not create the private premium request channel: "+created.status);
-  const channelId=created.data.id;
-  try{
-   const intro=await discordApi(env,"/channels/"+channelId+"/messages","POST",ticketOpeningPayload(userId,null));
-   if(![200,201].includes(intro.status))throw Error("Ticket channel was created, but its opening message failed: "+intro.status);
-   await env.DB.prepare("INSERT INTO premium_support_tickets(discord_user_id,channel_id,status,created_at,payment_method) VALUES(?,?,'open',?,NULL) ON CONFLICT(discord_user_id) DO UPDATE SET channel_id=excluded.channel_id,status='open',created_at=excluded.created_at,payment_method=NULL").bind(userId,channelId,new Date().toISOString()).run();
-  }catch(e){
-   await discordApi(env,"/channels/"+channelId,"DELETE");
-   throw e;
-  }
-  return reply("Your private premium request is ready: <#"+channelId+">");
- }finally{
-  await env.DB.prepare("DELETE FROM premium_ticket_locks WHERE discord_user_id=?").bind(userId).run();
- }
-}
-async function selectPremiumPayment(i,env){
- const userId=i.member?.user?.id,channelId=i.channel_id;
- const value=i.data?.values?.[0];
- const option=PREMIUM_PAYMENT_OPTIONS.find(item=>item.value===value);
- if(!userId||!channelId||!option)return reply("Choose a payment option from this ticket.");
- await ensurePremiumSupportTables(env);
- const ticket=await env.DB.prepare("SELECT discord_user_id,status FROM premium_support_tickets WHERE channel_id=?").bind(channelId).first();
- if(!ticket||ticket.status!=="open")return reply("This ticket is no longer active.");
- if(ticket.discord_user_id!==userId)return reply("Only the person who opened this ticket can choose the payment option.");
- await env.DB.prepare("UPDATE premium_support_tickets SET payment_method=? WHERE channel_id=? AND status='open'").bind(option.value,channelId).run();
- return discordResponse({type:7,data:ticketOpeningPayload(userId,option.value)});
-}
-function confirmPremiumTicketClose(){
- return {type:4,data:{flags:64,content:"Close this ticket?",components:[{type:1,components:[{type:2,style:4,label:"Close Ticket",custom_id:"syndicate_premium_ticket_confirm_close"},{type:2,style:2,label:"Keep Open",custom_id:"syndicate_premium_ticket_cancel_close"}]}]}};
-}
-async function archivePremiumTicket(i,env){
- const userId=i.member?.user?.id,channelId=i.channel_id;
- if(!userId||!channelId)return reply("I couldn't identify this ticket.");
- await ensurePremiumSupportTables(env);
- const ticket=await env.DB.prepare("SELECT discord_user_id,status FROM premium_support_tickets WHERE channel_id=?").bind(channelId).first();
- const channel=await discordApi(env,"/channels/"+channelId);
- if(channel.status!==200||channel.data?.guild_id!==GUILD_ID)return reply("This channel isn't an open premium ticket.");
- const ownerId=ticket?.discord_user_id||String(channel.data.topic||"").match(/^Private premium access request for Discord user ([1-9][0-9]{14,21})$/)?.[1];
- if(!ownerId)return reply("This channel isn't a premium ticket.");
- if(ownerId!==userId&&!hasManageMessages(i))return reply("Only the ticket owner or a moderator can close this ticket.");
- if(ticket?.status==="closed")return reply("Ticket already closed.");
- const denied=await discordApi(env,"/channels/"+channelId+"/permissions/"+ownerId,"PUT",{type:1,allow:"0",deny:"3072"});
- if(denied.status!==204)throw Error("Could not lock the closed ticket: "+denied.status);
- const closedName=("closed-"+String(channel.data.name||"premium-ticket").replace(/^closed-/,"")).slice(0,100);
- const renamed=await discordApi(env,"/channels/"+channelId,"PATCH",{name:closedName});
- if(renamed.status!==200)throw Error("Ticket was locked but could not be marked closed: "+renamed.status);
- await env.DB.prepare("UPDATE premium_support_tickets SET status='closed' WHERE channel_id=?").bind(channelId).run();
- return reply("Ticket closed.");
-}
-async function deletePremiumTicket(i,env){
- const userId=i.member?.user?.id,channelId=i.channel_id;
- if(!userId||!channelId)return reply("I couldn't identify this ticket.");
- if(!hasManageMessages(i))return reply("Only moderators can use /close.");
- await ensurePremiumSupportTables(env);
- const ticket=await env.DB.prepare("SELECT discord_user_id FROM premium_support_tickets WHERE channel_id=?").bind(channelId).first();
- if(!ticket){
-  await ensureStaffTicketTables(env);
-  if(await env.DB.prepare("SELECT 1 FROM staff_support_tickets WHERE channel_id=?").bind(channelId).first())return reply("A server administrator can delete this staff ticket with its **Close Ticket** button.");
- }
- const channel=await discordApi(env,"/channels/"+channelId);
- if(channel.status!==200||channel.data?.guild_id!==GUILD_ID)return reply("This channel isn't a premium ticket.");
- const ownerMatch=String(channel.data.topic||"").match(/^Private premium access request for Discord user ([1-9][0-9]{14,21})$/);
- if(!ticket&&!ownerMatch)return reply("This channel isn't a premium ticket.");
- const deleted=await discordApi(env,"/channels/"+channelId,"DELETE");
- if(!(deleted.status===200&&deleted.data?.id===channelId)&&deleted.status!==204&&!(deleted.status===404&&deleted.data?.code===10003))throw Error("Could not delete this ticket: "+deleted.status);
- await env.DB.prepare("DELETE FROM premium_support_tickets WHERE channel_id=?").bind(channelId).run();
- return reply("Ticket closed.");
-}
-
 const STAFF_TICKET_ALLOW = 1024n | 2048n | 32768n | 65536n;
 const STAFF_TICKET_MODERATOR_MASK = 8n | 16n | 2n | 4n | 32n | 8192n | 268435456n | (1n << 40n);
 
@@ -2263,8 +2105,8 @@ function keyAccessPanelPayload(){
  return {
   "embeds": [
     {
-      "title": "Syndicate Hub • Premium",
-      "description": "Lifetime access for Premium members.\n\nUse **Get Key** to create your key or retrieve your existing one. Your key is shown privately.\n\nSee the current script features in <#1564527153108750366>.",
+      "title": "Syndicate Hub • Keys",
+      "description": "Your key is shown privately. Use **Revoke Key** to disable it.",
       "color": 8414381
     }
   ],
@@ -2301,10 +2143,10 @@ function keyAccessPanelPayload(){
 // Upgrade the existing bot-owned lifetime panel once, without posting duplicates.
 async function syncExistingKeyAccessPanel(env){
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS key_access_panel_layout(id INTEGER PRIMARY KEY CHECK(id=1),revision TEXT NOT NULL,status TEXT NOT NULL,channel_id TEXT,message_id TEXT,checked_at TEXT NOT NULL)").run();
- const revision="premium-features-ticket-v8-remove-premium-button";
+ const revision="keys-panel-retire-purchases-v1";
  const current=await env.DB.prepare("SELECT revision,status,channel_id,message_id FROM key_access_panel_layout WHERE id=1").first();
  if(current?.revision===revision&&current.status==="updated")return;
- const channelName="💎・premium-script";
+ const channelName="📜・script";
  const renamed=await discordApi(env,"/channels/1563145457910153319","PATCH",{name:channelName});
  if(renamed.status!==200||renamed.data?.name!==channelName)throw Error("Premium script channel rename failed: "+renamed.status);
  const panelId = current?.message_id;
@@ -3354,63 +3196,6 @@ async function backfillMemberRoles(env){
 
 
 const FREE_PANEL_CHANNEL="1564527144330334258";
-function freeModal(){return new Response(JSON.stringify({type:9,data:{custom_id:"syndicate_free_modal",title:"Get 24-Hour Free Key",components:[{type:1,components:[{type:4,custom_id:"roblox_id",label:"Roblox Username or User ID",style:1,min_length:1,max_length:20,required:true}]}]}}),{headers:{"content-type":"application/json"}})}
-async function freeAccessKey(i,env,input,ctx){
- const did=i.member?.user?.id;
- if(!did)return reply("Discord account unavailable.");
- let account;
- try{account=await resolveRobloxAccount(String(input||""))}catch(e){console.error("Free Roblox lookup",e);return reply("Roblox lookup unavailable. Enter your numeric Roblox User ID instead.")}
- if(!account)return reply("Roblox account not found. Use username (not display name) or numeric ID.");
- const rid=account.id,now=new Date().toISOString();
- const owner=await env.DB.prepare("SELECT d.discord_user_id,d.guild_id FROM member_keys m LEFT JOIN discord_key_issuance d ON d.key_hash=m.key_hash WHERE m.user_id=? AND m.revoked=0 AND (m.expires_at IS NULL OR m.expires_at>?) LIMIT 1").bind(rid,now).first();
- if(owner){
-  if(owner.discord_user_id===did&&owner.guild_id===GUILD_ID)return viewKey(i,env);
-  return reply(owner.discord_user_id===did?"You already have an active key. Use Get Key to retrieve it.":"An active key already exists for that Roblox account.");
- }
- const active=await env.DB.prepare("SELECT m.user_id FROM discord_key_issuance d JOIN member_keys m ON m.key_hash=d.key_hash WHERE d.discord_user_id=? AND d.guild_id=? AND m.revoked=0 AND (m.expires_at IS NULL OR m.expires_at>?) LIMIT 1").bind(did,GUILD_ID,now).first();
- if(active)return reply("You already have an active key for Roblox ID "+active.user_id+". Use Get Key.");
- const bytes=crypto.getRandomValues(new Uint8Array(16));
- const hex=[...bytes].map(x=>x.toString(16).padStart(2,"0").toUpperCase()).join("");
- const key="SYND-"+hex.match(/.{8}/g).join("-");
- let digest;
- try{digest=await env.KEY_ISSUER.hashKey(key)}catch(e){console.error("key issuer hash",String(e));return reply("The key service is unavailable, so no key was created. Please try again shortly.")}
- const expires=new Date(Date.now()+86400000).toISOString();
- const secured=await encryptKey(env,key);
- try{await env.DB.batch([
- env.DB.prepare("INSERT INTO member_keys(key_hash,key_prefix,user_id,expires_at,revoked,created_at) VALUES(?,?,?,?,0,?)").bind(digest,key.slice(0,13),rid,expires,now),
- env.DB.prepare("INSERT INTO discord_key_issuance(discord_user_id,guild_id,roblox_user_id,key_hash,issued_at,expires_at) VALUES(?,?,?,?,?,?)").bind(did,GUILD_ID,rid,digest,now,expires),
- env.DB.prepare("INSERT INTO discord_key_vault(key_hash,cipher,iv,created_at) VALUES(?,?,?,?)").bind(digest,secured.cipher,secured.iv,now)
- ])}catch(e){console.error("free issue",e);return reply("Could not issue your key. Please try again.")}
- ctx.waitUntil(Promise.allSettled([ensureMemberIdRole(env,did,rid),audit(env,"free_key_issued",rid),discordLog(env,"KEY_LOG_CHANNEL_ID","Free 24-hour key issued • Discord <@"+did+"> • Roblox "+rid)]));
- return reply("🔑 **Syndicate Hub Free Key (24 Hours)**\nRoblox ID: "+rid+"\nTime remaining: "+keyRemaining(expires)+"\nExpires: <t:"+Math.floor(Date.parse(expires)/1000)+":F>\n**Copy:**\n"+String.fromCharCode(96,96,96)+"text\n"+key+"\n"+String.fromCharCode(96,96,96)+"\nMobile: "+String.fromCharCode(96)+key+String.fromCharCode(96)+"\nRequest another free key after expiration.");
-}
-async function postFreePanel(env){
- await env.DB.prepare("CREATE TABLE IF NOT EXISTS syndicate_free_panel(id INTEGER PRIMARY KEY CHECK(id=1),message_id TEXT NOT NULL,created_at TEXT NOT NULL)").run();
- await env.DB.prepare("CREATE TABLE IF NOT EXISTS syndicate_free_panel_layout(id INTEGER PRIMARY KEY CHECK(id=1),revision TEXT NOT NULL,message_id TEXT NOT NULL,channel_name TEXT NOT NULL,updated_at TEXT NOT NULL)").run();
- const revision="free-features-ticket-v3";
- const current=await env.DB.prepare("SELECT revision FROM syndicate_free_panel_layout WHERE id=1").first();
- if(current?.revision===revision)return;
- const exists=await env.DB.prepare("SELECT message_id FROM syndicate_free_panel WHERE id=1").first();
- const payload={"embeds":[{"title":"Syndicate Hub • Free Access","description":"Free access for 24 hours.\n\nUse **Get Key** to create your key or retrieve your existing one. Your key is shown privately.\n\nYou can request a new key after yours expires.\n\nSee the current script features in <#1564527153108750366>.","color":8414381}],"components":[{"type":1,"components":[{"type":2,"style":1,"label":"Get Key","custom_id":"syndicate_free_generate"},{"type":2,"style":2,"label":"Get Script","custom_id":"syndicate_get_script"},{"type":2,"style":2,"label":"Revoke Key","custom_id":"syndicate_revoke_own_key"},{"type":2,"style":3,"label":"Get Premium","custom_id":"syndicate_premium_ticket"}]}],"allowed_mentions":{"parse":[]}};
- let result;
- if(exists){
-  result=await discordApi(env,"/channels/"+FREE_PANEL_CHANNEL+"/messages/"+exists.message_id,"PATCH",payload);
-  if(result.status!==200&&result.status!==404)throw Error("Free panel edit failed: "+result.status);
- }
- if(!exists||result.status===404){
-  result=await discordApi(env,"/channels/"+FREE_PANEL_CHANNEL+"/messages","POST",payload);
-  if(result.status!==200&&result.status!==201)throw Error("Free panel post failed: "+result.status);
- }
- if(!result.data?.id)throw Error("Free panel message ID unavailable");
- await env.DB.prepare("INSERT INTO syndicate_free_panel(id,message_id,created_at) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET message_id=excluded.message_id").bind(result.data.id,new Date().toISOString()).run();
- const channelName="📜・script";
- const channel=await discordApi(env,"/channels/"+FREE_PANEL_CHANNEL,"PATCH",{name:channelName});
- if(channel.status!==200||channel.data?.name!==channelName)throw Error("Script channel rename failed: "+channel.status);
- await env.DB.prepare("INSERT INTO syndicate_free_panel_layout(id,revision,message_id,channel_name,updated_at) VALUES(1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,message_id=excluded.message_id,channel_name=excluded.channel_name,updated_at=excluded.updated_at").bind(revision,result.data.id,channel.data.name,new Date().toISOString()).run();
-}
-
-
-
 const PLATFORM_CHANNEL = "1564527127276290098";
 const PLATFORM_CHOICES = Object.freeze([
  {key:"ios",name:"iOS",emoji:"🍎",color:0xB48AE0},
@@ -3615,111 +3400,6 @@ async function roleAssignmentContext(env){
  const botPosition=Math.max(0,...(member.roles||[]).map(id=>positions.get(id)||0));
  return {roles,botPosition};
 }
-async function verifyTicketMember(i,env){
- if(!hasManageRoles(i))return reply("⛔ You need Manage Roles permission to use /verified.");
- const channelId=i.channel_id;
- if(!channelId)return reply("Use /verified inside the member's premium ticket.");
- await ensurePremiumSupportTables(env);
- const ticket=await env.DB.prepare("SELECT discord_user_id,status FROM premium_support_tickets WHERE channel_id=?").bind(channelId).first();
- if(!ticket||ticket.status!=="open")return reply("Use /verified inside an open premium ticket.");
- const memberId=ticket.discord_user_id;
- const member=await discordApi(env,"/guilds/"+GUILD_ID+"/members/"+memberId);
- if(member.status!==200)return reply("The ticket owner is no longer in the server.");
- let context;
- try{context=await roleAssignmentContext(env)}catch(e){console.error("verified role setup",String(e));return reply("I couldn't check the role setup. Check that I have Manage Roles permission.");}
- const vip=context.roles.find(role=>role.id===VIP_ROLE_ID);
- const premium=context.roles.find(role=>role.id===PREMIUM_ROLE_ID);
- const canManage=role=>role&&!role.managed&&(BigInt(role.permissions||"0")&8n)===0n&&Number(role.position)<context.botPosition;
- if(!canManage(vip)||!canManage(premium))return reply("I can't manage the VIP or Premium role. Check that both are below my highest role and aren't administrator or integration-managed roles.");
- const currentRoles=Array.isArray(member.data?.roles)?member.data.roles:[];
- const alreadyPremium=currentRoles.includes(PREMIUM_ROLE_ID);
- const hasVip=currentRoles.includes(VIP_ROLE_ID);
- if(alreadyPremium&&!hasVip)return reply("That member is already verified.");
- if(!alreadyPremium){
-  const added=await discordApi(env,"/guilds/"+GUILD_ID+"/members/"+memberId+"/roles/"+PREMIUM_ROLE_ID,"PUT");
-  if(added.status!==204)return reply("I couldn't add the Premium role. Check my Manage Roles permission and role position.");
- }
- if(hasVip){
-  const removed=await discordApi(env,"/guilds/"+GUILD_ID+"/members/"+memberId+"/roles/"+VIP_ROLE_ID,"DELETE");
-  if(removed.status!==204){
-   if(!alreadyPremium){
-    const rollback=await discordApi(env,"/guilds/"+GUILD_ID+"/members/"+memberId+"/roles/"+PREMIUM_ROLE_ID,"DELETE");
-    if(rollback.status!==204)console.error("verified role rollback",rollback.status,memberId);
-   }
-   return reply("I couldn't remove the VIP role, so the role change was rolled back where possible.");
-  }
- }
- return {
-  type:4,
-  data:{
-   embeds:[{
-    title:"Welcome to Premium",
-    description:"Congratulations <@"+memberId+">, you’re now a Premium member!\n\nThank you for your contribution. You now have access to <#1563145457910153319>.",
-    color:0x9B72CF,
-    footer:{text:"Syndicate Hub • Premium access"}
-   }],
-   allowed_mentions:{users:[memberId]}
-  }
- };
-}
-async function sendPremiumPaymentLink(i,env){
- if(!hasManageRoles(i))return reply("⛔ You need Manage Roles permission to use /payment.");
- const channelId=i.channel_id;
- if(!channelId)return reply("Use /payment inside the member's premium ticket.");
- await ensurePremiumSupportTables(env);
- const ticket=await env.DB.prepare("SELECT discord_user_id,status FROM premium_support_tickets WHERE channel_id=?").bind(channelId).first();
- if(!ticket||ticket.status!=="open")return reply("Use /payment inside an open premium ticket.");
- const method=String(interactionOption(i,"method")?.value||"");
- const cashAppLink="https://cash.app/pay/link/5naenms2";
- const methods={
-  cash_app:{name:"Cash App",link:cashAppLink,button:"Pay $10 with Cash App",note:""},
-  paypal:{name:"PayPal",link:"https://www.paypal.me/ThatOneThing91/10",button:"Pay $10 with PayPal",note:""},
- }
- if(method==="bitcoin"){
-  const posted=await discordApi(env,"/channels/"+channelId+"/messages","POST",{
-   content:"<@"+ticket.discord_user_id+">",
-   embeds:[{
-    title:"Bitcoin Payment · $10",
-    description:"Send $10 worth of Bitcoin on the Bitcoin network. After paying, reply here so staff can confirm your payment.",
-    fields:[
-     {name:"Bitcoin Address",value:"`3LxMtojegenRhbhJ4Y4aPCzHJ8ckzwWxVd`",inline:false},
-     {name:"Bitcoin Address",value:"```\n3LxMtojegenRhbhJ4Y4aPCzHJ8ckzwWxVd\n```",inline:false}
-    ],
-    color:0x9B72CF
-   }],
-   allowed_mentions:{users:[ticket.discord_user_id]}
-  });
-  if(![200,201].includes(posted.status))return reply("I couldn't post the Bitcoin address. Check the bot's permissions in this ticket.");
-  return reply("Bitcoin payment details posted in this ticket.");
- }
- if(method==="apple_pay"){
-  const posted=await discordApi(env,"/channels/"+channelId+"/messages","POST",{
-   content:"<@"+ticket.discord_user_id+">",
-   embeds:[{
-    title:"Apple Cash Payment · $10",
-    description:"Before paying, text **260-827-7610** to confirm it’s the right account and avoid sending money to the wrong person.\n\nAfter paying, reply here so a staff member can confirm.",
-    color:0x9B72CF
-   }],
-   allowed_mentions:{users:[ticket.discord_user_id]}
-  });
-  if(![200,201].includes(posted.status))return reply("I couldn't post the Apple Cash details. Check the bot's permissions in this ticket.");
-  return reply("Apple Cash payment details posted in this ticket.");
- }
- const payment=methods[method];
- if(!payment)return reply("Choose a payment method.");
- const posted=await discordApi(env,"/channels/"+channelId+"/messages","POST",{
-  content:"<@"+ticket.discord_user_id+">",
-  embeds:[{
-   title:"Premium Payment · $10",
-   description:"Send $10 for lifetime Premium using "+payment.name+". "+(payment.note?payment.note+" ":"")+"\n\n[Open payment link]("+payment.link+")\n\nAfter paying, reply here so staff can confirm your payment.",
-   color:0x9B72CF
-  }],
-  components:[{type:1,components:[{type:2,style:5,label:payment.button,url:payment.link}]}],
-  allowed_mentions:{users:[ticket.discord_user_id]}
- });
- if(![200,201].includes(posted.status))return reply("I couldn't post the payment link. Check the bot's permissions in this ticket.");
- return reply(payment.name+" payment link posted in this ticket.");
-}
 async function roleAutocomplete(i,env){
  if(!hasManageRoles(i))return autocompleteResponse();
  try{
@@ -3771,8 +3451,8 @@ async function removeRoleFromMember(i,env){
 
 function needsBetaAccess(i) {
  if(i.type===2)return i.data?.name==="getkey";
- if(i.type===5)return ["syndicate_key_modal","syndicate_free_modal"].includes(i.data?.custom_id);
- return i.type===3&&["syndicate_generate_key","syndicate_free_generate","syndicate_free_view","syndicate_get_script","syndicate_revoke_own_key","syndicate_confirm_self_revoke"].includes(i.data?.custom_id);
+ if(i.type===5)return i.data?.custom_id==="syndicate_key_modal";
+ return i.type===3&&["syndicate_generate_key","syndicate_get_script","syndicate_revoke_own_key","syndicate_confirm_self_revoke"].includes(i.data?.custom_id);
 }
 function betaOverwrites(channel,roles,botId,accessRoleId=VIP_ROLE_ID) {
  const VIEW=1024n;
@@ -3837,55 +3517,66 @@ async function ensureBetaHubAccess(env) {
 }
 
 
-async function ensurePremiumChannelAndRemoveCommands(env) {
- const revision="premium-only-buttons-v15-roblox-username-link";
- await env.DB.prepare("CREATE TABLE IF NOT EXISTS premium_channel_setup(id INTEGER PRIMARY KEY CHECK(id=1),revision TEXT NOT NULL,status TEXT NOT NULL,backup TEXT,details TEXT,last_error TEXT,lease_until INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL)").run();
- await env.DB.prepare("INSERT OR IGNORE INTO premium_channel_setup(id,revision,status,updated_at) VALUES(1,?,'pending',?)").bind(revision,new Date().toISOString()).run();
- const claim=await env.DB.prepare("UPDATE premium_channel_setup SET lease_until=? WHERE id=1 AND (revision!=? OR status!='ready') AND lease_until<=?").bind(Date.now()+180000,revision,Date.now()).run();
- if(!claim.meta?.changes)return;
- try {
-  const globalPath="/applications/"+APPLICATION_ID+"/commands";
-  const guildPath="/applications/"+APPLICATION_ID+"/guilds/"+GUILD_ID+"/commands";
-  await platformDiscord(env,globalPath,"PUT",[]);
-  await platformDiscord(env,guildPath,"PUT",[PURGE_COMMAND,ROLE_COMMAND,CLOSE_COMMAND,VERIFIED_COMMAND,PAYMENT_COMMAND,LINK_ROBLOX_COMMAND,UNLINK_ROBLOX_COMMAND,ADMIN_LINK_ROBLOX_COMMAND,BIRTHDAY_COMMAND]);
-  const globalCommands=(await platformDiscord(env,globalPath)).data;
-  const guildCommands=(await platformDiscord(env,guildPath)).data;
-  if(!Array.isArray(globalCommands)||globalCommands.length)throw Error("Global slash command removal was not confirmed.");
-  if(!Array.isArray(guildCommands))throw Error("Guild slash command registration was not confirmed.");
-  const purgeCommand=guildCommands.find(command=>command.name==="purge"&&command.type===1);
-  const roleCommand=guildCommands.find(command=>command.name==="role"&&command.type===1);
-  const closeCommand=guildCommands.find(command=>command.name==="close"&&command.type===1);
-  const verifiedCommand=guildCommands.find(command=>command.name==="verified"&&command.type===1);
-  const paymentCommand=guildCommands.find(command=>command.name==="payment"&&command.type===1);
-  const linkRobloxCommand=guildCommands.find(command=>command.name==="link-roblox"&&command.type===1);
-  const unlinkRobloxCommand=guildCommands.find(command=>command.name==="unlink-roblox"&&command.type===1);
-  const birthdayCommand=guildCommands.find(command=>command.name==="birthday"&&command.type===1);
-  if(!purgeCommand)throw Error("Purge slash command registration was not confirmed.");
-  if(!roleCommand)throw Error("Role slash command registration was not confirmed.");
-  if(!closeCommand)throw Error("Close slash command registration was not confirmed.");
-  if(!verifiedCommand)throw Error("Verified slash command registration was not confirmed.");
-  if(!paymentCommand)throw Error("Payment slash command registration was not confirmed.");
-  if(!linkRobloxCommand)throw Error("Roblox link command registration was not confirmed.");
-  if(!unlinkRobloxCommand)throw Error("Roblox unlink command registration was not confirmed.");
-  if(!birthdayCommand)throw Error("Birthday slash command registration was not confirmed.");
-  const channel=(await platformDiscord(env,"/channels/1563145457910153319")).data;
-  if(channel.guild_id!==GUILD_ID)throw Error("Premium channel is not in this server.");
-  const roles=(await platformDiscord(env,"/guilds/"+GUILD_ID+"/roles")).data;
-  const premium=roles.find(r=>r.id===PREMIUM_ROLE_ID);
-  if(!premium||premium.managed||premium.name.toLowerCase()!=="premium")throw Error("Premium role could not be verified.");
-  const me=(await platformDiscord(env,"/users/@me")).data;
-  await env.DB.prepare("UPDATE premium_channel_setup SET backup=COALESCE(backup,?),updated_at=? WHERE id=1").bind(JSON.stringify(channel.permission_overwrites||[]),new Date().toISOString()).run();
-  const overwrites=betaOverwrites(channel,roles,me.id,PREMIUM_ROLE_ID);
-  const changed=(await platformDiscord(env,"/channels/"+channel.id,"PATCH",{permission_overwrites:overwrites})).data;
-  const everyone=changed.permission_overwrites?.find(o=>o.type===0&&o.id===GUILD_ID);
-  const premiumOverwrite=changed.permission_overwrites?.find(o=>o.type===0&&o.id===PREMIUM_ROLE_ID);
-  const beta=changed.permission_overwrites?.find(o=>o.type===0&&o.id===VIP_ROLE_ID);
-  if(!(BigInt(everyone?.deny||"0")&1024n)||!(BigInt(premiumOverwrite?.allow||"0")&1024n)
-   ||BigInt(beta?.allow||"0")&1024n)throw Error("Premium-only channel visibility was not confirmed.");
-  const details={channel_id:channel.id,channel_name:channel.name,required_role:premium.id,global_commands:globalCommands.length,guild_commands:guildCommands.length,purge_command_id:purgeCommand.id,birthday_command_id:birthdayCommand.id};
-  await env.DB.prepare("UPDATE premium_channel_setup SET revision=?,status='ready',details=?,last_error=NULL,lease_until=0,updated_at=? WHERE id=1").bind(revision,JSON.stringify(details),new Date().toISOString()).run();
+const RETIRED_PURCHASE_COMMANDS = ["close","payment","verified"];
+
+async function retirePurchaseChannels(env){
+ const channelsPath="/guilds/"+GUILD_ID+"/channels";
+ const channels=(await platformDiscord(env,channelsPath)).data;
+ if(!Array.isArray(channels))throw Error("Discord channel list unavailable");
+ const retained=channels.find(c=>c.id==="1563145457910153319");
+ if(!retained||retained.type!==0)throw Error("Retained script channel unavailable");
+ const old=channels.find(c=>c.id===FREE_PANEL_CHANNEL);
+ const ids=new Set();
+ if(old){
+  if(old.type!==0||old.name!=="📜・script")throw Error("24-hour channel identity mismatch");
+  const message=(await platformDiscord(env,"/channels/"+old.id+"/messages/1564527611982512222")).data;
+  if(message?.author?.id!==APPLICATION_ID||!message.components?.some(row=>row.components?.some(c=>c.custom_id==="syndicate_free_generate")))throw Error("24-hour panel identity mismatch");
+  ids.add(old.id);
+ }
+ const legacyTables=new Set((await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table'").all()).results.map(t=>t.name));
+ const tickets=legacyTables.has("premium_support_tickets")?(await env.DB.prepare("SELECT channel_id,discord_user_id FROM premium_support_tickets").all()).results:[];
+ const registered=new Map(tickets.map(t=>[t.channel_id,t.discord_user_id]));
+ for(const c of channels){
+  const owner=/^Private premium access request for Discord user ([0-9]{15,20})$/.exec(c.topic||"")?.[1];
+  if(!registered.has(c.id)&&!owner)continue;
+  if(!owner||c.type!==0||c.id===retained.id||c.id===STAFF_TICKET_PANEL_CHANNEL_ID||(registered.has(c.id)&&registered.get(c.id)!==owner))throw Error("Ticket identity mismatch "+c.id);
+  if(!registered.has(c.id)&&!(/^(closed-)?premium-/.test(c.name)))continue;
+  if(legacyTables.has("staff_support_tickets")&&await env.DB.prepare("SELECT 1 FROM staff_support_tickets WHERE channel_id=?").bind(c.id).first())throw Error("Conflicting staff ticket "+c.id);
+  ids.add(c.id);
+ }
+ for(const id of ids){
+  const result=await discordApi(env,"/channels/"+id,"DELETE");
+  if(!(result.status===200&&result.data?.id===id)&&result.status!==204&&!(result.status===404&&result.data?.code===10003))throw Error("Removing retired channel "+id+" HTTP "+result.status);
+ }
+ const remaining=(await platformDiscord(env,channelsPath)).data;
+ if(!Array.isArray(remaining)||!remaining.some(c=>c.id===retained.id)||remaining.some(c=>ids.has(c.id)||registered.has(c.id)||c.id===FREE_PANEL_CHANNEL))throw Error("Channel removal not confirmed");
+ const cleanup=["premium_support_tickets","premium_ticket_locks","syndicate_free_panel","syndicate_free_panel_layout"].filter(table=>legacyTables.has(table));
+ if(cleanup.length)await env.DB.batch(cleanup.map(table=>env.DB.prepare("DELETE FROM "+table)));
+ return {retained:retained.id,retired_channels_verified:true,prior_ticket_records:tickets.length};
+}
+
+async function retirePurchaseFlow(env){
+ const revision="purchase-flow-retired-v1", now=Date.now();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS purchase_retirement(id INTEGER PRIMARY KEY,revision TEXT NOT NULL,lease_until INTEGER NOT NULL DEFAULT 0,details TEXT,last_error TEXT)").run();
+ const claim=await env.DB.prepare("INSERT INTO purchase_retirement(id,revision,lease_until) VALUES(1,'',?) ON CONFLICT(id) DO UPDATE SET lease_until=excluded.lease_until WHERE revision<>? AND lease_until<=?").bind(now+120000,revision,now).run();
+ if(!claim.meta.changes)return;
+ try{
+  const path="/applications/"+APPLICATION_ID;
+  for(const scope of [path+"/commands",path+"/guilds/"+GUILD_ID+"/commands"]){
+   const listed=(await platformDiscord(env,scope)).data;
+   for(const c of listed.filter(c=>c.type===1&&RETIRED_PURCHASE_COMMANDS.includes(c.name)))await platformDiscord(env,scope+"/"+c.id,"DELETE");
+   if(scope.endsWith("/guilds/"+GUILD_ID+"/commands")){
+    for(const command of [PURGE_COMMAND,ROLE_COMMAND,LINK_ROBLOX_COMMAND,UNLINK_ROBLOX_COMMAND,ADMIN_LINK_ROBLOX_COMMAND,BIRTHDAY_COMMAND]){
+     if(!listed.some(existing=>existing.type===1&&existing.name===command.name))await platformDiscord(env,scope,"POST",command);
+    }
+   }
+   const verified=(await platformDiscord(env,scope)).data;
+   if(verified.some(c=>c.type===1&&RETIRED_PURCHASE_COMMANDS.includes(c.name)))throw Error("Purchase command still registered");
+  }
+  const details=await retirePurchaseChannels(env);
+  await env.DB.prepare("UPDATE purchase_retirement SET revision=?,lease_until=0,details=?,last_error=NULL WHERE id=1").bind(revision,JSON.stringify(details)).run();
  }catch(e){
-  await env.DB.prepare("UPDATE premium_channel_setup SET status='error',last_error=?,lease_until=?,updated_at=? WHERE id=1").bind(String(e).slice(0,1500),Date.now()+60000,new Date().toISOString()).run();
+  await env.DB.prepare("UPDATE purchase_retirement SET lease_until=?,last_error=? WHERE id=1").bind(Date.now()+60000,String(e).slice(0,400)).run();
   throw e;
  }
 }
@@ -5264,7 +4955,7 @@ async scheduled(event,env,ctx){
   ctx.waitUntil(maintainScriptReleaseFeed(env).catch(e=>console.error("script release feed",String(e))));
 
   ctx.waitUntil(cleanupUnwantedReleaseMessage(env).catch(e=>console.error("release message cleanup",String(e))));
-  ctx.waitUntil(ensurePremiumChannelAndRemoveCommands(env).catch(e=>console.error("premium channel setup",String(e))));
+  ctx.waitUntil(retirePurchaseFlow(env).catch(e=>console.error("purchase retirement",String(e))));
   ctx.waitUntil((async()=>{
    await ensureStaffTicketTables(env);
    await Promise.all([ensureStaffTicketPanel(env),retryStaffTicketDeletions(env)]);
@@ -5279,7 +4970,7 @@ async scheduled(event,env,ctx){
   ctx.waitUntil(refreshRobloxUpdates(env).catch(e=>console.error("Roblox updates",String(e))));
   try{await sendExecutionLogs(env)}catch(e){console.error("execution logging",e)}
   try{await managementPost(env)}catch(e){console.error("management panel",e)}
-  try{await postFreePanel(env)}catch(e){console.error("free panel",e)}
+
   try{await checkDepartedIssuances(env);await backfillMemberRoles(env);await syncMemberRoles(env)}catch(e){console.error("role maintenance",e)}
 
  },
@@ -5306,6 +4997,7 @@ async scheduled(event,env,ctx){
   if(i.type===1)return new Response(JSON.stringify({type:1}),{headers:{"content-type":"application/json"}});
   if(![2,3,4,5].includes(i.type)||i.guild_id!==GUILD_ID)return reply("This bot is only available in the Syndicate Hub server.");
   const staffTicketAction=String(i.data?.custom_id||"");
+  if([3,5].includes(i.type)&&/^(syndicate_free_|syndicate_premium_)/.test(staffTicketAction))return reply("24-hour keys and premium purchases have been retired.");
   if(i.type===3&&staffTicketAction==="staff_ticket_panel_open"){
    if(i.channel_id!==STAFF_TICKET_PANEL_CHANNEL_ID)return reply("Use the Staff Tickets panel to open a ticket.");
    if(!await isStaffTicketMember(i,env))return reply("Only staff can open member tickets.");
@@ -5378,9 +5070,7 @@ async scheduled(event,env,ctx){
    if(i.data?.name==="purge")return delayedReply(i,env,ctx,()=>purgeMessages(i,env));
    if(i.data?.name==="role"&&interactionOption(i,"action")?.value==="add")return delayedReply(i,env,ctx,()=>addRoleToMember(i,env));
    if(i.data?.name==="role"&&interactionOption(i,"action")?.value==="remove")return delayedReply(i,env,ctx,()=>removeRoleFromMember(i,env));
-   if(i.data?.name==="close")return delayedReply(i,env,ctx,()=>deletePremiumTicket(i,env));
-   if(i.data?.name==="verified")return delayedReply(i,env,ctx,()=>verifyTicketMember(i,env),false);
-   if(i.data?.name==="payment")return delayedReply(i,env,ctx,()=>sendPremiumPaymentLink(i,env));
+   if(RETIRED_PURCHASE_COMMANDS.includes(i.data?.name))return reply("Premium purchases and purchase tickets have been retired.");
    if(i.data?.name==="link-roblox"){
     const account=interactionOption(i,"username_or_id")?.value;
     return delayedReply(i,env,ctx,()=>linkedMemberAction(i,env,()=>account!=null?beginRobloxPublicLink(i,env,String(account)):beginRobloxLink(i,env)));
@@ -5434,9 +5124,9 @@ async scheduled(event,env,ctx){
     if(!accountInput||accountInput.length>50)return reply("Enter a Roblox username or user ID (up to 50 characters).");
     return delayedReply(i,env,ctx,()=>linkedMemberAction(i,env,()=>beginRobloxPublicLink(i,env,accountInput)));
    }
-   if(needsBetaAccess(i)&&!hasVipAccess(i))return reply("🔒 The VIP role is required to access Syndicate Hub keys. Use the hub’s Discord invite or ask staff for help.");
+   if(needsBetaAccess(i)&&!hasVipAccess(i))return reply("🔒 This panel requires existing access.");
   if(!env.DB)return reply("The bot database is temporarily unavailable.");
-   ctx.waitUntil(ensurePremiumChannelAndRemoveCommands(env).catch(e=>console.error("premium command setup",String(e))));
+
   try {
    if(i.type===3&&/^birthday_celebrate:\d{17,20}:\d{4}$/.test(i.data?.custom_id||"")){
     return discordResponse({type:9,data:{custom_id:i.data.custom_id.replace("birthday_celebrate:","birthday_wish:")+":"+i.message.id,title:"Send a birthday wish",components:[{type:1,components:[{type:4,custom_id:"birthday_note",label:"Your personal birthday wish",style:2,required:false,max_length:1000,placeholder:"Write your own wish, or leave blank for a surprise greeting."}]}]}});
@@ -5466,14 +5156,6 @@ async scheduled(event,env,ctx){
    if(i.type===3&&i.data?.custom_id?.startsWith("syndicate_platform_"))return delayedReply(i,env,ctx,()=>togglePlatformRole(i,env));
    if(i.type===3&&i.data?.custom_id?.startsWith("mg_"))return discordResponse(await deferredManagement(i,env,ctx));
    if(i.type===5&&i.data?.custom_id==="mg_revoke_modal")return discordResponse(await managementModal(i));
-   if(i.type===3&&i.data?.custom_id==="syndicate_premium_ticket")return delayedReply(i,env,ctx,()=>createPremiumTicket(i,env));
-   if(i.type===3&&i.data?.custom_id==="syndicate_premium_payment_select")return deferredComponentWork(i,env,ctx,()=>selectPremiumPayment(i,env),true);
-   if(i.type===3&&i.data?.custom_id==="syndicate_premium_ticket_close")return discordResponse(confirmPremiumTicketClose());
-   if(i.type===3&&i.data?.custom_id==="syndicate_premium_ticket_cancel_close")return reply("Your ticket is still open.");
-   if(i.type===3&&i.data?.custom_id==="syndicate_premium_ticket_confirm_close")return delayedReply(i,env,ctx,()=>archivePremiumTicket(i,env));
-   if(i.type===3&&i.data?.custom_id==="syndicate_free_generate"){const did=i.member?.user?.id;if(!did)return reply("Discord member unavailable.");const active=await interactionBounded(env.DB.prepare("SELECT 1 FROM discord_key_issuance d JOIN member_keys m ON m.key_hash=d.key_hash WHERE d.discord_user_id=? AND d.guild_id=? AND m.revoked=0 AND (m.expires_at IS NULL OR m.expires_at>?) LIMIT 1").bind(did,GUILD_ID,new Date().toISOString()).first());return active?delayedReply(i,env,ctx,()=>viewKey(i,env)):freeModal();}
-   if(i.type===3&&i.data?.custom_id==="syndicate_free_view")return delayedReply(i,env,ctx,()=>viewKey(i,env));
-   if(i.type===5&&i.data?.custom_id==="syndicate_free_modal"){const id=i.data.components?.flatMap(x=>x.components||[]).find(x=>x.custom_id==="roblox_id")?.value;return delayedReply(i,env,ctx,()=>freeAccessKey(i,env,id,ctx));}
    if(i.type===3&&i.data?.custom_id==="syndicate_generate_key"){
     const did=i.member?.user?.id;
     if(!did)return reply("Discord member information unavailable.");
