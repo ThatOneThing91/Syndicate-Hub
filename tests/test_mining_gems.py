@@ -104,7 +104,7 @@ local dirt=block('0,0,0')
 local deepGem=gem('1,1,0')
 assert(nextMiningBlock(blocks,grid).model==deepGem,'exposed gem lost to shallow dirt')
 mineRetryAt[deepGem]=now+2
-assert(nextMiningBlock(blocks,grid).model==dirt,'busy gem blocked dirt fallback')
+assert(nextMiningBlock(blocks,grid).model==dirt,'uncommitted candidate scan ignored retry cooldown')
 table.clear(mineRetryAt)
 deepGem.attributes.JewelIndex=9
 local oldWorth=config.JewelMinNetWorth
@@ -154,8 +154,12 @@ for _,reason in ipairs({'busy','networth','full'}) do
  startResponse={ok=false,reason=reason}
  startMiningCrack(describeMiningBlock(deepGem,grid),mineToken)
  assert(not mineCrack and hitCalls==0 and mineRetryAt[deepGem]>now,'rejected start sent hits')
- if reason=='full' then assert(mineWaitUntil>now and mineWaitMessage:find('Inventory full',1,true),'full inventory not paused')
- else assert(nextMiningBlock(blocks,grid).model==dirt,'rejected gem blocked dirt') end
+ if reason=='full' then
+  assert(mineWaitUntil>now and mineWaitMessage:find('Inventory full',1,true),'full inventory not paused')
+  assert(mineGem and mineGem.target.model==deepGem,'full inventory discarded selected crystal')
+ elseif reason=='networth' then
+  assert(not mineGem and nextMiningBlock(blocks,grid).model==dirt,'known ineligible crystal was not released')
+ else assert(mineGem and mineGem.target.model==deepGem,'busy crystal intent was discarded') end
 end
 
 -- Lost feedback gets one bounded resend, then cancellation/backoff.

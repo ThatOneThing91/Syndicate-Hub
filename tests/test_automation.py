@@ -170,6 +170,9 @@ local grid={X=2,Z=2,Depth=2}
 local children={}
 local folder={}
 function folder:GetChildren() return children end
+function folder:FindFirstChild(key)
+ for _,child in ipairs(children) do if child.Name==key then return child end end
+end
 local function model(key,kind)
  local m={Name=key,Parent=folder,kind=kind}
  m.PrimaryPart={Parent=m,IsA=function() return true end}
@@ -182,7 +185,6 @@ local function remove(m)
  for i,v in ipairs(children) do if v==m then table.remove(children,i);break end end
 end
 local player={FindFirstChild=function() return {FindFirstChild=function() return {Value=1000,GetAttribute=function() return 1000 end} end} end}
-local function GetRoot() return nil end
 local function findBlocksFolder() return folder end
 local function readMiningGrid() return grid end
 local tool={Name='Pickaxe',GetAttribute=function() return 150 end}
@@ -262,10 +264,8 @@ remotes.Dig={FireServer=function(_,key)
  if #children==0 then mineEnabled=false end
 end}
 miningWorker(1)
-local dirtOrder={}
-for _,name in ipairs(completed) do if name:sub(1,5)=='dirt:' then table.insert(dirtOrder,name) end end
-assert(table.concat(dirtOrder,'|')=='dirt:0,0,0|dirt:1,0,0|dirt:0,1,0',table.concat(completed,'|'))
-assert(#completed==4 and table.find(completed,'gem:0,0,0'),'gem was not collected after busy retry')
+assert(table.concat(completed,'|')=='dirt:0,0,0|gem:0,0,0|dirt:1,0,0|dirt:0,1,0',
+ 'resumed layers before collecting the busy crystal: '..table.concat(completed,'|'))
 assert(startCalls==2,'busy gem did not retry')
 assert(#sent==9,'did not hold each dirt block until removed')
 assert(not mineCrack and not opened)
