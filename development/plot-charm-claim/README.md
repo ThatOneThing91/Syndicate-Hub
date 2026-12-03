@@ -18,6 +18,8 @@ This is preparation for a requested feature. It is not loaded by StorageHunters 
 - Project plot automation finds the local player's plot under `workspace._Plots` by `OwnerUserId`. Generic placed items use `plot.Stock` and `GUID`/`Guid`.
 - Earlier user-provided TrophyHelper/charm context describes Diamond Charm item `1455`, `CharmItemId`, `CharmRoll`, and `TrophyUid`. This does not establish which identity the claim remote expects.
 - Neither the current script nor inspected historical releases implements CharmClaim or supplies a verified readiness/response schema.
+- The user supplied CharmForgeConfig: `ForgedCharmEntry` reads `item.Charm.Entry`; `CountsWhilePlaced` requires a trophy and excludes truthy `IsStockItem`/`ClubhouseLoan`; `ClaimCharms["Diamond Charm"]` is `"Diamonds"`; `ClaimSeconds` is `3600`; `CharmClaim` returns a positive floored `CharmRoll` amount. These establish eligibility, reward type and interval, not readiness. No last-claim timestamp or runtime status fields are present in that module.
+- The user then supplied the Charms module directly. Diamond Charm has `ItemId = "1455"`, roll minimum `10`, maximum `50`, step `1`, and the explicit limit `Only your best one counts.` Discovery sorts strongest-first; the live adapter must verify that gavel through status rather than loop through weaker gavels when the strongest is on cooldown. The module's remaining functions generate/reroll/format charm values; none provides readiness state.
 
 ## Required before live integration
 
@@ -29,7 +31,7 @@ The user has now supplied the status call and has been asked specifically for it
 
 Do not invent status remote modes or readiness attributes, reuse the historical GUID, or claim that an elapsed hour proves diamonds were collected. Integrate the prepared lifecycle controller only after the game-specific adapter is supported by evidence.
 
-Production remains v6.30. No release announcement or version bump is appropriate until the feature is integrated, tested, and published.
+Production is v6.31 (Harvest Brew). No charm release announcement or version bump is appropriate until this feature is integrated, tested, and published.
 
 ## Read-only inspection
 

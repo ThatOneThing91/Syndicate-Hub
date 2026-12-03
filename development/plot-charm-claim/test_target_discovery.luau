@@ -61,6 +61,13 @@ local strongest = gavel(organizer, 1, 2.1, {GUID = guid(1), Guid = guid(11)})
 gavel(other, 9, 999) -- Other owners cannot win selection.
 gavel(world, 8, 999) -- No workspace-wide discovery.
 gavel(stock, 10, 999, {IsStockItem = true})
+gavel(stock, 40, 999, {ClubhouseLoan = true})
+gavel(stock, 41, 999, {ClubhouseLoan = "loan-owner"})
+gavel(stock, 42, 0.99)
+gavel(stock, 43, 0)
+gavel(stock, 44, -1)
+gavel(stock, 45, math.huge)
+gavel(stock, 46, nil)
 local tool = instance("Tool", "HeldGavel", owned)
 gavel(tool, 12, 999)
 local storedContainer = instance("Model", "StoredItem", stock, {IsStockItem = true})
@@ -77,6 +84,7 @@ instance("Model", "InvalidIdentity", stock, {CharmItemId = "1455", CharmRoll = 9
 local targets = Discovery.Find(world, player)
 assert(#targets == 3, "non-placed, held, stored, foreign or unrelated items leaked into candidates")
 assert(targets[1].model == strongest and targets[1].roll == 2.1)
+assert(targets[1].amount == 2, "claim amount must floor the forged charm roll")
 assert(targets[2].model == tie and targets[3].model == weak, "roll ties must follow stable identity order")
 assert(targets[1].plot == owned and #targets[1].ids == 2)
 assert(targets[1].ids[1] == guid(1) and targets[1].ids[2] == guid(11), "GUID aliases must deduplicate but remain independently validated")
@@ -90,7 +98,12 @@ targets = Discovery.Find(world, player)
 assert(#targets == 4 and targets[4].model == named and targets[4].ids[1] == guid(20), "UUID model name fallback failed")
 local unknown = gavel(nested, 21, 0/0)
 targets = Discovery.Find(world, player)
-assert(targets[#targets].model == unknown and targets[#targets].roll == nil, "invalid roll must not outrank known rolls")
+assert(#targets == 4, "invalid or nonpositive claim amount must not be eligible")
+for _,target in ipairs(targets) do assert(target.model ~= unknown) end
+local current = targets[1]
+strongest.attributes.ClubhouseLoan = true
+assert(not Discovery.IsCurrent(world, player, current), "a newly loaned gavel remained eligible")
+strongest.attributes.ClubhouseLoan = nil
 
 local old = targets[1]
 strongest:MoveTo(nil)

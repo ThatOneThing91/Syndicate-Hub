@@ -28,7 +28,7 @@ local function ownPlot(world, player)
 end
 
 local function itemContainer(object)
-    if object:IsA("Tool") or object:GetAttribute("IsStockItem") == true then return true end
+    if object:IsA("Tool") or object:GetAttribute("IsStockItem") or object:GetAttribute("ClubhouseLoan") then return true end
     if not object:IsA("Model") then return false end
     return object:FindFirstChildOfClass("Humanoid") ~= nil
         or object:GetAttribute("ItemId") ~= nil
@@ -40,10 +40,15 @@ end
 
 local function describe(model, plot)
     if not model:IsA("Model") or not model:IsDescendantOf(plot)
-        or model:GetAttribute("IsStockItem") == true
+        or model:GetAttribute("IsStockItem") or model:GetAttribute("ClubhouseLoan")
         or model:FindFirstChildOfClass("Humanoid") then return nil end
     -- ItemId describes the gavel itself. Only CharmItemId identifies its charm.
     if tostring(model:GetAttribute("CharmItemId")) ~= "1455" then return nil end
+    -- CharmForgeConfig.CharmClaim floors CharmRoll and requires a positive
+    -- amount. Missing/invalid replicated rolls wait for a later discovery.
+    local roll = tonumber(model:GetAttribute("CharmRoll"))
+    if not roll or roll ~= roll or roll == math.huge or roll < 1 then return nil end
+    local amount = math.floor(roll)
     local ancestor = model.Parent
     while ancestor and ancestor ~= plot do
         -- Nested organizational Folders/Models are allowed. Models carrying item
@@ -65,9 +70,7 @@ local function describe(model, plot)
     add(model:GetAttribute("Guid"))
     add(model.Name)
     if #ids == 0 then return nil end
-    local roll = tonumber(model:GetAttribute("CharmRoll"))
-    if not roll or roll ~= roll or roll < 0 or roll == math.huge then roll = nil end
-    return {model = model, plot = plot, ids = ids, roll = roll}
+    return {model = model, plot = plot, ids = ids, roll = roll, amount = amount}
 end
 
 function TargetDiscovery.Find(world, player)
@@ -78,7 +81,7 @@ function TargetDiscovery.Find(world, player)
         local target = describe(object, plot)
         if target then targets[#targets + 1] = target end
     end
-    -- A missing/invalid roll is retained for status validation, after known rolls.
+    -- Eligibility and amount do not establish current claim readiness.
     table.sort(targets, function(a, b)
         local left, right = a.roll or -math.huge, b.roll or -math.huge
         if left ~= right then return left > right end
