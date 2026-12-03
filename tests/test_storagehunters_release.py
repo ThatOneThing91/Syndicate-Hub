@@ -35,7 +35,7 @@ local AreaDropdown
 local AuctionDropdown={SetOptions=function() end,Set=function() end}
 '''+areas+block('local AreaNames = {','\n                                                                \n               ')+refresh+api+r'''
 local expected={
- ['Thanksgiving']={'Thanksgiving Garage 1','Thanksgiving Garage 2','Thanksgiving Garage 3','Thanksgiving Garage 4'},
+ ['Thanksgiving']={"Gobbler's Drop",'Thanksgiving Garage 1','Thanksgiving Garage 2','Thanksgiving Garage 3','Thanksgiving Garage 4'},
  ['Military Base']={'Enforced Barrack','Barrack','Military Tent','Camo Airdrop','Bunker Garage'},
  ['The Mines']={'Mine Bunker','Ore Hopper Depot',"Prospector's Shack",'Twin Drill Rig'},
  ['Back Alley']={'Camo Shop Front','Shop Front'},
