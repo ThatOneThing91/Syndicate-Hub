@@ -81,6 +81,8 @@ assert(capsuleState({ItemData={},EndsAt=99},100)=='unknown')
 local _,text=capsuleState({ItemData={},EndsAt=165},100)
 assert(text=='Processing · 1:05 remaining')
 local capsuleActionBusy=false
+local gui={Parent=true}
+local HubDestroyed=false
 local workspace={GetServerTimeNow=function() return 100 end}
 local capsuleSlot={ItemData={},Ready=false,EndsAt=200}
 local refreshSuccess=true
@@ -88,6 +90,7 @@ local function refreshCapsuleStatus() return refreshSuccess end
 local function refreshCapsuleItems() return true end
 local function invalidateCapsule() end
 local capsuleItemsByOption={}
+local capsuleEligibleGuids={}
 local invoked=0
 local response={ok=false,reason='Not ready'}
 local remote={IsA=function() return true end,InvokeServer=function() invoked+=1;return response end}

@@ -63,14 +63,16 @@ local actions={}
 local function action(_,name,_,_,fn) actions[name]=fn end
 local choice={open=false,sets=0,options={}}
 function choice:IsOpen() return self.open end
-function choice:SetOptions(options,selected) self.options=options;self.selected=selected;self.sets+=1 end
+function choice:SetOptions(options,selected,live) self.options=options;self.selected=selected;self.sets+=1;self.live=live end
+function choice:SetLoading(value) self.loading=value end
 local selectItem
 local function dropdown(_,_,_,_,fn) selectItem=fn;return choice end
 local notices={}
 local notify=function(message) table.insert(notices,message) end
 local warn=function() end
 local catalog={Items={['1']={Name='Ruby',Rarity='Rare'}}}
-local settings={Selected={Rarity={rare=true}},Match='Any'}
+local require=function() return catalog.Items end
+local settings={Selected={Rarity={}},Match='Any'}
 local engine={
  Resolve=function(data) return data,tostring(data.ItemId),catalog.Items[tostring(data.ItemId)] end,
  Match=function() return settings.Selected.Rarity.rare==true end,
@@ -121,13 +123,34 @@ folder.CollectItem=remote(function(_,slot)
  return {ok=true}
 end)
 local events={FindFirstChild=function(_,name) if name=='TimeCapsule' then return folder end end}
-local storage={FindFirstChild=function(_,name) if name=='Events' then return events end end}
+local storage={FindFirstChild=function(_,name)
+ if name=='Events' then return events end
+ if name=='Modules' then return {FindFirstChild=function(_,module) return module=='Items' and {} or nil end} end
+end}
 local game={GetService=function() return storage end}
 '''+source[start:end]+r'''
 tick(10)
 assert(statusCalls==0 and itemCalls==0,'hidden tab polled the server')
-visible(testing,true);tick(.3)
+assert(actions['Refresh Capsule Items']==nil and actions['Refresh Capsule Status']==nil,'manual refresh rows remain')
+filtersLoaded=false
+statusHook=function() statusHook=nil;error('initial status read unavailable') end
+itemHook=function() task.wait(.4) end
+visible(testing,true);tick(.2)
+choice.open=true
+assert(choice.loading and #choice.options==0,'picker did not expose its initial loading state')
+tick(.5);itemHook=nil
 assert(statusCalls==1 and itemCalls==1 and #choice.options==2,'visible tab did not load automatically')
+assert(capsuleStatus.Text:find('retrying automatically',1,true),'initial failed status read did not show retry state')
+assert(choice.open and choice.live==true and not choice.loading,'first server response did not populate the open picker')
+assert(choice.options[1]:find('Ruby',1,true),'missing Quick Sell catalog blocked runtime item names')
+assert(choice.options[1]:find('100',1,true),'fallback item value was discarded')
+filtersLoaded=true;tick(1.2)
+assert(choice.options[1]:find('Rare',1,true),'catalog becoming ready did not enrich cached rows')
+assert(#choice.options==2,'empty Quick Sell selections hid all server-eligible items')
+settings.Selected.Rarity.rare=true;capsuleTick()
+choice.open=false
+tick(1.2)
+assert(statusCalls>=2 and capsuleState(capsuleSlot,now)=='empty','initial status failure did not recover without Refresh')
 assert(#notices==0 and testing.CanvasPosition.Y==438,'automatic loading notified or reset scroll')
 local first,second=choice.options[1],choice.options[2]
 assert(capsuleItemsByOption[first]=='guid-a' and capsuleItemsByOption[second]=='guid-b','duplicate labels are unstable')
@@ -135,22 +158,24 @@ selectItem(second)
 local sets=choice.sets
 serverItems={serverItems[2],serverItems[1]}
 tick(9.2)
-assert(itemCalls==2 and choice.sets==sets,'unchanged response rebuilt the dropdown: calls='..itemCalls..', sets='..choice.sets..'/'..sets)
+assert(itemCalls>=2 and choice.sets==sets,'unchanged response rebuilt the dropdown: calls='..itemCalls..', sets='..choice.sets..'/'..sets)
 assert(capsuleItemsByOption[selectedCapsuleOption]=='guid-b','refresh lost the selected GUID')
 
 choice.open=true
 serverItems={{guid='guid-b',ItemId='1',Value=250}}
 folder.SlotUpdated.OnClientEvent:Fire(1,serverSlot)
 tick(2.2)
-assert(choice.sets==sets and #choice.options==2,'open picker changed under the user')
-selectItem(second)
+assert(choice.open and choice.sets==sets+1 and #choice.options==1 and choice.live,'open picker did not receive new server options')
+assert(capsuleItemsByOption[selectedCapsuleOption]=='guid-b','open refresh lost the selected GUID')
+selectItem(choice.options[1])
 choice.open=false;tick(1.2)
 assert(#choice.options==1 and capsuleItemsByOption[selectedCapsuleOption]=='guid-b')
 assert(selectedCapsuleOption:find('$250',1,true),'updated item value not shown after close')
 local before=itemCalls
-settings.Selected.Rarity.rare=nil;tick(1.2)
+settings.Selected.Rarity.rare=nil;settings.Selected.Rarity.common=true;capsuleTick()
 assert(#choice.options==0 and itemCalls==before,'filter change unnecessarily queried inventory')
-settings.Selected.Rarity.rare=true;tick(1.2)
+assert(capsuleDetails.Text:find('Quick Sell selections',1,true),'filtered-empty state was not distinguished')
+settings.Selected.Rarity.common=nil;settings.Selected.Rarity.rare=true;capsuleTick()
 assert(#choice.options==1 and itemCalls==before,'cached inventory did not follow filters')
 assert(testing.CanvasPosition.Y==438)
 
@@ -200,10 +225,28 @@ tick(12)
 assert(itemCalls==before and statusCalls==statusBefore,'minimized hub kept polling')
 visible(root,true);tick(.3)
 assert(itemCalls==before+1 and statusCalls==statusBefore+1,'restore did not refresh stale data')
+serverItems={['1']={ItemData={UUID='nested-guid',ItemId='1',Value=750}}}
+assert(refreshCapsuleItems(false,false))
+assert(capsuleItemsByOption[selectedCapsuleOption]=='nested-guid','string array index replaced the nested item GUID')
+local priorOptions=choice.options
+local priorPlaceCalls=placeCalls
+statusHook=function() task.wait(.6) end
+itemHook=function() task.wait(.6) end
+task.spawn(function() actions['Place Selected Item']() end)
+task.spawn(function() refreshCapsuleItems(false,false) end)
+tick(.2);gui.Parent=nil;tick(.7)
+assert(placeCalls==priorPlaceCalls and not capsuleActionBusy,'closing the hub during validation still placed an item')
+assert(choice.options==priorOptions and not capsuleItemsBusy,'late response updated a destroyed picker')
 HubDestroyed=true;tick(1.1)
 assert(capsuleState({ItemData={},EndsAt=now-1},now)=='unknown','timer alone announced a ready item')
-print('PASS capsule live refresh: tab visibility, polling, filters, stable GUIDs, open picker, stale responses, busy guards, actions and events')
+print('PASS capsule live refresh: initial catalog delay, open picker loading, live options, visibility, polling, filters, stable GUIDs, stale responses, busy guards, actions and events')
 '''
+# Use the actual shared resolver so nested ItemData/GUID fixtures exercise its
+# production behavior instead of a simplified inventory mock.
+resolve_start=source.index('function Engine.Resolve(')
+resolve_end=source.index('local function exclusiveMarker(',resolve_start)
+resolver=source[resolve_start:resolve_end].replace('function Engine.Resolve(', 'function engine.Resolve(', 1)
+test=test.replace('local filtersLoaded=true',resolver+'\nlocal filtersLoaded=true',1)
 with tempfile.TemporaryDirectory() as temp:
     path = Path(temp)/'capsule-refresh.luau'
     path.write_text(test)

@@ -82,6 +82,7 @@ assert(refreshCapsuleStatus(false) and capsuleUnlockedCount==0,'partial read dis
 response=captured;assert(refreshCapsuleStatus(false))
 local function refreshCapsuleItems() return true end
 local capsuleItemsByOption={fixture='fixture-item-guid'}
+local capsuleEligibleGuids={['fixture-item-guid']=true}
 local function invalidateCapsule() capsuleStatusDirty=true;capsuleRevision+=1 end
 local notices={}
 local function notify(message) table.insert(notices,message) end
