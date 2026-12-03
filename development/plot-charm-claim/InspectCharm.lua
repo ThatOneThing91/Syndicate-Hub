@@ -1,5 +1,5 @@
--- Read-only inspection of your placed gavel, charm fields and relevant client
--- scripts. Does not fire/invoke remotes, teleport, claim, or alter the hub.
+-- Read-only inspection of your placed gavel, charm fields and claim status.
+-- Invokes only CharmClaim("status", dynamicId); never claims or teleports.
 local Players=game:GetService('Players')
 local ReplicatedStorage=game:GetService('ReplicatedStorage')
 local player=Players.LocalPlayer
@@ -89,38 +89,79 @@ local ui=events and events:FindFirstChild('UI')
 local claim=ui and ui:FindFirstChild('CharmClaim')
 add('\nCLAIM REMOTE: '..(claim and (path(claim)..' ['..claim.ClassName..']') or 'not found'))
 
--- Source is read only for charm/trophy/gavel scripts belonging to the game.
--- If the executor has no decompiler, paths and instance attributes still work.
+-- Query only the verified read-only mode; never send "claim" from inspection.
+local function uuid(value)
+ if type(value)~='string' or #value~=36 then return nil end
+ return value:match('^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$') and value or nil
+end
+local function serializable(value,seen,depth)
+ if depth>10 then return '[depth limit]' end
+ local kind=typeof(value)
+ if kind=='Instance' then return path(value)..' ['..value.ClassName..']' end
+ if kind~='table' then
+  if kind=='number' and (value~=value or math.abs(value)==math.huge) then return tostring(value) end
+  if kind=='nil' or kind=='string' or kind=='boolean' or kind=='number' then return value end
+  return tostring(value)
+ end
+ if seen[value] then return '[cycle]' end
+ seen[value]=true
+ local copy={}
+ local count=0
+ for key,child in pairs(value) do
+  count+=1
+  if count>150 then copy['[truncated]']=true;break end
+  copy[tostring(key)]=serializable(child,seen,depth+1)
+ end
+ seen[value]=nil
+ return copy
+end
+if claim and claim:IsA('RemoteFunction') then
+ local checked={}
+ local count=0
+ local timedOut=false
+ for _,object in ipairs(found) do
+  if timedOut or count>=6 then break end
+  if tostring(object:GetAttribute('CharmItemId'))=='1455' and object:GetAttribute('IsStockItem')~=true then
+   local identities={object:GetAttribute('TrophyUid'),object:GetAttribute('GUID'),object:GetAttribute('Guid'),object.Name}
+   for _,value in pairs(identities) do
+    local id=uuid(value)
+    if id and not checked[id] then
+     checked[id]=true
+     count+=1
+     add('\nSTATUS ID: '..id..' from '..path(object))
+     local completed=false
+     local response
+     task.spawn(function()
+      response=table.pack(pcall(function() return claim:InvokeServer('status',id) end))
+      completed=true
+     end)
+     local deadline=os.clock()+6
+     while not completed and os.clock()<deadline do task.wait(0.05) end
+     if completed then
+      local encoded=read(function() return game:GetService('HttpService'):JSONEncode(serializable(response,{},0)) end,'Could not encode result.')
+      add('Status result (first value is transport success): '..encoded)
+     else
+      add('Status request did not return within 6 seconds; no further requests sent.')
+      timedOut=true
+     end
+     if timedOut or count>=6 then break end
+    end
+   end
+  end
+ end
+ if count==0 then add('No dynamic Diamond Charm gavel UUID found for status lookup.') end
+end
 local scripts={}
 for _,root in pairs({player:FindFirstChild('PlayerScripts'),ReplicatedStorage:FindFirstChild('Modules')}) do
  if root then
   for _,object in ipairs(root:GetDescendants()) do
-   if (object:IsA('LocalScript') or object:IsA('ModuleScript')) and related(object.Name) then scripts[#scripts+1]=object end
+   if (object:IsA('LocalScript') or object:IsA('ModuleScript')) and related(object.Name) then scripts[#scripts+1]=path(object) end
   end
  end
 end
-table.sort(scripts,function(a,b)
- local ac=a.Name:lower():find('claim',1,true) and 0 or a:IsA('LocalScript') and 1 or 2
- local bc=b.Name:lower():find('claim',1,true) and 0 or b:IsA('LocalScript') and 1 or 2
- if ac~=bc then return ac<bc end
- return path(a)<path(b)
-end)
+table.sort(scripts)
 add('\nRELATED GAME SCRIPTS:')
-for _,object in ipairs(scripts) do add(path(object)) end
-local decoded=0
-for _,object in ipairs(scripts) do
- if decoded>=4 then break end
- local source=read(function() return object.Source end,nil)
- if (type(source)~='string' or source=='') and type(decompile)=='function' then
-  source=read(function() return decompile(object) end,nil)
- end
- if type(source)=='string' and source~='' then
-  decoded+=1
-  add('\nSOURCE: '..path(object))
-  add(source:sub(1,45000))
-  if #source>45000 then add('[Source truncated after 45,000 characters]') end
- end
-end
+for _,name in ipairs(scripts) do add(name) end
 local report=table.concat(lines,'\n')
 print(report)
 local copy=setclipboard or toclipboard

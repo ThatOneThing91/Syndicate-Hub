@@ -14,13 +14,14 @@ This is preparation for a requested feature. It is not loaded by StorageHunters 
 ## Evidence recovered
 
 - The earlier user-supplied Cobalt call was `ReplicatedStorage.Events.UI.CharmClaim:InvokeServer("claim", "64f19ac7-452c-4d62-8165-6c1b9d249560")`. The GUID is an example from that session, not a reusable ID.
+- The user subsequently confirmed `CharmClaim:InvokeServer("status", gavelGUID)` and `CharmClaim:InvokeServer("claim", gavelGUID)`, using a different GUID. Status can be checked without making a claim; the returned status schema is still pending.
 - Project plot automation finds the local player's plot under `workspace._Plots` by `OwnerUserId`. Generic placed items use `plot.Stock` and `GUID`/`Guid`.
 - Earlier user-provided TrophyHelper/charm context describes Diamond Charm item `1455`, `CharmItemId`, `CharmRoll`, and `TrophyUid`. This does not establish which identity the claim remote expects.
 - Neither the current script nor inspected historical releases implements CharmClaim or supplies a verified readiness/response schema.
 
 ## Required before live integration
 
-The user has been asked for the game client script that references CharmClaim, or the placed-gavel path plus the event fired when diamonds become ready. Confirm from that evidence:
+The user has now supplied the status call and has been asked specifically for its returned `ExpectedResult` while diamonds are ready. Confirm from that evidence:
 
 1. How to identify the active placed gavel and obtain the exact GUID expected by CharmClaim.
 2. How to read readiness/cooldown and identify a unique ready notification.
@@ -32,6 +33,6 @@ Production remains v6.30. No release announcement or version bump is appropriate
 
 ## Read-only inspection
 
-Run `InspectCharm.lua` in the game, preferably while the gavel has diamonds ready. It finds the player's owned plot, reports placed gavel/trophy attributes and prompt labels, and reads relevant game client source when the executor supports it. It copies the report to the clipboard and prints it in the executor console. It never calls a remote or moves the player. Paste the report into the project conversation to resolve the missing integration fields.
+Run `InspectCharm.lua` in the game, preferably while the gavel has diamonds ready. It finds the player's owned plot, reports placed gavel/trophy attributes and prompt labels, and invokes only the verified read-only `CharmClaim("status", dynamicId)` mode for candidate Diamond Charm gavel IDs. It copies the report to the clipboard and prints it in the executor console. It never claims or moves the player. Paste the report into the project conversation to resolve the missing integration fields. Requests are serialized and capped; a six-second timeout stops further requests.
 
-The isolated controller and its dependency contract are in `Controller.lua` and `Controller-contract.md`. All 16 lifecycle scenarios pass with `python run_tests.py /path/to/luau`; these tests do not validate the missing live game adapter.
+The isolated controller and its dependency contract are in `Controller.lua` and `Controller-contract.md`. All 27 lifecycle/status scenarios pass with `python run_tests.py /path/to/luau`. `TargetDiscovery.lua` finds dynamic Diamond Charm candidates in the uniquely owned plot; run its separate test with `/path/to/luau test_target_discovery.luau`. These tests do not validate the missing live status parser or claim-result schema.

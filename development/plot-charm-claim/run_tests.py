@@ -5,9 +5,10 @@ import sys
 import tempfile
 
 folder=Path(__file__).resolve().parent
-controller=(folder/'Controller.lua').read_text()
-tests=(folder/'test_controller.luau').read_text()
 with tempfile.TemporaryDirectory() as directory:
-    script=Path(directory)/'charm_claim_tests.luau'
-    script.write_text('local Controller=(function()\n'+controller+'\nend)()\n'+tests)
-    subprocess.run([sys.argv[1],str(script)],check=True)
+    for module,test in [('Controller','test_controller.luau'),('StatusGate','test_status_gate.luau')]:
+        controller=(folder/(module+'.lua')).read_text()
+        tests=(folder/test).read_text()
+        script=Path(directory)/(module+'_tests.luau')
+        script.write_text('local '+module+'=(function()\n'+controller+'\nend)()\n'+tests)
+        subprocess.run([sys.argv[1],str(script)],check=True)
