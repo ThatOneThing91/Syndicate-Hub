@@ -62,7 +62,7 @@ update=function()
 end
 update();selectBait({'Worm','Minnow'});enableBait(true);tick(50)
 assert(calls==13 and stock.Worm==0 and stock.Minnow==0)
-assert(baitRows.Worm.Text:find('0 / 5',1,true))
+assert(baitShopState.Worm.left==0 and baitShopState.Minnow.left==0)
 stock.Worm=5;restockDuringBuy=true;update();tick(50);assert(calls==26)
 stock.Worm=5;failOnce=true;update();tick(100);assert(calls==31)
 enableBait(false);stock.Worm=5;update();tick(25);assert(calls==31)
