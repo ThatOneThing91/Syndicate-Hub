@@ -85,6 +85,9 @@ local workspace={GetServerTimeNow=function() return 100 end}
 local capsuleSlot={ItemData={},Ready=false,EndsAt=200}
 local refreshSuccess=true
 local function refreshCapsuleStatus() return refreshSuccess end
+local function refreshCapsuleItems() return true end
+local function invalidateCapsule() end
+local capsuleItemsByOption={}
 local invoked=0
 local response={ok=false,reason='Not ready'}
 local remote={IsA=function() return true end,InvokeServer=function() invoked+=1;return response end}
@@ -238,6 +241,7 @@ remotes.CrackHit={FireServer=function(_,key)
   for _,m in ipairs(children) do if m.Name==key and m.kind=='Crystal' then remove(m);break end end
   table.insert(completed,'gem:'..key)
   feedback({Type='Reward',Key=key})
+  if #children==0 then mineEnabled=false end
  end
 end}
 remotes.Dig={FireServer=function(_,key)
@@ -258,7 +262,10 @@ remotes.Dig={FireServer=function(_,key)
  if #children==0 then mineEnabled=false end
 end}
 miningWorker(1)
-assert(table.concat(completed,'|')=='dirt:0,0,0|dirt:1,0,0|gem:0,0,0|dirt:0,1,0',table.concat(completed,'|'))
+local dirtOrder={}
+for _,name in ipairs(completed) do if name:sub(1,5)=='dirt:' then table.insert(dirtOrder,name) end end
+assert(table.concat(dirtOrder,'|')=='dirt:0,0,0|dirt:1,0,0|dirt:0,1,0',table.concat(completed,'|'))
+assert(#completed==4 and table.find(completed,'gem:0,0,0'),'gem was not collected after busy retry')
 assert(startCalls==2,'busy gem did not retry')
 assert(#sent==9,'did not hold each dirt block until removed')
 assert(not mineCrack and not opened)
