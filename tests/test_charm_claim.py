@@ -106,7 +106,8 @@ local function make(options)
   while now<deadline do if predicate() then return end;pump() end
   assert(predicate(),'Diamond Charm fixture timed out')
  end
- local moves,notices,warnings={}, {}, {}
+ local moves,notices,warnings,promptCalls={}, {}, {}, {}
+ local onPrompt
  local methods={}
  local nodeMeta={}
  function nodeMeta.__index(self,key)
@@ -184,6 +185,21 @@ local function make(options)
   allTargets[uuid(index)]=model
   return model
  end
+ local function addPrompt(model,name,actionText,enabled)
+  local attachment=node('CharmAttachment','Attachment',model.PrimaryPart)
+  attachment.WorldPosition=model.PrimaryPart.Position
+  attachment.WorldCFrame=model.PrimaryPart.CFrame
+  local prompt=node(name,'ProximityPrompt',attachment)
+  prompt.ActionText=actionText or '';prompt.ObjectText=model.Name
+  prompt.Enabled=enabled~=false;prompt.HoldDuration=0;prompt.MaxActivationDistance=12
+  return prompt
+ end
+ local function fireproximityprompt(prompt)
+  assert(prompt:IsA('ProximityPrompt') and prompt.Enabled~=false,'fired an invalid charm prompt')
+  local call={prompt=prompt,at=now,position=root.CFrame}
+  table.insert(promptCalls,call)
+  if onPrompt then onPrompt(call) end
+ end
  local replicated=node('ReplicatedStorage','ReplicatedStorage')
  local events=node('Events','Folder',replicated)
  local ui=node('UI','Folder',events)
@@ -203,17 +219,23 @@ local function make(options)
   if name=='Players' then return Players elseif name=='ReplicatedStorage' then return replicated elseif name=='RunService' then return RunService end
   error('unexpected service: '..tostring(name))
  end}
- local backendEnv={}
+ local backendEnv=options.backendEnv or {}
  local function getgenv() return backendEnv end
  local calls={claims={},status={},inFlight=0,peak=0}
  local blocked=false
  local reply=nil
+ local statusReply,statusHook
  local claimFailure=false
  local onClaim
  function remote:InvokeServer(mode,guid)
   assert(mode=='claim' or mode=='status','invented CharmClaim mode')
   assert(type(guid)=='string' and #guid==36,'claim lacks dynamic UUID')
-  if mode=='status' then table.insert(calls.status,{guid=guid,at=now});return nil end
+  if mode=='status' then
+   local request={guid=guid,at=now,position=root.CFrame}
+   table.insert(calls.status,request)
+   if statusHook then return statusHook(request,#calls.status) end
+   return statusReply
+  end
   calls.inFlight+=1;calls.peak=math.max(calls.peak,calls.inFlight)
   assert(calls.inFlight==1,'overlapping live CharmClaim requests')
   local request={guid=guid,at=now,position=root.CFrame};table.insert(calls.claims,request)
@@ -268,12 +290,14 @@ local function make(options)
  end
  local screen=install()
  return {
-  add=add,plot=plot,foreignPlot=foreignPlot,plots=plots,node=node,player=player,root=root,humanoid=humanoid,
+  add=add,addPrompt=addPrompt,plot=plot,foreignPlot=foreignPlot,plots=plots,node=node,player=player,root=root,humanoid=humanoid,
   install=install,screen=screen,screens=screens,originalPose=originalPose,backendEnv=backendEnv,
-  pump=pump,runFor=runFor,untilDone=untilDone,now=function() return now end,
-  calls=calls,moves=moves,notices=notices,warnings=warnings,
+  pump=pump,runFor=runFor,untilDone=untilDone,wait=task.wait,now=function() return now end,
+  calls=calls,moves=moves,notices=notices,warnings=warnings,promptCalls=promptCalls,
   blocked=function(value) blocked=value end,reply=function(value) reply=value end,
+  statusReply=function(value) statusReply=value end,statusHook=function(value) statusHook=value end,
   failure=function(value) claimFailure=value end,onClaim=function(value) onClaim=value end,
+  onPrompt=function(value) onPrompt=value end,
   home=function() return root.CFrame end,
   move=function(x) root.CFrame=cf(x,5,0) end,
   respawn=function(x)
@@ -291,7 +315,12 @@ local function test(name,fn)
  if ok then count+=1;print('PASS '..name)
  else table.insert(failures,name..': '..tostring(err));print('FAIL '..name..': '..tostring(err)) end
 end
-local function finished(e) return #e.calls.claims>0 and e.calls.inFlight==0 end
+local function idle(e)
+ local ledger=e.backendEnv.__SyndicateCharmClaimLedgerV1
+ ledger=ledger and ledger['123']
+ return e.calls.inFlight==0 and (not ledger or ledger.pending==nil)
+end
+local function finished(e) return #e.calls.claims>0 and idle(e) end
 local function noSuccess(e)
  for _,message in ipairs(e.notices) do
   local lower=message:lower()
@@ -310,7 +339,7 @@ test('visible Shop toggle claims strongest owned Diamond Charm only and restores
  e.screen.enable(true);e.untilDone(function() return finished(e) end)
  assert(#e.calls.claims==1 and e.calls.claims[1].guid==uuid(2),'wrong gavel selected')
  assert(e.home()==e.originalPose,'original position or orientation was not restored')
- assert(#e.calls.status==0,'unknown status schema unexpectedly used as readiness proof')
+ for _,request in ipairs(e.calls.status) do assert(request.guid==uuid(2),'status probe targeted a weaker or foreign gavel') end
  noSuccess(e)
 end)
 test('cooldown on strongest never causes weaker-gavel sweep',function()
@@ -320,20 +349,20 @@ test('cooldown on strongest never causes weaker-gavel sweep',function()
  assert(e.home()==e.originalPose);noSuccess(e)
 end)
 test('hourly deadline survives repeated ticks and off/on toggles',function()
- local e=make();e.add(1,25);e.screen.enable(true);e.untilDone(function() return finished(e) end)
+ local e=make();e.add(1,25);e.reply(true);e.screen.enable(true);e.untilDone(function() return finished(e) end)
  local first=e.calls.claims[1].at
  for _=1,5 do e.screen.enable(false);e.screen.enable(true);e.runFor(.2) end
  assert(#e.calls.claims==1,'toggle restart reset hourly throttle')
  e.pump(first+3598-e.now());e.runFor(.5);assert(#e.calls.claims==1,'claimed before one hour')
- e.pump(3);e.untilDone(function() return #e.calls.claims==2 and e.calls.inFlight==0 end)
+ e.pump(3);e.untilDone(function() return #e.calls.claims==2 and idle(e) end)
  assert(e.calls.claims[2].at-first>=3600,'hourly interval too short')
 end)
 test('reexecution preserves deadline and cannot create duplicate trips',function()
- local e=make();e.add(1,25);e.screen.enable(true);e.untilDone(function() return finished(e) end)
+ local e=make();e.add(1,25);e.reply(true);e.screen.enable(true);e.untilDone(function() return finished(e) end)
  local first=e.calls.claims[1].at
  e.screen.close();local fresh=e.install();fresh.enable(true);e.runFor(2)
  assert(#e.calls.claims==1,'new GUI forgot previous attempt')
- e.pump(first+3601-e.now());e.untilDone(function() return #e.calls.claims==2 and e.calls.inFlight==0 end)
+ e.pump(first+3601-e.now());e.untilDone(function() return #e.calls.claims==2 and idle(e) end)
  assert(e.calls.claims[2].at-first>=3600 and e.home()==e.originalPose)
 end)
 test('no own gavel waits without travelling or consuming the first attempt',function()
@@ -451,19 +480,188 @@ test('missing remote waits and new remote becomes usable without toggle reset',f
  e.restoreRemote();e.untilDone(function() return finished(e) end)
  assert(e.home()==e.originalPose)
 end)
-test('unknown scalar table and nil replies never announce collected diamonds',function()
- for _,mode in ipairs({'nil','true','table','string'}) do
+test('unknown scalar table and nil replies never announce collected diamonds or wait an hour',function()
+ for _,mode in ipairs({'nil','table','string','conflict'}) do
   local e=make();e.add(1,25)
-  if mode=='true' then e.reply(true) elseif mode=='table' then e.reply({ok=true,success=true,amount=25})
+  if mode=='table' then e.reply({amount=25}) elseif mode=='conflict' then e.reply({ok=true,success=false})
   elseif mode=='string' then e.reply('success') end
   e.screen.enable(true);e.untilDone(function() return finished(e) end);e.runFor(3)
   assert(#e.calls.claims==1 and e.home()==e.originalPose);noSuccess(e)
+  local first=e.calls.claims[1].at
+  e.untilDone(function() return #e.calls.claims==2 and idle(e) end,35)
+  local gap=e.calls.claims[2].at-first
+  assert(gap>=30 and gap<=35,'unconfirmed result did not use bounded short retry: '..gap)
+  assert(e.home()==e.originalPose);noSuccess(e)
  end
 end)
-test('claim exception restores without hourly retry spam',function()
+test('claim exception restores and retries after the short delay without retry spam',function()
  local e=make();e.add(1,25);e.failure(true);e.screen.enable(true);e.runFor(20)
  assert(#e.calls.claims==1 and e.calls.inFlight==0 and e.home()==e.originalPose)
+ e.untilDone(function() return #e.calls.claims==2 and idle(e) end,15)
+ assert(e.calls.claims[2].at-e.calls.claims[1].at>=30 and e.home()==e.originalPose)
  noSuccess(e)
+end)
+test('rejected claims retain a short deadline across toggles and reexecution',function()
+ local e=make();e.add(1,20);e.add(2,45);e.reply(false)
+ e.screen.enable(true);e.untilDone(function() return finished(e) end)
+ local first=e.calls.claims[1].at
+ for _=1,5 do e.screen.enable(false);e.screen.enable(true);e.runFor(.2) end
+ assert(#e.calls.claims==1,'rejected claim toggle restart caused immediate repeat')
+ e.runFor(26);e.screen.close();local fresh=e.install();fresh.enable(true);e.runFor(1)
+ assert(#e.calls.claims==1,'reexecution forgot rejected attempt retry deadline')
+ e.untilDone(function() return #e.calls.claims==2 and idle(e) end,8)
+ assert(e.calls.claims[2].guid==uuid(2),'retry swept a weaker gavel')
+ local gap=e.calls.claims[2].at-first
+ assert(gap>=30 and gap<=35,'rejected claim was delayed for an hour: '..gap)
+ assert(e.home()==e.originalPose);noSuccess(e)
+end)
+test('a rejected claim can recover and only then starts the hourly wait',function()
+ local e=make();e.add(1,25);e.reply(false)
+ e.screen.enable(true);e.untilDone(function() return finished(e) end)
+ e.reply(true)
+ e.untilDone(function() return #e.calls.claims==2 and idle(e) end,35)
+ local accepted=e.calls.claims[2].done
+ e.runFor(35);assert(#e.calls.claims==2,'confirmed claim kept the rejection retry cadence')
+ e.screen.enable(false);e.screen.enable(true);e.runFor(1);assert(#e.calls.claims==2)
+ e.pump(accepted+3598-e.now());e.runFor(.2);assert(#e.calls.claims==2,'confirmed cooldown ended early')
+ e.pump(3);e.untilDone(function() return #e.calls.claims==3 and idle(e) end)
+ assert(e.calls.claims[3].at-accepted>=3600,'hourly wait did not start from confirmed success')
+end)
+test('late confirmed reply preserves hourly cooldown across cancellation and reexecution',function()
+ local e=make();e.add(1,25);e.reply(true);e.blocked(true)
+ e.screen.enable(true);e.untilDone(function() return e.calls.inFlight==1 end)
+ e.screen.enable(false);e.screen.close();local fresh=e.install();fresh.enable(true)
+ e.runFor(2);assert(#e.calls.claims==1,'new GUI overlapped the pending request')
+ e.blocked(false);e.untilDone(function() return e.calls.inFlight==0 end)
+ local accepted=e.calls.claims[1].done
+ e.runFor(35);assert(#e.calls.claims==1,'late confirmed reply was forgotten by the new GUI')
+ e.pump(accepted+3598-e.now());e.runFor(.2);assert(#e.calls.claims==1)
+ e.pump(3);e.untilDone(function() return #e.calls.claims==2 and idle(e) end)
+ assert(e.calls.claims[2].at-accepted>=3600 and e.home()==e.originalPose)
+end)
+test('prompt claim stays on the strongest own gavel and confirmed readiness change avoids duplicate claim',function()
+ local e=make()
+ local weak=e.add(1,20);local strong=e.add(2,45);local foreign=e.add(3,50,nil,e.foreignPlot)
+ e.addPrompt(weak,'DiamondCharmClaim','Claim Diamonds')
+ local selected=e.addPrompt(strong,'DiamondCharmClaim','Claim Diamonds')
+ e.addPrompt(foreign,'DiamondCharmClaim','Claim Diamonds')
+ e.statusHook(function(request)
+  assert(request.guid==uuid(2),'read another gavel while claiming strongest')
+  return {Ready=#e.promptCalls==0}
+ end)
+ e.screen.enable(true)
+ e.untilDone(function() return #e.promptCalls==1 and e.home()==e.originalPose end)
+ assert(e.promptCalls[1].prompt==selected and #e.calls.claims==0,'prompt confirmation was followed by a duplicate direct claim')
+ e.runFor(35);assert(#e.promptCalls==1 and #e.calls.claims==0,'confirmed prompt stayed on short retry cadence')
+ e.screen.enable(false);e.screen.enable(true);e.runFor(2);assert(#e.promptCalls==1)
+end)
+test('only an enabled explicit charm claim prompt can be fired',function()
+ local e=make();local target=e.add(1,25)
+ e.addPrompt(target,'Talk','Talk')
+ e.addPrompt(target,'RemoveDiamondCharm','Remove Diamond Charm')
+ e.addPrompt(target,'ForgeDiamondCharm','Claim Diamond Charm Forge')
+ e.addPrompt(target,'DiamondCharmClaim','Claim Diamonds',false)
+ e.reply(true);e.screen.enable(true);e.untilDone(function() return finished(e) end)
+ assert(#e.promptCalls==0,'unrelated disabled or destructive charm prompt fired')
+ assert(#e.calls.claims==1 and e.calls.claims[1].guid==uuid(1))
+end)
+test('unchanged prompt readiness falls back to one direct claim for the same gavel',function()
+ local e=make();local target=e.add(1,25)
+ local prompt=e.addPrompt(target,'DiamondCharmClaim','Claim Diamonds')
+ e.statusReply({Ready=true});e.reply(true)
+ e.screen.enable(true);e.untilDone(function() return finished(e) end)
+ assert(#e.promptCalls==1 and e.promptCalls[1].prompt==prompt)
+ assert(#e.calls.claims==1 and e.calls.claims[1].guid==uuid(1),'prompt fallback duplicated or changed gavel')
+ assert(e.calls.claims[1].at>e.promptCalls[1].at and e.home()==e.originalPose)
+end)
+test('a fired prompt with unknown status cannot create a one-hour success deadline',function()
+ for _,afterNotReady in ipairs({false,true}) do
+  local e=make();local target=e.add(1,25)
+  e.addPrompt(target,'DiamondCharmClaim','Claim Diamonds')
+  e.statusHook(function()
+   if afterNotReady and #e.promptCalls>0 then return {Ready=false} end
+   return nil
+  end)
+  e.screen.enable(true)
+  e.untilDone(function() return #e.promptCalls==1 and idle(e) end)
+  assert(#e.calls.claims==0 and e.home()==e.originalPose,'unknown prompt result triggered a second independent claim path')
+  noSuccess(e)
+  -- Let the next preflight be unknown again; false before travel correctly
+  -- waits without a trip and is covered separately.
+  e.statusHook(function() return nil end)
+  e.untilDone(function() return #e.promptCalls==2 and idle(e) end,35)
+  assert(#e.calls.claims==0 and e.promptCalls[2].at-e.promptCalls[1].at>=30)
+  noSuccess(e)
+ end
+end)
+test('a failed prompt activation permits one direct claim for that same target',function()
+ local e=make();local target=e.add(1,25)
+ e.addPrompt(target,'DiamondCharmClaim','Claim Diamonds')
+ e.onPrompt(function() error('prompt activation unavailable') end)
+ e.reply(true);e.screen.enable(true);e.untilDone(function() return finished(e) end)
+ assert(#e.promptCalls==1 and #e.calls.claims==1 and e.calls.claims[1].guid==uuid(1))
+ assert(e.home()==e.originalPose)
+end)
+test('ownership changing after the prompt prevents the direct fallback claim',function()
+ local e=make();local target=e.add(1,25)
+ e.addPrompt(target,'DiamondCharmClaim','Claim Diamonds');e.statusReply({Ready=true})
+ e.onPrompt(function() e.plot:SetAttribute('OwnerUserId',999) end)
+ e.screen.enable(true);e.runFor(3)
+ assert(#e.promptCalls==1 and #e.calls.claims==0,'stale ownership allowed a post-prompt claim')
+ assert(e.home()==e.originalPose,'changed ownership left character at the gavel')
+end)
+test('an old unconfirmed hourly ledger is migrated without preserving a false success wait',function()
+ local ledger={lastAttemptAt=1700001000,nextAttemptAt=1700004600}
+ local e=make({backendEnv={__SyndicateCharmClaimLedgerV1={['123']=ledger}}})
+ e.add(1,25);e.reply(true);e.screen.enable(true)
+ e.untilDone(function() return finished(e) end,10)
+ assert(#e.calls.claims==1 and e.home()==e.originalPose,'legacy failed-attempt hour was kept')
+end)
+test('a hanging status probe retains the physical lease through timeout and reexecution',function()
+ local e=make();local target=e.add(1,25);local hold=true
+ e.addPrompt(target,'DiamondCharmClaim','Claim Diamonds')
+ e.statusHook(function() while hold do e.wait(.05) end;return nil end)
+ e.screen.enable(true);e.untilDone(function() return #e.calls.status==1 end)
+ e.untilDone(function() return e.home()==e.originalPose end,20)
+ e.screen.close();local fresh=e.install();fresh.enable(true)
+ e.pump(3700);e.runFor(2)
+ assert(#e.calls.status==1 and #e.calls.claims==0 and #e.promptCalls==0,'pending status probe allowed an overlapping trip')
+ hold=false;e.runFor(2)
+ assert(#e.calls.claims==0 and #e.promptCalls==0,'cancelled status completion still fired a claim')
+end)
+test('status-rejected TrophyUid is replaced only by one eligible own-model identity',function()
+ for _,mode in ipairs({'one-alternative','all-rejected','ambiguous-alternatives'}) do
+  local e=make();local attributes={GUID=uuid(7)}
+  if mode=='ambiguous-alternatives' then attributes.Guid=uuid(8) end
+  local target=e.add(1,25,attributes)
+  e.statusHook(function(request)
+   if request.guid==uuid(1) or mode=='all-rejected' then return {ok=false,reason='invalid'} end
+   return nil
+  end)
+  e.reply(true);e.screen.enable(true);e.runFor(3)
+  if mode=='one-alternative' then
+   assert(#e.calls.claims==1 and e.calls.claims[1].guid==uuid(7),'reused rejected TrophyUid or failed to select its unique alternative')
+   assert(e.home()==e.originalPose)
+  else
+   assert(#e.calls.claims==0 and #e.promptCalls==0 and #e.moves==0,'rejected or ambiguous identities authorized a claim trip')
+  end
+ end
+end)
+test('a not-ready alias does not block the unknown preferred gavel identity',function()
+ local e=make();e.add(1,25,{GUID=uuid(7)})
+ e.statusHook(function(request)
+  if request.guid==uuid(7) then return {Ready=false} end
+  return nil
+ end)
+ e.reply(true);e.screen.enable(true);e.untilDone(function() return finished(e) end)
+ assert(#e.calls.claims==1 and e.calls.claims[1].guid==uuid(1),'not-ready secondary alias blocked the preferred identity')
+end)
+test('a fully not-ready strongest gavel waits without visiting a weaker ready gavel',function()
+ local e=make();e.add(1,20);e.add(2,45)
+ e.statusHook(function(request) return {Ready=request.guid==uuid(1)} end)
+ e.screen.enable(true);e.runFor(3)
+ assert(#e.calls.claims==0 and #e.promptCalls==0 and #e.moves==0,'known not-ready gavel caused a pointless claim trip')
+ for _,request in ipairs(e.calls.status) do assert(request.guid==uuid(2),'checked a weaker gavel') end
 end)
 assert(#failures==0,table.concat(failures,'\n'))
 print('PASS '..count..' actual Diamond Charm integration scenarios; no live server success asserted')
