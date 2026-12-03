@@ -1,5 +1,6 @@
 """Exercise the actual FishTrack controller with mocked GUI and inertial reel plants.
 Usage: python tests/test_fishing_tuning.py LUAU [PROTECTED_BUILD]
+For decoded development source: python tests/test_fishing_tuning.py LUAU --decoded SOURCE
 The simulator does not reproduce or claim to verify Roblox server physics.
 """
 import base64
@@ -11,12 +12,15 @@ import tempfile
 
 luau = sys.argv[1]
 root = Path(__file__).resolve().parents[1]
-build = Path(sys.argv[2]) if len(sys.argv) > 2 else root/'StorageHunters'
-wrapper = build.read_text()
-raw = base64.b64decode(''.join(re.findall(r'^"([A-Za-z0-9+/=]+)"', wrapper, re.M)))
-assert raw, 'Protected build payload missing'
-key = b'SYNDICATE40'
-candidate = bytes((b-key[i % len(key)]-(i+1) % 251) % 256 for i, b in enumerate(raw)).decode()
+if len(sys.argv) > 2 and sys.argv[2] == '--decoded':
+    candidate = Path(sys.argv[3]).read_text()
+else:
+    build = Path(sys.argv[2]) if len(sys.argv) > 2 else root/'StorageHunters'
+    wrapper = build.read_text()
+    raw = base64.b64decode(''.join(re.findall(r'^"([A-Za-z0-9+/=]+)"', wrapper, re.M)))
+    assert raw, 'Protected build payload missing'
+    key = b'SYNDICATE40'
+    candidate = bytes((b-key[i % len(key)]-(i+1) % 251) % 256 for i, b in enumerate(raw)).decode()
 
 # v6.26 reeling-only baseline, retained to compare behavior without git/network access.
 # It is a test fixture, never injected into the release build.

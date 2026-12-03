@@ -1,0 +1,416 @@
+"""Exercise the complete fishing backend with yielding inventory/bait RPCs.
+
+python tests/test_fishing_lifecycle.py LUAU [PROTECTED_BUILD]
+python tests/test_fishing_lifecycle.py LUAU --decoded SOURCE
+The fixture models client events, not Roblox server physics.
+"""
+import base64
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+luau = sys.argv[1]
+if len(sys.argv) > 2 and sys.argv[2] == '--decoded':
+    source = Path(sys.argv[3]).read_text()
+else:
+    build = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[1] / 'StorageHunters'
+    wrapper = build.read_text()
+    raw = base64.b64decode(''.join(re.findall(r'^"([A-Za-z0-9+/=]+)"', wrapper, re.M)))
+    key = b'SYNDICATE40'
+    source = bytes((byte-key[index % len(key)]-(index+1) % 251) % 256 for index,byte in enumerate(raw)).decode()
+begin = source.index('local FishEvents = ')
+tail = source.index('    ThisHubInstance.StopFishing = function()', begin)
+end = source.index('\nend', tail)
+automation = source[begin:end]
+
+harness = r'''
+local function signal()
+ local listeners={}
+ return {Connect=function(_,callback)
+  local connection={Connected=true}
+  function connection:Disconnect() self.Connected=false end
+  table.insert(listeners,{connection=connection,callback=callback});return connection
+ end,Fire=function(_,...)
+  for _,entry in ipairs(table.clone(listeners)) do
+   if entry.connection.Connected then entry.callback(...) end
+  end
+ end}
+end
+local vectorMeta={}
+local function vector(x,y,z) return setmetatable({X=x or 0,Y=y or 0,Z=z or 0},vectorMeta) end
+function vectorMeta.__add(a,b) return vector(a.X+b.X,a.Y+b.Y,a.Z+b.Z) end
+function vectorMeta.__sub(a,b) return vector(a.X-b.X,a.Y-b.Y,a.Z-b.Z) end
+function vectorMeta.__mul(a,b) return vector(a.X*b,a.Y*b,a.Z*b) end
+function vectorMeta.__index(a,key)
+ if key=='Magnitude' then return math.sqrt(a.X*a.X+a.Y*a.Y+a.Z*a.Z) end
+end
+local Vector3={new=vector,zero=vector()}
+local Vector2={new=vector}
+local function cf(x,y,z)
+ return {Position=type(x)=='table' and x or vector(x,y,z),LookVector=vector(0,0,-1),RightVector=vector(1,0,0)}
+end
+local CFrame={new=cf}
+local RaycastParams={new=function() return {} end}
+local Enum={Material={Water='Water'},RaycastFilterType={Exclude='Exclude'}}
+local function snapshot(selected,worm,minnow,shrimp,squid)
+ return {Selected=selected,Stock={Worm=worm or 0,Minnow=minnow or 0,Shrimp=shrimp or 0,Squid=squid or 0},
+  Locked={},Shop={Worm={Left=999},Minnow={Left=999},Shrimp={Left=999},Squid={Left=999}}}
+end
+local function make()
+ local now=100
+ local jobs={}
+ local task={}
+ local os={clock=function() return now end}
+ function task.spawn(fn,...)
+  local args={...};table.insert(jobs,{thread=coroutine.create(function() fn(table.unpack(args)) end),wake=now})
+ end
+ task.defer=task.spawn
+ function task.delay(seconds,fn,...) local args={...};table.insert(jobs,{thread=coroutine.create(function() fn(table.unpack(args)) end),wake=now+seconds}) end
+ function task.wait(seconds) return coroutine.yield(seconds or .016) end
+ local function pump(seconds)
+  now+=seconds or .02
+  local ready=jobs;jobs={}
+  for _,job in ipairs(ready) do
+   if job.wake<=now then
+    local ok,delay=coroutine.resume(job.thread);assert(ok,delay)
+    if coroutine.status(job.thread)~='dead' then job.wake=now+(delay or .016);table.insert(jobs,job) end
+   else table.insert(jobs,job) end
+  end
+ end
+ local function runFor(seconds)
+  local deadline=now+seconds
+  while now<deadline do pump(math.min(.02,deadline-now)) end
+ end
+ local function untilDone(predicate,seconds)
+  local deadline=now+(seconds or 5)
+  while now<deadline do if predicate() then return end;pump() end
+  assert(predicate(),'Fishing lifecycle fixture timed out')
+ end
+ local methods={}
+ local function node(name,class,parent,attributes)
+  local n=setmetatable({Name=name,ClassName=class,Parent=parent,children={},attributes=attributes or {},Visible=true,Enabled=true,
+   AbsoluteSize=vector(100,20),AbsolutePosition=vector(),CFrame=cf()}, {__index=methods})
+  if parent then table.insert(parent.children,n) end
+  return n
+ end
+ function methods:IsA(class)
+  return self.ClassName==class or class=='BasePart' and self.ClassName=='Part'
+   or class=='GuiObject' and (self.ClassName=='Frame' or self.ClassName=='ImageLabel')
+ end
+ function methods:GetAttribute(name) return self.attributes[name] end
+ function methods:SetAttribute(name,value) self.attributes[name]=value end
+ function methods:GetChildren()
+  local children={};for _,child in ipairs(self.children) do if child.Parent==self then table.insert(children,child) end end;return children
+ end
+ function methods:GetDescendants()
+  local list={};for _,child in ipairs(self:GetChildren()) do table.insert(list,child);for _,descendant in ipairs(child:GetDescendants()) do table.insert(list,descendant) end end;return list
+ end
+ function methods:FindFirstChild(name,recursive)
+  for _,child in ipairs(self:GetChildren()) do if child.Name==name then return child end end
+  if recursive then for _,child in ipairs(self:GetChildren()) do local found=child:FindFirstChild(name,true);if found then return found end end end
+ end
+ function methods:FindFirstChildOfClass(class)
+  for _,child in ipairs(self:GetChildren()) do if child:IsA(class) then return child end end
+ end
+ function methods:WaitForChild(name) return assert(self:FindFirstChild(name),'Missing fixture child '..name) end
+ local LocalPlayer=node('Logan','Player')
+ LocalPlayer.CharacterAdded=signal()
+ local character=node('Character','Model')
+ local root=node('HumanoidRootPart','Part',character)
+ root.Position=vector();LocalPlayer.Character=character
+ local rod=node('Fishing Rod','Tool',character,{ItemId=1,Guid='rod-guid',Condition=100,Category='FishingRod'})
+ local playerGui=node('PlayerGui','PlayerGui',LocalPlayer)
+ local reelGui=node('FishingReelGui','ScreenGui',playerGui)
+ local reel=node('ReelMinigame','Frame',reelGui);reel.Visible=false
+ local bar=node('CatchBar','Frame',reel);bar.AbsoluteSize=vector(1000,20)
+ local fish=node('Fish','ImageLabel',bar);fish.AbsoluteSize=vector(20,20);fish.AbsolutePosition=vector(790,0)
+ local zone=node('Zone','Frame',bar);zone.AbsoluteSize=vector(160,20);zone.AbsolutePosition=vector(120,0)
+ local water=node('Water','Part')
+ local workspace={CurrentCamera={ViewportSize=vector(1920,1080),CFrame=cf()},Raycast=function() return {Instance=water,Material=Enum.Material.Water,Position=vector(0,0,-45)} end}
+ local calls={cast={},cancel={},select={},inventory=0,equip={},input={},state=0,baitInFlight=0,baitPeak=0,
+  selectInFlight=0,stateInFlight=0,selectPeak=0,statePeak=0}
+ local inventoryHold,selectHold,stateHold=false,false,false
+ local castHook,inventoryHook
+ local baitState=snapshot('Worm',1,8,3,3)
+ local selectReply=true
+ local autoConfirm=true
+ local ReplicatedStorage=node('ReplicatedStorage','ReplicatedStorage')
+ local events=node('Events','Folder',ReplicatedStorage)
+ local misc=node('Misc','Folder',events)
+ local inventory=node('Inventory','Folder',events)
+ local bait=node('FishingBait','Folder',events)
+ local function event(parent,name)
+  local remote=node(name,'RemoteEvent',parent);remote.OnClientEvent=signal();return remote
+ end
+ local cast=event(misc,'FishingCast')
+ function cast:FireServer(...) table.insert(calls.cast,{at=now});if castHook then castHook(...) end end
+ local cancel=event(misc,'FishingCancel')
+ function cancel:FireServer() table.insert(calls.cancel,{at=now}) end
+ local stateEvent=event(misc,'FishingState')
+ local getInventory=node('GetPlayerInventory','RemoteFunction',inventory)
+ function getInventory:InvokeServer()
+  calls.inventory+=1
+  if inventoryHook then inventoryHook() end
+  while inventoryHold do task.wait(.02) end
+  return {Inventory={['rod-guid']={Guid='rod-guid',ItemId=1,Name='Fishing Rod',Category='FishingRod',Condition=100}}}
+ end
+ local equip=event(inventory,'EquipItem')
+ function equip:FireServer(guid) table.insert(calls.equip,guid) end
+ local changed=event(bait,'Changed')
+ local function baitEnter(mode)
+  calls.baitInFlight+=1;calls.baitPeak=math.max(calls.baitPeak,calls.baitInFlight)
+  local field=mode..'InFlight';calls[field]+=1
+  calls[mode..'Peak']=math.max(calls[mode..'Peak'],calls[field])
+  assert(calls[field]==1,'Overlapping physical bait '..mode..' RPCs')
+ end
+ local select=node('Select','RemoteFunction',bait)
+ function select:InvokeServer(name)
+  baitEnter('select');table.insert(calls.select,{name=name,at=now})
+  while selectHold do task.wait(.02) end
+  if autoConfirm and selectReply~=false then
+   baitState=table.clone(baitState);baitState.Selected=name;changed.OnClientEvent:Fire(baitState)
+  end
+  calls.baitInFlight-=1;calls.selectInFlight-=1
+  return selectReply
+ end
+ local getState=node('GetState','RemoteFunction',bait)
+ function getState:InvokeServer()
+  baitEnter('state');calls.state+=1;local result=baitState
+  while stateHold do task.wait(.02) end
+  calls.baitInFlight-=1;calls.stateInFlight-=1;return result
+ end
+ local function mouse(down) table.insert(calls.input,{down=down,at=now,reel=reel.Visible}) end
+ local game={GetService=function(_,name)
+  if name=='VirtualInputManager' then return {SendMouseButtonEvent=function(_,x,y,button,down) mouse(down) end} end
+  if name=='VirtualUser' then return {Button1Down=function() mouse(true) end,Button1Up=function() mouse(false) end} end
+  error('Unexpected fixture service '..name)
+ end}
+ local warnings={}
+ local function warn(...) table.insert(warnings,{...}) end
+ local HubDestroyed=false
+ local State={AutoFishing=false}
+ local RunIds={Fishing=0}
+ local ThisHubInstance={}
+ local MainPage={}
+ local toggleCallback
+ local function CreateToggle(_,name,key,callback)
+  assert(name=='Auto Fishing' and key=='AutoFishing');toggleCallback=callback
+ end
+ local function TrackConnection(connection) return connection end
+'''+automation+r'''
+ local function setEnabled(value)
+  if State.AutoFishing==value then return end
+  State.AutoFishing=value;toggleCallback(value)
+ end
+ return {
+  enable=setEnabled,pump=pump,runFor=runFor,untilDone=untilDone,calls=calls,warnings=warnings,now=function() return now end,
+  event=function(name,data) stateEvent.OnClientEvent:Fire(name,data) end,
+  bait=function(data) baitState=data;changed.OnClientEvent:Fire(data) end,
+  reel=function(value) reel.Visible=value end,
+  reelEnabled=function(value) reelGui.Enabled=value end,
+  positions=function(fishX,zoneX) fish.AbsolutePosition=vector(fishX*1000-10,0);zone.AbsolutePosition=vector(zoneX*1000-80,0) end,
+  inventoryHold=function(value) inventoryHold=value end,selectHold=function(value) selectHold=value end,stateHold=function(value) stateHold=value end,
+  selectReply=function(value) selectReply=value end,autoConfirm=function(value) autoConfirm=value end,
+  onCast=function(fn) castHook=fn end,onInventory=function(fn) inventoryHook=fn end,
+  removeGetState=function() getState.Parent=nil end,
+  inspect=function() return FishPhase,FishSessionLocked,FishCastId end,
+  baitData=function() return FishBait.snapshot end,
+  respawn=function()
+   local replacement=node('Replacement','Model');LocalPlayer.Character=replacement;LocalPlayer.CharacterAdded:Fire(replacement)
+  end,
+  close=function() HubDestroyed=true;State.AutoFishing=false;ThisHubInstance.StopFishing() end,
+ }
+end
+local tests,failures=0,{}
+local function test(name,fn)
+ local ok,err=pcall(fn)
+ if ok then tests+=1;print('PASS '..name)
+ else failures[#failures+1]=name..': '..tostring(err);print('FAIL '..name..': '..tostring(err)) end
+end
+local function beginReel(e)
+ e.bait(snapshot('Worm',1,8,3,3));e.enable(true)
+ e.untilDone(function() return #e.calls.cast==1 end)
+ e.event('cast',{castId='cast-A'});e.reel(true);e.event('reel',{castId='cast-A'});e.runFor(.1)
+end
+local function assertNoInterruption(e,casts)
+ assert(#e.calls.cast==casts,'unexpected cast interrupted the current fish')
+ assert(#e.calls.cancel==0,'unexpected cancel interrupted the current fish')
+ assert(#e.calls.equip==0,'rod was re-equipped during the current fish')
+end
+
+test('bait depletion switches immediately during a live reel without casting or cancelling',function()
+ local e=make();beginReel(e)
+ local depleted=e.now();e.bait(snapshot('Worm',0,8,3,3))
+ e.runFor(.2)
+ assert(#e.calls.select==1 and e.calls.select[1].name=='Minnow','depleted bait waited for the next cast')
+ assert(e.calls.select[1].at-depleted<=.15,'bait switch was delayed during reel')
+ assertNoInterruption(e,1)
+ e.runFor(1);assert(#e.calls.select==1,'confirmed bait selection repeated')
+end)
+test('depleted bait switches while waiting for a bite and while the catch finishes',function()
+ for _,phase in ipairs({'waiting','finishing'}) do
+  local e=make();e.bait(snapshot('Worm',1,8));e.enable(true);e.untilDone(function() return #e.calls.cast==1 end)
+  e.event('cast',{castId='cast-A'})
+  if phase=='finishing' then e.reel(true);e.event('reel',{castId='cast-A'});e.event('done',{castId='cast-A'}) end
+  e.bait(snapshot('Worm',0,8));e.runFor(.2)
+  assert(#e.calls.select==1 and e.calls.select[1].name=='Minnow',phase..' blocked bait maintenance')
+  assertNoInterruption(e,1)
+ end
+end)
+test('Changed starts bait switching even while rod inventory RPC is blocked',function()
+ local e=make();e.inventoryHold(true);e.bait(snapshot('Worm',1,8));e.enable(true)
+ e.untilDone(function() return e.calls.inventory==1 end)
+ e.event('cast',{castId='cast-A'});e.reel(true);e.event('reel',{castId='cast-A'})
+ e.bait(snapshot('Worm',0,8));e.runFor(.2)
+ assert(#e.calls.select==1 and e.calls.select[1].name=='Minnow','blocked rod read starved bait Changed')
+ e.inventoryHold(false);e.runFor(.3);assertNoInterruption(e,0)
+end)
+test('Changed can replace bait during a blocked old GetState without accepting its stale reply',function()
+ local e=make();e.stateHold(true);e.enable(true)
+ e.untilDone(function() return e.calls.stateInFlight==1 end)
+ e.event('cast',{castId='manual-session'});e.reel(true);e.event('reel',{castId='manual-session'})
+ e.bait(snapshot('Worm',0,0,0,3));e.runFor(.2)
+ assert(#e.calls.select==1 and e.calls.select[1].name=='Squid','slow GetState blocked urgent replacement')
+ assert(e.calls.stateInFlight==1 and e.calls.baitPeak==2 and e.calls.selectPeak==1,'read and Select concurrency was not bounded')
+ assert(e.baitData().selected=='Squid');assertNoInterruption(e,0)
+ e.stateHold(false);e.runFor(.4)
+ assert(e.baitData().selected=='Squid' and e.baitData().stock.Worm==0,'late old state overwrote the replacement')
+ assert(#e.calls.select==1 and e.calls.selectPeak==1 and e.calls.statePeak==1);assertNoInterruption(e,0)
+end)
+test('server reel or cast arriving during inventory read prevents the queued cast',function()
+ for _,state in ipairs({'cast','reel'}) do
+  local e=make();e.inventoryHold(true);e.bait(snapshot('Worm',1,8));e.enable(true)
+  e.untilDone(function() return e.calls.inventory==1 end)
+  e.event(state,{castId='manual-session'})
+  if state=='reel' then e.reel(true) end
+  e.inventoryHold(false);e.runFor(.3)
+  assertNoInterruption(e,0)
+ end
+end)
+test('a done event during inventory read cannot be overwritten by the queued cast',function()
+ local e=make();e.inventoryHold(true);e.bait(snapshot('Worm',1,8));e.enable(true)
+ e.untilDone(function() return e.calls.inventory==1 end)
+ e.event('cast',{castId='manual-session'});e.event('reel',{castId='manual-session'})
+ e.event('done',{castId='manual-session'});e.inventoryHold(false);e.runFor(.3)
+ assertNoInterruption(e,0)
+end)
+test('GUI appearance during a yielding rod read blocks casting before any state packet',function()
+ local e=make();e.inventoryHold(true);e.bait(snapshot('Worm',1,8));e.enable(true)
+ e.untilDone(function() return e.calls.inventory==1 end)
+ e.reel(true);e.inventoryHold(false);e.pump();e.reel(false);e.runFor(.3)
+ assertNoInterruption(e,0)
+ assert(e.inspect()~='equipping','brief GUI appearance stranded the cast worker in equipping')
+end)
+test('server done does not recast until the reel GUI has stayed hidden',function()
+ local e=make();beginReel(e);local before=#e.calls.input;e.event('done',{castId='cast-A'})
+ e.runFor(2);assertNoInterruption(e,1)
+ for index=before+1,#e.calls.input do assert(not e.calls.input[index].down,'finished catch GUI restarted reel mouse input') end
+ e.reel(false);e.runFor(.2);e.reel(true);e.runFor(.2);assertNoInterruption(e,1)
+ e.reel(false);e.untilDone(function() return #e.calls.cast==2 end,5)
+ assert(#e.calls.cancel==0,'finishing recovery cancelled the next cycle')
+end)
+test('a disabled reel ScreenGui never receives tracking mouse input',function()
+ local e=make();e.reel(true);e.reelEnabled(false);e.bait(snapshot('Worm',1,8));e.enable(true);e.runFor(.5)
+ for _,input in ipairs(e.calls.input) do assert(not input.down,'hidden reel caused a global mouse press') end
+ assert(#e.calls.cancel==0)
+end)
+test('a stale done packet cannot end the current cast and trigger a new one',function()
+ local e=make();beginReel(e);e.event('done',{castId='older-cast'});e.reel(false);e.runFor(3)
+ assertNoInterruption(e,1)
+ e.event('done',{castId='cast-A'});e.untilDone(function() return #e.calls.cast==2 end,5)
+end)
+test('delayed duplicate reel packets cannot resurrect a finished cast',function()
+ local e=make();beginReel(e);e.event('done',{castId='cast-A'});e.reel(false)
+ e.untilDone(function() return #e.calls.cast==2 end,5)
+ e.event('reel',{castId='cast-A'});e.event('done',{castId='cast-A'});e.runFor(3)
+ assertNoInterruption(e,2)
+ e.event('cast',{castId='cast-B'});e.event('done',{castId='cast-B'})
+ e.untilDone(function() return #e.calls.cast==3 end,5)
+end)
+test('a mismatched cast packet cannot overwrite the identity of the current fish',function()
+ local e=make();e.bait(snapshot('Worm',1,8));e.enable(true);e.untilDone(function() return #e.calls.cast==1 end)
+ e.event('cast',{castId='cast-A'});e.event('cast',{castId='older-cast'});e.event('done',{castId='cast-A'})
+ e.untilDone(function() return #e.calls.cast==2 end,5)
+ assert(#e.calls.cancel==0)
+end)
+test('a reel packet supplies the current identity when its cast packet was missed',function()
+ local e=make();e.bait(snapshot('Worm',1,8));e.enable(true);e.untilDone(function() return #e.calls.cast==1 end)
+ e.event('reel',{castId='cast-A'});e.event('done',{castId='older-cast'});e.runFor(3)
+ assertNoInterruption(e,1)
+ e.event('done',{castId='cast-A'});e.untilDone(function() return #e.calls.cast==2 end,5)
+end)
+test('empty owned bait with stocked shop never interrupts or selects unavailable bait',function()
+ local e=make();beginReel(e);e.bait(snapshot('Worm'));e.runFor(.5)
+ assert(#e.calls.select==0,'shop stock was mistaken for owned bait');assertNoInterruption(e,1)
+ local state=snapshot('Worm');state.Stock['Neon Worm']=2;e.bait(state);e.runFor(.2)
+ assert(#e.calls.select==1 and e.calls.select[1].name=='Neon Worm');assertNoInterruption(e,1)
+end)
+test('off and on while Select is yielding retains one RPC and no reel interruption',function()
+ local e=make();beginReel(e);e.selectHold(true);e.bait(snapshot('Worm',0,8));e.runFor(.2)
+ assert(#e.calls.select==1 and e.calls.baitInFlight==1)
+ e.enable(false);e.enable(true);e.runFor(.3)
+ assert(#e.calls.select==1 and e.calls.selectPeak==1);assertNoInterruption(e,1)
+ e.selectHold(false);e.runFor(.4)
+ assert(e.calls.selectPeak==1 and #e.calls.select==1);assertNoInterruption(e,1)
+end)
+test('re-enable adopts a new manual fish observed after the old fish finished while off',function()
+ local e=make();beginReel(e);e.enable(false)
+ local before=#e.calls.input
+ e.event('done',{castId='cast-A'});e.reel(false)
+ e.event('cast',{castId='cast-B'});e.event('reel',{castId='cast-B'});e.reel(true);e.runFor(.1)
+ for index=before+1,#e.calls.input do assert(not e.calls.input[index].down,'disabled automation controlled the manual catch') end
+ e.enable(true);e.runFor(.2)
+ local phase,locked,id=e.inspect()
+ assert(phase=='reeling' and locked and id=='cast-B','completed old session blocked the new manual fish')
+ local tracked=false
+ for index=before+1,#e.calls.input do if e.calls.input[index].down then tracked=true end end
+ assert(tracked,'re-enabled automation did not track the current manual fish');assertNoInterruption(e,1)
+ e.event('done',{castId='cast-B'});e.reel(false)
+ e.untilDone(function() return #e.calls.cast==2 end,5)
+ assert(#e.calls.cancel==0)
+end)
+test('a yielding bait Select only pauses input briefly then restores reel control',function()
+ local e=make();beginReel(e);e.selectHold(true)
+ local depleted=e.now();local before=#e.calls.input
+ e.bait(snapshot('Worm',0,8));e.runFor(.6)
+ assert(e.calls.baitInFlight==1,'bait selection was not pending')
+ for index=before+1,#e.calls.input do assert(not e.calls.input[index].down,'mouse pressed during brief bait-menu suppression') end
+ e.runFor(.4)
+ local resumed=false
+ for index=before+1,#e.calls.input do
+  if e.calls.input[index].down then
+   resumed=true;assert(e.calls.input[index].at-depleted<=1,'pending Select kept input paused too long')
+  end
+ end
+ assert(resumed and e.calls.baitInFlight==1,'hung Select stopped reel input indefinitely')
+ before=#e.calls.input
+ e.positions(.1,.8);e.runFor(.1);e.positions(.8,.2);e.runFor(.1)
+ local released,pressed=false,false
+ for index=before+1,#e.calls.input do
+  if e.calls.input[index].down then pressed=true else released=true end
+ end
+ assert(released and pressed,'reel stopped responding after its brief Select pause')
+ assertNoInterruption(e,1)
+ e.selectHold(false);e.runFor(.2);assert(e.calls.selectPeak==1)
+end)
+test('cancelling a blocked rod read cannot cast after it returns',function()
+ local e=make();e.inventoryHold(true);e.bait(snapshot('Worm',1,8));e.enable(true)
+ e.untilDone(function() return e.calls.inventory==1 end)
+ e.enable(false);e.inventoryHold(false);e.runFor(.5)
+ assertNoInterruption(e,0)
+end)
+test('bait-only Select confirmation cannot unlock an active cast',function()
+ local e=make();beginReel(e);e.autoConfirm(false);e.selectReply({ok=true,Selected='Minnow'})
+ e.bait(snapshot('Worm',0,8));e.runFor(.5)
+ assert(#e.calls.select==1);assertNoInterruption(e,1)
+ e.bait(snapshot('Minnow',0,8));e.runFor(.5);assertNoInterruption(e,1)
+end)
+assert(#failures==0,table.concat(failures,'\n'))
+print('PASS '..tests..' complete fishing lifecycle scenarios; real fishing block, no Roblox physics claim')
+'''
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / 'fishing_lifecycle.luau'
+    path.write_text(harness)
+    subprocess.run([luau, str(path)], check=True)
