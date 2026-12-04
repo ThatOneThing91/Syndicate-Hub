@@ -123,11 +123,21 @@ local FishGuiObjects=nil
 local FishLastGuiSeen=0
 local visible=true
 local switches={}
+local effectiveHeld=false
+local droppedHold=false
+local effectiveReleasedAt=nil
 local bar={AbsoluteSize={X=1000},AbsolutePosition={X=0}}
 local fish={AbsoluteSize={X=20},AbsolutePosition={X=490}}
 local zone={AbsoluteSize={X=160},AbsolutePosition={X=420}}
 local function FishInput(down)
     table.insert(switches,{at=now,down=down})
+    if not down then
+        effectiveHeld=false
+        if droppedHold then effectiveReleasedAt=now end
+    elseif not droppedHold or effectiveReleasedAt and now-effectiveReleasedAt>=.035-1e-8 then
+        effectiveHeld=true
+        droppedHold=false
+    end
     return true
 end
 local function FishRelease()
@@ -141,11 +151,15 @@ return {
  step=function(t,x,z,show)
     now=t; visible=show~=false
     fish.AbsolutePosition.X=x*1000-10
-    zone.AbsolutePosition.X=z*1000-80
+    zone.AbsolutePosition.X=z*1000-zone.AbsoluteSize.X*.5
     FishTrack()
     return FishMouseHeld,FishVelocity,FishZoneVelocity
  end,
  switches=switches,
+ effectiveHeld=function() return effectiveHeld end,
+ dropHold=function() effectiveHeld=false;droppedHold=true;effectiveReleasedAt=nil end,
+ zoneWidth=function(width) zone.AbsoluteSize.X=width*1000 end,
+ replaceGui=function() fish=table.clone(fish);zone=table.clone(zone) end,
 }
 end
 '''
@@ -198,6 +212,90 @@ for _,fps in ipairs({30,60,120}) do
  end
  assert(retries>=1,'Stuck hold was never released and retried')
 end
+-- The recorded failure drifted left while the gold target stayed to the right.
+-- Normalized from the 297 px bar: at 8.5 s gold=416, zone=364; at 9 s zone=305.
+-- Losing effective input is distinct from the controller believing it is held.
+local function videoDrift(factory,width,reverseAfterRelease)
+ local ctl=factory();ctl.zoneWidth(width)
+ local start=8.5
+ local function position(elapsed) return (364-118*elapsed-240)/297 end
+ assert(ctl.step(start,(416-240)/297,position(0)),'fixture must request rightward input')
+ ctl.dropHold()
+ assert(not ctl.effectiveHeld(),'fixture did not drop effective input')
+ local releaseAt,repairedAt
+ for frame=1,25 do
+  local elapsed=frame*.02
+  local x=reverseAfterRelease and releaseAt and .05 or (416-240)/297
+  ctl.step(start+elapsed,x,position(elapsed))
+  if not releaseAt then
+   for _,event in ipairs(ctl.switches) do if not event.down then releaseAt=event.at;break end end
+  end
+  if ctl.effectiveHeld() then repairedAt=start+elapsed;break end
+ end
+ return ctl,releaseAt,repairedAt
+end
+-- The original stationary-only recovery cannot notice a continuously moving zone.
+local prior,priorRelease,priorRepair=videoDrift(oldController,98/297,false)
+assert(not priorRelease and not priorRepair,'recorded drift fixture unexpectedly repaired the old controller')
+for _,width in ipairs({.16,98/297}) do
+ local drift,released,repaired=videoDrift(newController,width,false)
+ assert(released and repaired,'lost hold was not repaired while the zone was still drifting')
+ assert(repaired-8.5<=.5,'wrong-way input repair waited too long or waited for the wall')
+ assert(repaired-released>=.035-1e-8,'wrong-way recovery did not give the release a real frame gap')
+ assert(repaired-released<=.1,'wrong-way recovery stopped chasing after release')
+ local reversed,reverseRelease,reverseRepair=videoDrift(newController,width,true)
+ assert(reverseRelease,'fixture did not enter the recovery release gap')
+ assert(not reverseRepair,'recovery blindly repressed after the gold target moved left')
+ for _,event in ipairs(reversed.switches) do
+  assert(not (event.down and event.at>reverseRelease),'queued recovery press ignored the new target')
+ end
+end
+-- Persistent dropped input may retry, but must not spam releases during a slow drift.
+local recurring=newController();recurring.zoneWidth(98/297)
+recurring.step(10,.9,.65);recurring.dropHold()
+local releaseTimes={}
+local observed=1
+for frame=1,150 do
+ local elapsed=frame*.02
+ recurring.step(10+elapsed,.9,.65-.08*elapsed)
+ for index=observed+1,#recurring.switches do
+  local event=recurring.switches[index]
+  if not event.down then releaseTimes[#releaseTimes+1]=event.at end
+ end
+ observed=#recurring.switches
+ if recurring.effectiveHeld() then recurring.dropHold() end
+end
+assert(#releaseTimes>=2,'persistent wrong-way input never retried recovery')
+for index=2,#releaseTimes do
+ assert(releaseTimes[index]-releaseTimes[index-1]>=.85-1e-8,'wrong-way recovery ignored retry cooldown')
+end
+-- Brief normal inertia must not be mistaken for lost input.
+local inertia=newController()
+inertia.step(20,.8,.5)
+for frame=1,20 do
+ local elapsed=frame*.02
+ local z=elapsed<=.18 and .5-.2*elapsed or .464+.2*(elapsed-.18)
+ inertia.step(20+elapsed,.8,z)
+end
+assert(#inertia.switches==1 and inertia.switches[1].down,'ordinary braking inertia triggered a recovery pulse')
+-- A partly accumulated failure must not survive a hidden/replaced GUI or a stale sample.
+for _,interruption in ipairs({'hidden','replacement','frame gap'}) do
+ local fresh=newController()
+ fresh.step(30,.85,.5);fresh.dropHold()
+ for frame=1,16 do fresh.step(30+frame*.02,.85,.5-frame*.004) end
+ assert(#fresh.switches==1,'fixture recovered before it accumulated the failure window')
+ local resumeAt
+ if interruption=='hidden' then
+  fresh.step(30.34,.85,.432,false);resumeAt=30.36
+ elseif interruption=='replacement' then
+  fresh.replaceGui();resumeAt=30.34
+ else
+  resumeAt=30.52
+ end
+ for frame=0,4 do fresh.step(resumeAt+frame*.02,.85,.43-frame*.004) end
+ assert(#fresh.switches==1,interruption..' carried a stale wrong-way timer into the next visible sample')
+end
+print('PASS recorded wrong-way drift, dropped effective hold, target reversal, recovery cooldown, inertia and GUI/sample reset.')
 -- Preserve input release when the reel disappears.
 local lost=newController()
 local held=lost.step(.1,.8,.2)

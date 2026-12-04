@@ -24,6 +24,8 @@ begin = source.index('local FishEvents = ')
 tail = source.index('    ThisHubInstance.StopFishing = function()', begin)
 end = source.index('\nend', tail)
 automation = source[begin:end]
+offer_begin = source.index('local function clickNative(button,attempt)')
+offer_click = source[offer_begin:source.index('local lastGuiSeen=0', offer_begin)]
 
 harness = r'''
 local function signal()
@@ -130,7 +132,7 @@ local function make()
  local water=node('Water','Part')
  local workspace={CurrentCamera={ViewportSize=vector(1920,1080),CFrame=cf()},Raycast=function() return {Instance=water,Material=Enum.Material.Water,Position=vector(0,0,-45)} end}
  local calls={cast={},cancel={},select={},inventory=0,equip={},input={},state=0,baitInFlight=0,baitPeak=0,
-  selectInFlight=0,stateInFlight=0,selectPeak=0,statePeak=0}
+  selectInFlight=0,stateInFlight=0,selectPeak=0,statePeak=0,offerDirect=0}
  local inventoryHold,selectHold,stateHold=false,false,false
  local castHook,inventoryHook
  local baitState=snapshot('Worm',1,8,3,3)
@@ -181,7 +183,14 @@ local function make()
   while stateHold do task.wait(.02) end
   calls.baitInFlight-=1;calls.stateInFlight-=1;return result
  end
- local function mouse(down) table.insert(calls.input,{down=down,at=now,reel=reel.Visible}) end
+ local physicalHeld=false
+ local function mouse(down,external)
+  physicalHeld=down
+  table.insert(calls.input,{down=down,at=now,reel=reel.Visible,external=external})
+ end
+ local offerButton={Parent=playerGui,AbsolutePosition=vector(100,100),AbsoluteSize=vector(100,40),
+  MouseButton1Click={},Activated={}}
+ local function firesignal() calls.offerDirect+=1 end
  local game={GetService=function(_,name)
   if name=='VirtualInputManager' then return {SendMouseButtonEvent=function(_,x,y,button,down) mouse(down) end} end
   if name=='VirtualUser' then return {Button1Down=function() mouse(true) end,Button1Up=function() mouse(false) end} end
@@ -199,7 +208,7 @@ local function make()
   assert(name=='Auto Fishing' and key=='AutoFishing');toggleCallback=callback
  end
  local function TrackConnection(connection) return connection end
-'''+automation+r'''
+'''+automation+'\n'+offer_click+r'''
  local function setEnabled(value)
   if State.AutoFishing==value then return end
   State.AutoFishing=value;toggleCallback(value)
@@ -211,6 +220,9 @@ local function make()
   reel=function(value) reel.Visible=value end,
   reelEnabled=function(value) reelGui.Enabled=value end,
   positions=function(fishX,zoneX) fish.AbsolutePosition=vector(fishX*1000-10,0);zone.AbsolutePosition=vector(zoneX*1000-80,0) end,
+  externalClick=function() mouse(true,true);mouse(false,true) end,
+  physicalHeld=function() return physicalHeld end,
+  offerClick=function(attempt) return clickNative(offerButton,attempt) end,
   inventoryHold=function(value) inventoryHold=value end,selectHold=function(value) selectHold=value end,stateHold=function(value) stateHold=value end,
   selectReply=function(value) selectReply=value end,autoConfirm=function(value) autoConfirm=value end,
   onCast=function(fn) castHook=fn end,onInventory=function(fn) inventoryHook=fn end,
@@ -452,6 +464,100 @@ test('bait-only Select confirmation cannot unlock an active cast',function()
  e.bait(snapshot('Worm',0,8));e.runFor(.5)
  assert(#e.calls.select==1);assertNoInterruption(e,1)
  e.bait(snapshot('Minnow',0,8));e.runFor(.5);assertNoInterruption(e,1)
+end)
+test('an external mouse click cannot leave the live reel drifting away without recovery',function()
+ local e=make();e.positions(.85,.55);beginReel(e);e.runFor(.22)
+ assert(e.physicalHeld(),'fixture must begin with an actual held button')
+ e.externalClick();assert(not e.physicalHeld(),'external click must release the shared button')
+ local before=#e.calls.input
+ local z=.55
+ local lostAt=e.now()
+ while not e.physicalHeld() and e.now()-lostAt<.55 do
+  z-=.30*.02;e.positions(.85,z);e.runFor(.02)
+ end
+ assert(e.physicalHeld() and z>.35,'tracker waited until the left wall instead of restoring the lost hold')
+ local releasedAt,presses=nil,0
+ for index=before+1,#e.calls.input do
+  local input=e.calls.input[index]
+  if not input.external then
+   if input.down then
+    assert(releasedAt and input.at-releasedAt>=.035-1e-8,'restored hold lacked a real release interval')
+    presses+=1
+   else releasedAt=input.at end
+  end
+ end
+ assert(presses==1,'lost hold recovery did not issue exactly one replacement press')
+ for _=1,15 do z+=.2*.02;e.positions(.85,z);e.runFor(.02) end
+ assert(e.physicalHeld(),'recovered reel immediately dropped its input again')
+ assertNoInterruption(e,1)
+end)
+test('repeated external mouse releases cannot turn recovery into rapid input spam',function()
+ local e=make();e.positions(.95,.75);beginReel(e);e.runFor(.22)
+ local before=#e.calls.input
+ local z=.75
+ for _=1,125 do
+  e.externalClick();z-=.08*.02;e.positions(.95,z);e.runFor(.02)
+ end
+ local lastRelease,releases,presses=nil,0,0
+ for index=before+1,#e.calls.input do
+  local input=e.calls.input[index]
+  if not input.external then
+   if input.down then
+    assert(lastRelease and input.at-lastRelease>=.035-1e-8,'recovery bypassed release debounce')
+    presses+=1
+   else
+    if lastRelease then assert(input.at-lastRelease>=.85-1e-8,'repeated interference caused rapid recovery pulses') end
+    lastRelease=input.at;releases+=1
+   end
+  end
+ end
+ assert(releases>=2 and releases<=3 and presses>=2 and presses<=releases,'recovery stopped retrying or spammed inputs')
+ assertNoInterruption(e,1)
+end)
+test('off close and server completion cancel a recovery before its replacement press',function()
+ for _,stop in ipairs({'off','close','done'}) do
+  local e=make();e.positions(.85,.55);beginReel(e);e.runFor(.22);e.externalClick()
+  local before=#e.calls.input
+  local z=.55
+  local released=false
+  for _=1,30 do
+   z-=.30*.02;e.positions(.85,z);e.runFor(.02)
+   for index=before+1,#e.calls.input do
+    local input=e.calls.input[index]
+    if not input.external and not input.down then released=true end
+   end
+   if released then break end
+  end
+  assert(released and not e.physicalHeld(),'fixture did not stop between recovery release and replacement press')
+  if stop=='off' then e.enable(false)
+  elseif stop=='close' then e.close()
+  else e.event('done',{castId='cast-A',reason='caught'}) end
+  before=#e.calls.input;e.runFor(1)
+  for index=before+1,#e.calls.input do assert(not e.calls.input[index].down,stop..' allowed a stale recovery press') end
+  assert(not e.physicalHeld(),stop..' left a recovery hold active')
+  assertNoInterruption(e,1)
+ end
+end)
+test('shop offers keep direct handlers working but defer global clicks until fishing releases input',function()
+ for _,finished in ipairs({'done','off','hidden'}) do
+  local e=make();beginReel(e)
+  local before=#e.calls.input
+  assert(e.physicalHeld(),'fixture must hold fishing input before processing an offer')
+  assert(e.offerClick(1) and e.offerClick(2),'direct offer handlers were blocked by fishing')
+  assert(e.calls.offerDirect==2 and #e.calls.input==before,'direct offer handling used global mouse input')
+  for _=1,3 do
+   assert(not e.offerClick(3),'global offer click interrupted the active fishing hold')
+  end
+  assert(#e.calls.input==before and e.physicalHeld(),'deferred offer click released fishing input')
+  if finished=='done' then e.event('done',{castId='cast-A',reason='caught'})
+  elseif finished=='off' then e.enable(false)
+  else e.reelEnabled(false) end
+  before=#e.calls.input
+  assert(e.offerClick(3),'offer fallback remained blocked after '..finished)
+  assert(#e.calls.input==before+2 and e.calls.input[before+1].down and not e.calls.input[before+2].down,
+   'resumed offer fallback did not preserve its normal click')
+  assertNoInterruption(e,1)
+ end
 end)
 assert(#failures==0,table.concat(failures,'\n'))
 print('PASS '..tests..' complete fishing lifecycle scenarios; real fishing block, no Roblox physics claim')
