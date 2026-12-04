@@ -218,6 +218,11 @@ local function make()
   event=function(name,data) stateEvent.OnClientEvent:Fire(name,data) end,
   bait=function(data) baitState=data;changed.OnClientEvent:Fire(data) end,
   reel=function(value) reel.Visible=value end,
+  controls=function(value) bar.Visible=value end,
+  translatePanel=function(dx,dy)
+   local delta=vector(dx,dy)
+   bar.AbsolutePosition+=delta;fish.AbsolutePosition+=delta;zone.AbsolutePosition+=delta
+  end,
   reelEnabled=function(value) reelGui.Enabled=value end,
   positions=function(fishX,zoneX) fish.AbsolutePosition=vector(fishX*1000-10,0);zone.AbsolutePosition=vector(zoneX*1000-80,0) end,
   externalClick=function() mouse(true,true);mouse(false,true) end,
@@ -257,6 +262,17 @@ local function assertTracksBothDirections(e)
   e.positions(target.fish,target.zone);e.runFor(.12)
   assert(#e.calls.input>before,'live reel stopped responding to the moving gold target')
   assert(e.calls.input[#e.calls.input].down==target.down,'live reel moved away from the gold target')
+ end
+end
+
+local function assertTracksMovingTargets(e)
+ for _,down in ipairs({false,true}) do
+  for frame=1,6 do
+   if down then e.positions(.8+frame*.001,.2+frame*.002)
+   else e.positions(.1-frame*.001,.8-frame*.002) end
+   e.runFor(.02)
+  end
+  assert(e.physicalHeld()==down,'moving gold target was not followed within 120 ms')
  end
 end
 
@@ -336,13 +352,64 @@ test('GUI appearance during a yielding rod read blocks casting before any state 
  assertNoInterruption(e,0)
  assert(e.inspect()~='equipping','brief GUI appearance stranded the cast worker in equipping')
 end)
-test('server done does not recast until the reel GUI has stayed hidden',function()
- local e=make();beginReel(e);local before=#e.calls.input;e.event('done',{castId='cast-A'})
+test('an early done packet keeps following live controls until the actual catch UI closes',function()
+ local e=make();beginReel(e);e.runFor(1.4)
+ e.event('done',{castId='cast-A',reason='caught'})
+ local doneAt=e.now()
+ for _=1,46 do
+  -- Relative target/zone motion continues on every 20 ms sample after done.
+  assertTracksMovingTargets(e)
+  e.event('done',{castId='cast-A',reason='caught'})
+  assertNoInterruption(e,1)
+ end
+ assert(e.now()-doneAt>10,'fixture did not keep the controls active long after done')
+ -- A closing catch can leave the outer frame on screen after its controls disappear.
+ e.controls(false)
+ local before=#e.calls.input;e.runFor(.3)
+ for index=before+1,#e.calls.input do assert(not e.calls.input[index].down,'hidden controls received reel input') end
+ assert(not e.physicalHeld(),'completed controls retained held input')
  e.runFor(2);assertNoInterruption(e,1)
- for index=before+1,#e.calls.input do assert(not e.calls.input[index].down,'finished catch GUI restarted reel mouse input') end
+ -- Brief GUI transitions must not let a new cast interrupt the same visible catch.
+ e.controls(true);assertTracksMovingTargets(e)
  e.reel(false);e.runFor(.2);e.reel(true);e.runFor(.2);assertNoInterruption(e,1)
- e.reel(false);e.untilDone(function() return #e.calls.cast==2 end,5)
- assert(#e.calls.cancel==0,'finishing recovery cancelled the next cycle')
+ assertTracksMovingTargets(e)
+ e.controls(false);e.reel(false)
+ e.untilDone(function() return #e.calls.cast==2 end,5)
+ e.runFor(.4);assertNoInterruption(e,2)
+end)
+test('done with frozen result controls never presses again even while the whole panel moves',function()
+ for _,translated in ipairs({false,true}) do
+  local e=make();beginReel(e)
+  e.event('done',{castId='cast-A',reason='caught'})
+  local before=#e.calls.input
+  for _=1,150 do
+   if translated then e.translatePanel(1.5,.5) end
+   e.runFor(.02)
+  end
+  for index=before+1,#e.calls.input do
+   assert(not e.calls.input[index].down,'frozen result UI or closing panel animation triggered a new press')
+  end
+  assert(not e.physicalHeld(),'frozen result UI retained reel hold')
+  assertNoInterruption(e,1)
+  local blockedAt=#e.calls.input
+  assert(not e.offerClick(3),'valid frozen controls failed to conservatively block shop fallback')
+  assert(#e.calls.input==blockedAt,'blocked shop fallback used global mouse input')
+  e.controls(false);e.reel(false)
+  e.untilDone(function() return #e.calls.cast==2 end,5)
+  assertNoInterruption(e,2)
+ end
+end)
+test('off and close stop immediately even after done left the live controls active',function()
+ for _,stop in ipairs({'off','close'}) do
+  local e=make();beginReel(e);e.event('done',{castId='cast-A'})
+  assertTracksMovingTargets(e)
+  local before=#e.calls.input
+  if stop=='off' then e.enable(false) else e.close() end
+  assert(not e.physicalHeld(),stop..' did not release the still-visible catch immediately')
+  e.runFor(1)
+  for index=before+1,#e.calls.input do assert(not e.calls.input[index].down,stop..' resumed the confirmed-but-visible catch') end
+  assertNoInterruption(e,1)
+ end
 end)
 test('a disabled reel ScreenGui never receives tracking mouse input',function()
  local e=make();e.reel(true);e.reelEnabled(false);e.bait(snapshot('Worm',1,8));e.enable(true);e.runFor(.5)
@@ -432,7 +499,7 @@ test('a long catch keeps tracking and repeats successful and failed catch cycles
  local currentId='cast-A'
  for index,reason in ipairs({'caught','failed','caught'}) do
   local before=#e.calls.input
-  e.event('done',{castId=currentId,reason=reason})
+  e.event('done',{castId=currentId,reason=reason});e.controls(false);e.reel(false)
   e.runFor(.2)
   for input=before+1,#e.calls.input do
    assert(not e.calls.input[input].down,'completed fish restarted input before the next cast')
@@ -440,7 +507,7 @@ test('a long catch keeps tracking and repeats successful and failed catch cycles
   e.reel(false)
   e.untilDone(function() return #e.calls.cast==index+1 end,5)
   currentId='cycle-'..index
-  e.event('cast',{castId=currentId});e.reel(true);e.event('reel',{castId=currentId});e.runFor(.12)
+  e.event('cast',{castId=currentId});e.controls(true);e.reel(true);e.event('reel',{castId=currentId});e.runFor(.12)
   assertTracksBothDirections(e);assertNoInterruption(e,index+1)
  end
  for _,stop in ipairs({'off','close'}) do
@@ -514,7 +581,7 @@ test('repeated external mouse releases cannot turn recovery into rapid input spa
  assert(releases>=2 and releases<=3 and presses>=2 and presses<=releases,'recovery stopped retrying or spammed inputs')
  assertNoInterruption(e,1)
 end)
-test('off close and server completion cancel a recovery before its replacement press',function()
+test('off close and completed catch controls cancel recovery before its replacement press',function()
  for _,stop in ipairs({'off','close','done'}) do
   local e=make();e.positions(.85,.55);beginReel(e);e.runFor(.22);e.externalClick()
   local before=#e.calls.input
@@ -531,7 +598,7 @@ test('off close and server completion cancel a recovery before its replacement p
   assert(released and not e.physicalHeld(),'fixture did not stop between recovery release and replacement press')
   if stop=='off' then e.enable(false)
   elseif stop=='close' then e.close()
-  else e.event('done',{castId='cast-A',reason='caught'}) end
+  else e.controls(false);e.event('done',{castId='cast-A',reason='caught'}) end
   before=#e.calls.input;e.runFor(1)
   for index=before+1,#e.calls.input do assert(not e.calls.input[index].down,stop..' allowed a stale recovery press') end
   assert(not e.physicalHeld(),stop..' left a recovery hold active')
@@ -549,7 +616,13 @@ test('shop offers keep direct handlers working but defer global clicks until fis
    assert(not e.offerClick(3),'global offer click interrupted the active fishing hold')
   end
   assert(#e.calls.input==before and e.physicalHeld(),'deferred offer click released fishing input')
-  if finished=='done' then e.event('done',{castId='cast-A',reason='caught'})
+  if finished=='done' then
+   e.event('done',{castId='cast-A',reason='caught'});e.runFor(.3)
+   before=#e.calls.input
+   assert(not e.offerClick(3),'early done allowed a global shop click through valid fishing controls')
+   assert(#e.calls.input==before,'shop fallback used global input on a confirmed-but-visible catch')
+   assert(e.offerClick(1),'early done incorrectly blocked the direct offer handler')
+   e.controls(false)
   elseif finished=='off' then e.enable(false)
   else e.reelEnabled(false) end
   before=#e.calls.input
