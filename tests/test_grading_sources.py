@@ -1,0 +1,402 @@
+"""Exercise actual grading discovery, worker, controller, UI and preset code.
+
+python tests/test_grading_sources.py /path/to/luau [protected-build]
+python tests/test_grading_sources.py /path/to/luau --decoded /path/to/source.lua
+
+Roblox transport, UI primitives and time are mocked. The source filter,
+grading worker, Include Truck Items callback and preset controller are not.
+"""
+import base64
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+luau = sys.argv[1]
+if len(sys.argv) > 2 and sys.argv[2] == '--decoded':
+    source = Path(sys.argv[3]).read_text()
+else:
+    build = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).resolve().parents[1] / 'StorageHunters'
+    wrapper = build.read_text()
+    raw = base64.b64decode(''.join(re.findall(r'^"([A-Za-z0-9+/=]+)"', wrapper, re.M)))
+    key = b'SYNDICATE40'
+    source = bytes((byte - key[i % len(key)] - (i + 1) % 251) % 256 for i, byte in enumerate(raw)).decode()
+
+begin = source.index('local GradingEvents = ')
+end = source.index('TrackConnection(ThisHubInstance.TestsExtraTabButton.Activated', begin)
+backend = source[begin:end]
+backend = backend[:backend.rfind('\nend)')]
+begin = source.index("toggle(target,'Include Truck Items'")
+end = source.index("section(target,'GRADING STATUS')", begin)
+controls = source[begin:end]
+begin = source.index('-- Isolate preset controller locals')
+end = source.index('end -- End isolated automation preset controller scope', begin)
+presets = source[begin:end] + 'end\n'
+
+harness = r'''
+local function copy(value)
+ if type(value)~='table' then return value end
+ local result={};for key,child in pairs(value) do result[key]=copy(child) end;return result
+end
+local function entry(guid,source,vehicleGUID,id)
+ return {guid=guid,source=source,vehicleGUID=vehicleGUID,data={ItemId=id or '101'}}
+end
+local function make(options)
+ options=options or {}
+ local now=100
+ local jobs={}
+ local task={}
+ local os={clock=function() return now end}
+ local function schedule(fn,wake,...)
+  local args=table.pack(...)
+  local job={thread=coroutine.create(function() fn(table.unpack(args,1,args.n)) end),wake=wake}
+  table.insert(jobs,job);return job
+ end
+ function task.spawn(fn,...) return schedule(fn,now,...) end
+ function task.defer(fn,...) return schedule(fn,now,...) end
+ function task.delay(seconds,fn,...) return schedule(fn,now+seconds,...) end
+ function task.wait(seconds) return coroutine.yield(seconds or .016) end
+ local function pump(seconds)
+  now+=seconds or .05
+  local ready=jobs;jobs={}
+  for _,job in ipairs(ready) do
+   if job.wake<=now then
+    local ok,delay=coroutine.resume(job.thread);assert(ok,delay)
+    if coroutine.status(job.thread)~='dead' then job.wake=now+(delay or 0);table.insert(jobs,job) end
+   else table.insert(jobs,job) end
+  end
+ end
+ local function runFor(seconds)
+  local untilAt=now+seconds;while now<untilAt do pump(math.min(.05,untilAt-now)) end
+ end
+ local function untilDone(predicate,seconds)
+  local untilAt=now+(seconds or 10)
+  while now<untilAt do if predicate() then return end;pump() end
+  assert(predicate(),'grading fixture timed out')
+ end
+ local function node(name,class,parent)
+  local object={Name=name,ClassName=class,Parent=parent,children={}}
+  if parent then parent.children[name]=object end
+  function object:IsA(kind) return self.ClassName==kind end
+  function object:FindFirstChild(child) return self.children[child] end
+  function object:WaitForChild(child) return self:FindFirstChild(child) end
+  return object
+ end
+ local ReplicatedStorage=node('ReplicatedStorage','ReplicatedStorage')
+ local events=node('Events','Folder',ReplicatedStorage)
+ local grading=node('Grading','Folder',events)
+ local modules=node('Modules','Folder',ReplicatedStorage)
+ local itemModule=node('Items','ModuleScript',modules)
+ local mutatorModule=node('MutatorModule','ModuleScript',modules)
+ local definitions={['101']={Name='Inventory Painting',Rarity='Rare'},['102']={Name='Truck Sculpture',Rarity='Epic'}}
+ local function require(module)
+  if module==itemModule then return definitions end
+  if module==mutatorModule then return {} end
+  error('unexpected module required')
+ end
+ local workspace={GetServerTimeNow=function() return now end}
+ local State={GradingIncludeTruckItems=options.includeTruck==true}
+ local HubDestroyed=false
+ local ThisHubInstance={State=State,TestsExtraPage={}}
+ function ThisHubInstance.Destroy() HubDestroyed=true end
+ local backendButtons={}
+ local function New(class,properties,parent)
+  local object=node(class,class,parent and parent.children and parent or nil)
+  for key,value in pairs(properties or {}) do object[key]=value end
+  return object
+ end
+ local function CreateActionButton(_,text,callback)
+  local button={Text=text,callback=callback};backendButtons[text]=button;return button
+ end
+ local function Corner() end
+ local UDim2={new=function() return {} end}
+ local Color3={fromRGB=function(...) return {...} end}
+ local DarkerBackground={}
+ local Enum={Font={Gotham='Gotham',GothamBold='GothamBold',Code='Code'},
+  TextXAlignment={Left='Left'},TextYAlignment={Top='Top'}}
+ local warnings={}
+ local function warn(message) table.insert(warnings,tostring(message)) end
+ local records={}
+ local slots={}
+ local unlocked=options.unlocked or 1
+ local blockedInventory=false
+ local blockedStart=false
+ local inventoryFailure=false
+ local inventoryResponse=nil
+ local startResult=true
+ local afterStart
+ local calls={inventory=0,inventoryPending=0,starts={},state=0,reveal={},claim={}}
+ local function remote(name,callback)
+  local object=node(name,'RemoteFunction',grading)
+  function object:InvokeServer(...) return callback(...) end
+  return object
+ end
+ remote('GetGradableItems',function()
+  calls.inventory+=1;calls.inventoryPending+=1
+  local snapshot=copy(inventoryResponse or {items=records})
+  while blockedInventory do task.wait(.05) end
+  task.wait(.05);calls.inventoryPending-=1
+  if inventoryFailure then error('inventory read failed') end
+  return snapshot
+ end)
+ remote('GetSlotState',function()
+  calls.state+=1
+  return {unlockedCount=unlocked,slots=copy(slots)}
+ end)
+ remote('StartGrading',function(...)
+  local args=table.pack(...)
+  local request={slot=args[1],guid=args[2],source=args[3],vehicleGUID=args[4],args=args,at=now}
+  table.insert(calls.starts,request)
+  local result=startResult
+  if afterStart then afterStart(request) end
+  while blockedStart do task.wait(.05) end
+  task.wait(.05)
+  if result~=false and not (type(result)=='table' and (result.success==false or result.Success==false)) then
+   slots[request.slot]={ItemGUID=request.guid,StartTime=now,RequiredDuration=10000,Source=request.source}
+   for index=#records,1,-1 do
+    local record=records[index]
+    if (record.guid or record.Guid)==request.guid then table.remove(records,index) end
+   end
+  end
+  return result
+ end)
+ remote('CollectGrade',function(slot)
+  table.insert(calls.reveal,slot);return true
+ end)
+ remote('ClaimGradedItem',function(slot)
+  table.insert(calls.claim,slot);slots[slot]=nil;return true
+ end)
+ local function installBackend()
+'''+backend+r'''
+  return ThisHubInstance.GradingController
+ end
+ local notices={}
+ local previewRefreshes=0
+ local toggleSetters={}
+ local toggleValues={}
+ local toggleCalls={}
+ local function installControls()
+  local Backend=ThisHubInstance
+  local target={}
+  local function notify(message) table.insert(notices,message) end
+  local function refreshPreview() previewRefreshes+=1 end
+  local function toggle(_,name,_,default,callback)
+   assert(type(default)=='boolean','toggle default must be boolean')
+   assert(type(callback)=='function','toggle callback missing')
+   toggleValues[name]=default
+   toggleSetters[name]=function(value)
+    if toggleValues[name]==value then return true end
+    toggleValues[name]=value;table.insert(toggleCalls,{name=name,value=value});callback(value);return true
+   end
+  end
+'''+controls+r'''
+ end
+ installControls()
+ local applyAutomationPreset,applyAutomationPreset2
+ local function installPresets(pending1,pending2)
+  local resizeHooks={}
+  local offerThreshold=20
+  local function shopOfferThresholdSetter(value) offerThreshold=value end
+  local function quickSellModeGetter() return 'Grade fixture' end
+  local function quickSellModeSetter() return true end
+  local function notify(message) table.insert(notices,message) end
+  local pendingAutomationPreset=pending1
+  local pendingAutomationPreset2=pending2
+  for _,name in ipairs({'Auto Bid','Pause Auction','Lost & Found Unloader','Instant Unload','Auto Open Safes',
+   'Auto Wash','Auto Repair','Auto Collect Museum Gift','Auto Shop Offers','Quick Sell Preset',
+   'Jump Button 1.5x Size','Auto Collect Daily Rewards'}) do
+   toggleSetters[name]=function(value) table.insert(toggleCalls,{name=name,value=value});return true end
+  end
+'''+presets+r'''
+ end
+ installPresets(options.pending1,options.pending2)
+ local controller
+ if not options.delayBackend then controller=installBackend() end
+ return {
+  add=function(record) table.insert(records,record) end,
+  enable=function(value) assert(controller,'backend not installed');return controller:SetEnabled(value) end,
+  include=function(value) assert(controller,'backend not installed');return controller:SetIncludeTruckItems(value) end,
+  uiInclude=function(value) return toggleSetters['Include Truck Items'](value) end,
+  included=function() return State.GradingIncludeTruckItems==true end,
+  mode=function(value) return controller:SetMode(value) end,
+  matcher=function(callback) return controller:SetMatcher(callback) end,
+  controller=function() return controller end,
+  previews=function() return previewRefreshes end,
+  install=function() controller=installBackend();return controller end,
+  button=function(name) assert(backendButtons[name],'missing grading button '..name).callback() end,
+  preset1=function(value) applyAutomationPreset(value) end,
+  preset2=function(value) applyAutomationPreset2(value) end,
+  pump=pump,runFor=runFor,untilDone=untilDone,
+  blockInventory=function(value) blockedInventory=value end,
+  blockStart=function(value) blockedStart=value end,
+  inventoryFailure=function(value) inventoryFailure=value end,
+  inventoryResponse=function(value) inventoryResponse=value end,
+  startResult=function(value) startResult=value end,
+  afterStart=function(value) afterStart=value end,
+  occupy=function(slot,guid,remaining) slots[slot]={ItemGUID=guid,StartTime=now,RequiredDuration=remaining or 0,Source='Vehicle'} end,
+  close=function() ThisHubInstance.Destroy() end,
+  calls=calls,state=State,toggleCalls=toggleCalls,toggleValues=toggleValues,notices=notices,warnings=warnings,
+ }
+end
+local count=0
+local failures={}
+local function test(name,callback)
+ local ok,err=pcall(callback)
+ if ok then count+=1;print('PASS '..name)
+ else table.insert(failures,name..': '..tostring(err));print('FAIL '..name..': '..tostring(err)) end
+end
+local function checkStart(request,guid,source,vehicleGUID)
+ assert(request.guid==guid and request.source==source and request.vehicleGUID==vehicleGUID,'StartGrading transport identity/source changed')
+ assert(request.args.n==4,'StartGrading argument arity changed')
+end
+
+test('Grade All defaults to explicit inventory only',function()
+ local e=make({unlocked=3})
+ e.add(entry('truck','Vehicle','truck-guid'));e.add(entry('inventory','Inventory'))
+ e.add(entry('missing',nil));e.add(entry('unknown','Storage'))
+ assert(not e.included() and not e.controller():GetIncludeTruckItems())
+ e.enable(true);e.runFor(4)
+ assert(#e.calls.starts==1,'default grading included cargo or unknown origin')
+ checkStart(e.calls.starts[1],'inventory','Inventory',nil)
+end)
+test('inventory metadata aliases normalize only for filtering and preserve transport spelling',function()
+ local e=make({unlocked=2})
+ e.add({Guid='aliased',Source=' InVenTory ',VehicleGUID='',Data={ItemId='101'}})
+ e.add(entry('normal','Inventory'))
+ e.enable(true);e.untilDone(function() return #e.calls.starts==2 end)
+ checkStart(e.calls.starts[1],'aliased',' InVenTory ','')
+ checkStart(e.calls.starts[2],'normal','Inventory',nil)
+end)
+test('truck opt-in preserves original source and every supported vehicle GUID alias',function()
+ for _,field in ipairs({'vehicleGUID','VehicleGUID','vehicleGuid','VehicleGuid'}) do
+  local e=make();local item=entry(field,'Vehicle',nil,'102');item[field]='vehicle-'..field;e.add(item)
+  e.include(true);e.enable(true);e.untilDone(function() return #e.calls.starts==1 end)
+  checkStart(e.calls.starts[1],field,'Vehicle','vehicle-'..field)
+ end
+end)
+test('inventory-only rejects conflicting source aliases and hidden vehicle metadata',function()
+ local e=make({unlocked=3})
+ e.add(entry('cargo-marked-inventory','Inventory','truck-guid'))
+ e.add({guid='empty-mask',source='Inventory',vehicleGUID='',VehicleGUID='truck-guid',data={ItemId='101'}})
+ e.add({guid='source-conflict',source='Inventory',Source='Vehicle',data={ItemId='101'}})
+ e.add({guid='false-alias',source='Inventory',Source=false,data={ItemId='101'}})
+ e.add(entry('unknown-source','',nil));e.add(entry('missing-source',nil,nil))
+ e.enable(true);e.runFor(4)
+ assert(#e.calls.starts==0,'conflicting or missing metadata passed inventory-only policy')
+end)
+test('AllowsSource exposes the same conservative policy to previews',function()
+ local e=make();local c=e.controller()
+ assert(c:AllowsSource(entry('i','Inventory')))
+ assert(not c:AllowsSource(entry('v','Vehicle','truck')))
+ assert(not c:AllowsSource({source='Inventory',vehicleGUID='',VehicleGUID='truck'}))
+ assert(not c:AllowsSource({source='Inventory',Source='Truck'}))
+ assert(not c:AllowsSource({}))
+ e.include(true)
+ assert(c:AllowsSource(entry('v','Vehicle','truck')))
+ assert(c:AllowsSource({}), 'opt-in changed prior eligible-entry origin behavior')
+end)
+test('Grade Selected custom matcher cannot bypass inventory-only source filtering',function()
+ local e=make({unlocked=3});local matched={}
+ e.add(entry('wanted-truck','Vehicle','truck'));e.add(entry('wanted-inventory','Inventory'));e.add(entry('other-inventory','Inventory'))
+ e.mode('Grade Selected');e.matcher(function(item) matched[item.guid]=true;return item.guid:find('wanted',1,true)~=nil end)
+ e.enable(true);e.runFor(4)
+ assert(#e.calls.starts==1 and e.calls.starts[1].guid=='wanted-inventory')
+ assert(not matched['wanted-truck'],'source filter ran after the custom matcher')
+end)
+test('Grade Selected opt-in includes matching truck items while retaining selected filter',function()
+ local e=make({unlocked=3})
+ e.add(entry('wanted-truck','Vehicle','truck'));e.add(entry('wanted-inventory','Inventory'));e.add(entry('other-truck','Vehicle','truck'))
+ e.mode('Grade Selected');e.matcher(function(item) return item.guid:find('wanted',1,true)~=nil end)
+ e.include(true);e.enable(true);e.runFor(4)
+ assert(#e.calls.starts==2 and e.calls.starts[1].guid=='wanted-truck' and e.calls.starts[2].guid=='wanted-inventory')
+end)
+test('Grade Selected native rarity filter also respects source policy',function()
+ local e=make({unlocked=3})
+ e.add(entry('rare-inventory','Inventory',nil,'101'));e.add(entry('rare-truck','Vehicle','truck','101'))
+ e.add(entry('epic-inventory','Inventory',nil,'102'))
+ e.mode('Grade Selected');e.button('[ ] Rare');e.enable(true);e.runFor(4)
+ assert(#e.calls.starts==1 and e.calls.starts[1].guid=='rare-inventory')
+end)
+test('disabling truck inclusion during inventory RPC filters the returned snapshot',function()
+ local e=make();e.add(entry('truck','Vehicle','truck'));e.include(true);e.blockInventory(true);e.enable(true)
+ e.untilDone(function() return e.calls.inventoryPending>0 end)
+ e.include(false);e.blockInventory(false);e.runFor(3)
+ assert(#e.calls.starts==0,'old inventory request retained opt-in after it was disabled')
+end)
+test('enabling truck inclusion during inventory RPC applies current policy',function()
+ local e=make();e.add(entry('truck','Vehicle','truck'));e.blockInventory(true);e.enable(true)
+ e.untilDone(function() return e.calls.inventoryPending>0 end)
+ e.include(true);e.blockInventory(false);e.untilDone(function() return #e.calls.starts==1 end)
+ checkStart(e.calls.starts[1],'truck','Vehicle','truck')
+end)
+test('toggle off after first rejected start prevents remaining cached truck candidates',function()
+ local e=make({unlocked=1});e.add(entry('truck-one','Vehicle','one'));e.add(entry('truck-two','Vehicle','two'))
+ e.include(true);e.startResult(false);e.blockStart(true);e.enable(true)
+ e.untilDone(function() return #e.calls.starts==1 end)
+ e.include(false);e.blockStart(false);e.runFor(3)
+ assert(#e.calls.starts==1,'second truck was sent from a prefiltered stale candidate list')
+end)
+test('toggle off between grading slots leaves subsequent truck items alone',function()
+ local e=make({unlocked=3})
+ e.add(entry('inventory-first','Inventory'));e.add(entry('truck-second','Vehicle','truck'));e.add(entry('inventory-third','Inventory'))
+ e.include(true);e.afterStart(function(request) if request.guid=='inventory-first' then e.include(false) end end)
+ e.enable(true);e.runFor(4)
+ assert(#e.calls.starts==2 and e.calls.starts[1].guid=='inventory-first' and e.calls.starts[2].guid=='inventory-third')
+end)
+test('disabling cargo does not interrupt reveal and claim of an already occupied truck slot',function()
+ local e=make();e.occupy(1,'already-started-truck',0);e.add(entry('next-truck','Vehicle','truck'))
+ e.include(false);e.enable(true);e.untilDone(function() return #e.calls.claim==1 end);e.runFor(2)
+ assert(#e.calls.reveal==1 and #e.calls.claim==1 and #e.calls.starts==0)
+end)
+test('turning Auto Grading off or destroying hub during inventory yield prevents starts',function()
+ for _,mode in ipairs({'off','destroy'}) do
+  local e=make();e.add(entry('inventory','Inventory'));e.blockInventory(true);e.enable(true)
+  e.untilDone(function() return e.calls.inventoryPending>0 end)
+  if mode=='off' then e.enable(false) else e.close() end
+  e.blockInventory(false);e.runFor(3)
+  assert(#e.calls.starts==0,mode..' allowed a late grading start')
+ end
+end)
+test('UI toggle defaults off and persists choice before controller initialization',function()
+ local e=make({delayBackend=true})
+ assert(e.toggleValues['Include Truck Items']==false and not e.included())
+ e.uiInclude(true);assert(e.included())
+ local c=e.install();assert(c:GetIncludeTruckItems(),'backend initialization erased early UI choice')
+ e.add(entry('truck','Vehicle','truck'));e.enable(true);e.untilDone(function() return #e.calls.starts==1 end)
+ e.uiInclude(false);assert(not c:GetIncludeTruckItems(),'UI callback did not update live controller')
+ assert(e.previews()==2,'source toggle did not refresh displayed eligible items')
+end)
+test('Preset1 enables truck inclusion before auto grading and disables both again',function()
+ local e=make();e.add(entry('truck','Vehicle','truck'));e.preset1(true)
+ assert(e.included() and e.controller():GetEnabled())
+ local includeAt,gradingAt
+ for index,call in ipairs(e.toggleCalls) do
+  if call.name=='Include Truck Items' and call.value then includeAt=index end
+  if call.name=='Auto Grading' and call.value then gradingAt=index end
+ end
+ assert(includeAt and gradingAt and includeAt<gradingAt,'Preset1 started grading before enabling cargo')
+ e.untilDone(function() return #e.calls.starts==1 end)
+ e.preset1(false);assert(not e.included() and not e.controller():GetEnabled())
+end)
+test('Preset2 alone never enables truck inclusion or grading',function()
+ local e=make();e.preset2(true);e.runFor(2)
+ assert(not e.included() and not e.controller():GetEnabled())
+ for _,call in ipairs(e.toggleCalls) do assert(call.name~='Include Truck Items' and call.name~='Auto Grading') end
+end)
+test('Preset1 removal clears cargo even while independent Preset2 remains enabled',function()
+ local e=make();e.preset1(true);e.preset2(true);e.preset1(false)
+ assert(not e.included() and not e.controller():GetEnabled(),'Preset2 accidentally retained Preset1 cargo behavior')
+end)
+test('pending Preset1 selection preserves truck choice through delayed backend load',function()
+ local e=make({delayBackend=true,pending1=true})
+ assert(e.included(),'pending preset did not execute actual truck toggle callback')
+ local c=e.install();assert(c:GetIncludeTruckItems(),'late controller lost pending preset source selection')
+end)
+assert(#failures==0,table.concat(failures,'\n'))
+print('PASS '..count..' actual grading source, lifecycle, UI and preset scenarios')
+'''
+with tempfile.TemporaryDirectory() as directory:
+    path = Path(directory) / 'grading_sources.luau'
+    path.write_text(harness)
+    subprocess.run([luau, str(path)], check=True)
