@@ -180,6 +180,24 @@ for i=1,150 do edge.step(i/60,.99,.92) end
 local repeatedDown=0
 for _,event in ipairs(edge.switches) do if event.down then repeatedDown+=1 end end
 assert(repeatedDown<=1,'Unreachable edge target retriggered held input')
+-- A dropped hold needs a real release before retrying, even at a high frame rate.
+for _,fps in ipairs({30,60,120}) do
+ local stalled=newController()
+ for i=1,fps*2 do stalled.step(i/fps,.8,.2) end
+ local releasedAt,retries=nil,0
+ for _,event in ipairs(stalled.switches) do
+  if not event.down then
+   releasedAt=event.at
+  elseif releasedAt then
+   local interval=event.at-releasedAt
+   assert(interval>=.035-1e-8,'Stuck-input recovery repressed before the release debounce')
+   assert(interval<=.1,'Stuck-input recovery stopped following the target')
+   releasedAt=nil
+   retries+=1
+  end
+ end
+ assert(retries>=1,'Stuck hold was never released and retried')
+end
 -- Preserve input release when the reel disappears.
 local lost=newController()
 local held=lost.step(.1,.8,.2)
@@ -261,7 +279,7 @@ assert(totalNew<totalOld*.9,'Insufficient overall improvement in the simulated p
 print(string.format('PASS %d reel simulations; overall mean error %.5f -> %.5f (%.1f%% lower).',
  allCases,totalOld/allCases,totalNew/allCases,(1-totalNew/totalOld)*100))
 print(string.format('Improved %d/%d individual cases; worst individual mean-error ratio %.3f.',improvedCases,allCases,worstRatio))
-print('PASS elapsed-time velocity, stale sample reset, 3 frame rates, edge recovery, missing GUI release, debounce.')
+print('PASS elapsed-time velocity, stale sample reset, 3 frame rates, edge recovery, stuck-hold retry, missing GUI release, debounce.')
 print('LIMIT: inertial plant simulations; Roblox live physics and network timing remain unverified.')
 '''
 with tempfile.TemporaryDirectory() as tmp:

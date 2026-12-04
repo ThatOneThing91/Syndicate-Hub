@@ -239,6 +239,14 @@ local function assertNoInterruption(e,casts)
  assert(#e.calls.cancel==0,'unexpected cancel interrupted the current fish')
  assert(#e.calls.equip==0,'rod was re-equipped during the current fish')
 end
+local function assertTracksBothDirections(e)
+ for _,target in ipairs({{fish=.1,zone=.8,down=false},{fish=.8,zone=.2,down=true}}) do
+  local before=#e.calls.input
+  e.positions(target.fish,target.zone);e.runFor(.12)
+  assert(#e.calls.input>before,'live reel stopped responding to the moving gold target')
+  assert(e.calls.input[#e.calls.input].down==target.down,'live reel moved away from the gold target')
+ end
+end
 
 test('bait depletion switches immediately during a live reel without casting or cancelling',function()
  local e=make();beginReel(e)
@@ -278,6 +286,19 @@ test('Changed can replace bait during a blocked old GetState without accepting i
  e.stateHold(false);e.runFor(.4)
  assert(e.baitData().selected=='Squid' and e.baitData().stock.Worm==0,'late old state overwrote the replacement')
  assert(#e.calls.select==1 and e.calls.selectPeak==1 and e.calls.statePeak==1);assertNoInterruption(e,0)
+end)
+test('live reel tracks the gold target before a blocked inventory read returns',function()
+ for _,withEvent in ipairs({true,false}) do
+  local e=make();e.inventoryHold(true);e.bait(snapshot('Worm',1,8));e.enable(true)
+  e.untilDone(function() return e.calls.inventory==1 end)
+  e.reel(true)
+  if withEvent then e.event('reel',{castId='manual-session'}) end
+  e.runFor(.12)
+  assert(#e.calls.input>0 and e.calls.input[#e.calls.input].down,'blocked inventory read prevented reel tracking')
+  assertTracksBothDirections(e)
+  assertNoInterruption(e,0)
+  e.inventoryHold(false);e.runFor(.3);assertNoInterruption(e,0)
+ end
 end)
 test('server reel or cast arriving during inventory read prevents the queued cast',function()
  for _,state in ipairs({'cast','reel'}) do
@@ -371,29 +392,54 @@ test('re-enable adopts a new manual fish observed after the old fish finished wh
  e.untilDone(function() return #e.calls.cast==2 end,5)
  assert(#e.calls.cancel==0)
 end)
-test('a yielding bait Select only pauses input briefly then restores reel control',function()
+test('a yielding bait Select never pauses an active gold-target chase',function()
  local e=make();beginReel(e);e.selectHold(true)
- local depleted=e.now();local before=#e.calls.input
- e.bait(snapshot('Worm',0,8));e.runFor(.6)
- assert(e.calls.baitInFlight==1,'bait selection was not pending')
- for index=before+1,#e.calls.input do assert(not e.calls.input[index].down,'mouse pressed during brief bait-menu suppression') end
- e.runFor(.4)
- local resumed=false
+ local before=#e.calls.input
+ assert(e.calls.input[before].down,'fixture must begin chasing a target to the right')
+ e.bait(snapshot('Worm',0,8));e.runFor(.2)
+ assert(e.calls.selectInFlight==1,'bait selection was not pending')
  for index=before+1,#e.calls.input do
-  if e.calls.input[index].down then
-   resumed=true;assert(e.calls.input[index].at-depleted<=1,'pending Select kept input paused too long')
-  end
+  assert(e.calls.input[index].down,'bait switching released a live chase before the target moved')
  end
- assert(resumed and e.calls.baitInFlight==1,'hung Select stopped reel input indefinitely')
- before=#e.calls.input
- e.positions(.1,.8);e.runFor(.1);e.positions(.8,.2);e.runFor(.1)
- local released,pressed=false,false
- for index=before+1,#e.calls.input do
-  if e.calls.input[index].down then pressed=true else released=true end
- end
- assert(released and pressed,'reel stopped responding after its brief Select pause')
+ assertTracksBothDirections(e)
+ assert(e.calls.selectInFlight==1,'test must exercise tracking before Select returns')
  assertNoInterruption(e,1)
- e.selectHold(false);e.runFor(.2);assert(e.calls.selectPeak==1)
+ e.runFor(2);assertTracksBothDirections(e)
+ assert(e.calls.selectInFlight==1 and e.calls.selectPeak==1,'hung Select spawned duplicate requests')
+ e.selectHold(false);e.runFor(.2);assertNoInterruption(e,1)
+end)
+test('a long catch keeps tracking and repeats successful and failed catch cycles until stopped',function()
+ local e=make();beginReel(e)
+ local started=e.now()
+ for _=1,26 do
+  assertTracksBothDirections(e);e.runFor(4.76)
+  assertNoInterruption(e,1)
+ end
+ assert(e.now()-started>120,'fixture did not exceed the old emergency catch timeout')
+ assertTracksBothDirections(e)
+ local currentId='cast-A'
+ for index,reason in ipairs({'caught','failed','caught'}) do
+  local before=#e.calls.input
+  e.event('done',{castId=currentId,reason=reason})
+  e.runFor(.2)
+  for input=before+1,#e.calls.input do
+   assert(not e.calls.input[input].down,'completed fish restarted input before the next cast')
+  end
+  e.reel(false)
+  e.untilDone(function() return #e.calls.cast==index+1 end,5)
+  currentId='cycle-'..index
+  e.event('cast',{castId=currentId});e.reel(true);e.event('reel',{castId=currentId});e.runFor(.12)
+  assertTracksBothDirections(e);assertNoInterruption(e,index+1)
+ end
+ for _,stop in ipairs({'off','close'}) do
+  assert(e.calls.input[#e.calls.input].down,'fixture must hold reel input before stopping')
+  local before=#e.calls.input
+  if stop=='off' then e.enable(false) else e.close() end
+  e.runFor(3)
+  assert(#e.calls.input==before+1 and not e.calls.input[#e.calls.input].down,stop..' did not release and stop reel input')
+  assertNoInterruption(e,4)
+  if stop=='off' then e.enable(true);e.runFor(.12);assertTracksBothDirections(e) end
+ end
 end)
 test('cancelling a blocked rod read cannot cast after it returns',function()
  local e=make();e.inventoryHold(true);e.bait(snapshot('Worm',1,8));e.enable(true)
