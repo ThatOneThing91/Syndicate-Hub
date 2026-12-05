@@ -1459,10 +1459,10 @@ async function createClubEvent(i,env){
  if(!robloxUser)return reply("That Roblox **username** wasn't found. Check the account username (not its display name) and try again.");
  const robloxId=String(robloxUser.id),robloxName=String(robloxUser.name),robloxProfile="https://www.roblox.com/users/"+robloxId+"/profile";
  const eventId=kind+"_"+Math.floor(Date.now()/1000).toString(36)+"_"+crypto.randomUUID().replace(/-/g,"").slice(0,12),now=new Date().toISOString();
- const eventName=kind==="bunker"?"MILITARY BUNKER • MILITARY BASE":kind==="dual"?"ACID RAIN + MILITARY BUNKER • MILITARY BASE":"ACID RAIN";
+ const eventName=kind==="bunker"?"MILITARY BUNKER":kind==="dual"?"ACID RAIN + MILITARY BUNKER":"ACID RAIN";
  const eventTitle=kind==="bunker"?"🪖 CLUB EVENT: MILITARY BUNKER":kind==="dual"?"⚔️ CLUB EVENT: ACID RAIN + MILITARY BUNKER":"☣️ CLUB EVENT: ACID RAIN";
- const eventDescription=kind==="bunker"?"The Military Base Bunker is opening! Hosted by <@"+host.id+">.\n\n**Sign up below** and add the host's Roblox account before the event begins.":kind==="dual"?"Acid Rain and the Military Base Bunker are opening together! Hosted by <@"+host.id+">.\n\n**Sign up below** and add the host's Roblox account before the event begins.":"Acid Rain is back! Hosted by <@"+host.id+">.\n\n**Sign up below** and add the host's Roblox account before the event begins.";
- await env.DB.prepare("INSERT INTO club_events(event_id,host_id,channel_id,start_unix,location,profile_url,status,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(eventId,host.id,CLUB_EVENTS_CHANNEL,start,kind==="bunker"?"Military Base Bunker":kind==="dual"?"Acid Rain + Military Base Bunker":"Acid Rain",robloxProfile,"creating",now).run();
+ const eventDescription=kind==="bunker"?"The Military Bunker is opening! Hosted by <@"+host.id+">.\n\n**Sign up below** and add the host's Roblox account before the event begins.":kind==="dual"?"Acid Rain and the Military Bunker are opening together! Hosted by <@"+host.id+">.\n\n**Sign up below** and add the host's Roblox account before the event begins.":"Acid Rain is back! Hosted by <@"+host.id+">.\n\n**Sign up below** and add the host's Roblox account before the event begins.";
+ await env.DB.prepare("INSERT INTO club_events(event_id,host_id,channel_id,start_unix,location,profile_url,status,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(eventId,host.id,CLUB_EVENTS_CHANNEL,start,kind==="bunker"?"Military Bunker":kind==="dual"?"Acid Rain + Military Bunker":"Acid Rain",robloxProfile,"creating",now).run();
  const payload={content:"@everyone",allowed_mentions:{parse:["everyone"]},embeds:[{title:eventTitle,description:eventDescription,color:kind==="bunker"?0x596B88:0x9B72CF,fields:[
   {name:"Starts",value:"<t:"+start+":F> · <t:"+start+":R>",inline:false},
   {name:"Event",value:eventName,inline:true},{name:"Host",value:"<@"+host.id+">",inline:true},
@@ -1526,7 +1526,15 @@ async function ensureClubEventPanel(env){
  await env.DB.prepare("INSERT OR IGNORE INTO club_event_setup(key,value) VALUES('count_started_at',?)").bind(new Date().toISOString()).run();
  await env.DB.prepare("INSERT OR IGNORE INTO club_event_totals(event_id,message_id) SELECT event_id,message_id FROM club_events WHERE message_id IS NOT NULL AND status IN ('active','ended') AND created_at>=(SELECT value FROM club_event_setup WHERE key='count_started_at')").run();
  const total=await env.DB.prepare("SELECT COUNT(*) AS count FROM club_event_totals").first();
- const panelPayload={embeds:[{title:"☣️ Host an Acid Rain",description:"Tap **Create Event** and enter your Roblox username.\n\n**Enter the time until start in hours and minutes.**\n\nEvents held · **"+Number(total?.count||0)+"**",color:0x9B72CF,footer:{text:"Shadow Syndicate • Club Events"}}],
+ const panelPayload={embeds:[{
+  author:{name:"SHADOW SYNDICATE • CLUB EVENTS"},title:"☣️ Host an Acid Rain",
+  description:"Set up your next club event with **Create Event**.",color:0x9B72CF,
+  fields:[
+   {name:"🎮 Host",value:"Enter your Roblox username.",inline:true},
+   {name:"⏳ Start Time",value:"Set the hours and minutes until it begins.",inline:true},
+   {name:"🪖 Military Bunker",value:"Choose whether you’ll open the bunker too.",inline:false}
+  ],footer:{text:"Events held • "+Number(total?.count||0)}
+ }],
   components:[{type:1,components:[{type:2,style:1,custom_id:"club_event_create",label:"Create Event",emoji:{name:"☣️"}}]}],allowed_mentions:{parse:[]}};
  const known=await env.DB.prepare("SELECT message_id FROM club_event_panels WHERE channel_id=?").bind(channel).first();
  let messageId=known?.message_id?String(known.message_id):"";
@@ -3192,19 +3200,20 @@ async function backfillMemberRoles(env){
 
 const FREE_PANEL_CHANNEL="1564527144330334258";
 const PLATFORM_CHANNEL = "1564527127276290098";
+const PLATFORM_PANEL_REVISION = "platform-console-compact-v2";
 const PLATFORM_CHOICES = Object.freeze([
  {key:"ios",name:"iOS",emoji:"🍎",color:0xB48AE0},
  {key:"android",name:"Android",emoji:"🤖",color:0x57C785},
- {key:"pc",name:"PC",emoji:"🖥️",color:0x6EA8FE}
+ {key:"pc",name:"PC",emoji:"🖥️",color:0x6EA8FE},
+ {key:"console",name:"Console",emoji:"🎮",color:0xA78BFA}
 ]);
 function platformPayload() {
  return {allowed_mentions:{parse:[]},embeds:[{
   author:{name:"SYNDICATE HUB  /  COMMUNITY"},
   title:"💜 Choose Your Platform",
-  description:"Choose your platform below.",
+  description:PLATFORM_CHOICES.map(p=>p.emoji+" **"+p.name+"**").join("  ·  "),
   color:0x9966CC,
-  fields:PLATFORM_CHOICES.map(p=>({name:p.emoji+" "+p.name,value:"Tap below to add or remove your role.",inline:true})),
-  footer:{text:"Syndicate Hub • Your platforms, your choice"}
+  footer:{text:"Shadow Syndicate • Community"}
  }],components:[{type:1,components:PLATFORM_CHOICES.map(p=>({
   type:2,style:2,label:p.name,emoji:{name:p.emoji},custom_id:"syndicate_platform_"+p.key
  }))}]};
@@ -3219,9 +3228,14 @@ async function platformDiscord(env,path,method="GET",body) {
  return {status:r.status,data};
 }
 async function ensurePlatformPanel(env) {
- await env.DB.prepare("CREATE TABLE IF NOT EXISTS platform_role_panel(channel_id TEXT PRIMARY KEY,message_id TEXT,role_map TEXT NOT NULL DEFAULT '{}',status TEXT NOT NULL DEFAULT 'pending',lease_until INTEGER NOT NULL DEFAULT 0,last_error TEXT,updated_at TEXT NOT NULL)").run();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS platform_role_panel(channel_id TEXT PRIMARY KEY,message_id TEXT,role_map TEXT NOT NULL DEFAULT '{}',status TEXT NOT NULL DEFAULT 'pending',lease_until INTEGER NOT NULL DEFAULT 0,last_error TEXT,updated_at TEXT NOT NULL,revision TEXT NOT NULL DEFAULT '')").run();
+ const columns=await env.DB.prepare("PRAGMA table_info(platform_role_panel)").all();
+ if(!(columns.results||[]).some(c=>c.name==="revision")){
+  try{await env.DB.prepare("ALTER TABLE platform_role_panel ADD COLUMN revision TEXT NOT NULL DEFAULT ''").run();}
+  catch(e){if(!String(e).toLowerCase().includes("duplicate column"))throw e;}
+ }
  await env.DB.prepare("INSERT OR IGNORE INTO platform_role_panel(channel_id,updated_at) VALUES(?,?)").bind(PLATFORM_CHANNEL,new Date().toISOString()).run();
- const claim=await env.DB.prepare("UPDATE platform_role_panel SET lease_until=? WHERE channel_id=? AND status!='ready' AND lease_until<=?").bind(Date.now()+180000,PLATFORM_CHANNEL,Date.now()).run();
+ const claim=await env.DB.prepare("UPDATE platform_role_panel SET lease_until=? WHERE channel_id=? AND (status!='ready' OR revision!=?) AND lease_until<=?").bind(Date.now()+180000,PLATFORM_CHANNEL,PLATFORM_PANEL_REVISION,Date.now()).run();
  if(!claim.meta?.changes)return;
  try {
   const channel=(await platformDiscord(env,"/channels/"+PLATFORM_CHANNEL)).data;
@@ -3255,15 +3269,20 @@ async function ensurePlatformPanel(env) {
    const previous=recent.find(m=>m.author?.id===me.id&&m.components?.some(row=>row.components?.some(b=>b.custom_id==="syndicate_platform_ios")));
    if(previous)messageId=previous.id;
   }
-  if(messageId)await platformDiscord(env,"/channels/"+PLATFORM_CHANNEL+"/messages/"+messageId,"PATCH",platformPayload());
+  const payload=platformPayload();
+  if(messageId)await platformDiscord(env,"/channels/"+PLATFORM_CHANNEL+"/messages/"+messageId,"PATCH",payload);
   else {
    const digest=await sha("platform-panel:"+GUILD_ID+":"+PLATFORM_CHANNEL);
    const message=await platformDiscord(env,"/channels/"+PLATFORM_CHANNEL+"/messages","POST",{
-    ...platformPayload(),nonce:BigInt("0x"+digest.slice(0,18)).toString(),enforce_nonce:true
+    ...payload,nonce:BigInt("0x"+digest.slice(0,18)).toString(),enforce_nonce:true
    });
    messageId=message.data.id;
   }
-  await env.DB.prepare("UPDATE platform_role_panel SET message_id=?,status='ready',last_error=NULL,lease_until=0,updated_at=? WHERE channel_id=?").bind(messageId,new Date().toISOString(),PLATFORM_CHANNEL).run();
+  const verified=(await platformDiscord(env,"/channels/"+PLATFORM_CHANNEL+"/messages/"+messageId)).data;
+  const expectedButtons=payload.components[0].components;
+  const actualButtons=(verified.components||[]).flatMap(row=>row.components||[]);
+  if(verified.author?.id!==me.id||verified.embeds?.[0]?.title!==payload.embeds[0].title||verified.embeds?.[0]?.description!==payload.embeds[0].description||actualButtons.length!==expectedButtons.length||expectedButtons.some((button,index)=>actualButtons[index]?.custom_id!==button.custom_id))throw Error("Platform panel verification failed.");
+  await env.DB.prepare("UPDATE platform_role_panel SET message_id=?,revision=?,status='ready',last_error=NULL,lease_until=0,updated_at=? WHERE channel_id=?").bind(messageId,PLATFORM_PANEL_REVISION,new Date().toISOString(),PLATFORM_CHANNEL).run();
  }catch(e){
   await env.DB.prepare("UPDATE platform_role_panel SET status='error',last_error=?,lease_until=?,updated_at=? WHERE channel_id=?").bind(String(e).slice(0,1000),Date.now()+60000,new Date().toISOString(),PLATFORM_CHANNEL).run();
   throw e;
@@ -4111,19 +4130,13 @@ async function ensureCommunityIntroChannels(env){
  const oldPanel=await env.DB.prepare("SELECT value FROM community_intro_setup WHERE key='panel_id'").first();
  const oldLocation=await env.DB.prepare("SELECT value FROM community_intro_setup WHERE key='panel_channel_id'").first();
  const revision=await env.DB.prepare("SELECT value FROM community_intro_setup WHERE key='panel_revision'").first();
- const currentRevision="intro-studio-v5-separate-roblox";
+ const currentRevision="intro-studio-v6-compact";
  await put("pet_channel_id",petPhotos.id);
  const panel={embeds:[{
-  color:0x8555D9,author:{name:"SHADOW SYNDICATE • COMMUNITY"},
-
-  fields:[
-   {name:"🪪 About You",value:"Name, pronouns, a personal bio, broad location and languages.",inline:false},
-   {name:"🎮 Interests & Games",value:"Games, hobbies, music, movies, books and creative interests.",inline:false},
-   {name:"💖 Your Favorites",value:"Food, colors, fandoms, comforts and current obsessions.",inline:false},
-   {name:"✨ The Fun Stuff",value:"Fun facts, pets, talents, conversation starters and anything else.",inline:false},
-   {name:"🐾 Pet Gallery",value:"Upload up to ten pet pictures with a personal message. Your photos and tag go to <#"+petPhotos.id+">.",inline:false}
-  ],
-  footer:{text:"Only a name or nickname is required • Everything else is your choice"}
+  color:0x9B72CF,author:{name:"SHADOW SYNDICATE • COMMUNITY"},title:"💜 About You",
+  description:"Create an introduction with your interests, favorites and a few fun facts.",
+  fields:[{name:"🐾 Pet Photos",value:"Share up to 10 photos in <#"+petPhotos.id+">.",inline:false}],
+  footer:{text:"Only a name or nickname is required • The rest is up to you"}
  }],components:[{type:1,components:[
   {type:2,style:1,label:"💜 Build My Introduction",custom_id:"intro_studio_open"},
   {type:2,style:2,label:"🐾 Share Pet Photos",custom_id:"intro_pet_open"}
@@ -4149,11 +4162,11 @@ async function ensureCommunityIntroChannels(env){
   }
  }
  
- const linkRevision="roblox-username-role-panel-v3";
+ const linkRevision="roblox-username-role-panel-v4-compact";
  const linkPanel={embeds:[{
   color:0xB58AF0,
   title:"🎮 Your Roblox Account",
-  description:"Choose **Link Roblox** and enter your username or user ID. You receive a role named after your Roblox username, plus earned badge and gamepass roles. See the roles in <#1573557645728682114>.\n\nChanged your mind or switching accounts? Choose **Unlink My Roblox**. It disconnects your account, deletes your username role, and removes its Roblox achievement roles. Leaving the server also deletes your username role."
+  description:"Choose **Link Roblox** and enter your username or user ID. You receive a role named after your Roblox username, plus earned badge and gamepass roles. See the roles in <#1573557645728682114>."
  }],components:[{type:1,components:[{type:2,style:1,label:"Link Roblox",emoji:{name:"🎮"},custom_id:"roblox_public_link_open"},{type:2,style:2,label:"Unlink My Roblox",emoji:{name:"🔓"},custom_id:"roblox_self_unlink"}]}],allowed_mentions:{parse:[]}};
  const storedLink=await env.DB.prepare("SELECT value FROM community_intro_setup WHERE key='roblox_panel_id'").first();
  const storedRevision=await env.DB.prepare("SELECT value FROM community_intro_setup WHERE key='roblox_panel_revision'").first();
@@ -4971,9 +4984,97 @@ async function acceptMutationSync(req,env){
  return new Response("Accepted",{status:202});
 }
 
+function clubServerPayload(inviteUrl){
+ return {embeds:[{author:{name:"SHADOW SYNDICATE • CLUB EVENTS"},title:"🔐 Club Server",
+  description:"Our private server for club events.",color:0x9B72CF,
+  fields:[{name:"📅 Event Schedule",value:"Find upcoming events in <#"+CLUB_EVENTS_CHANNEL+">.",inline:false}]
+ }],components:[{type:1,components:[{type:2,style:5,label:"Join Club Server",emoji:{name:"🔗"},url:inviteUrl}]}],allowed_mentions:{parse:[]}};
+}
+async function refreshClubServerNotice(env){
+ const row=await env.DB.prepare("SELECT invite_url,message_id FROM club_server_notice WHERE id=1").first();
+ if(!row?.message_id)throw Error("Existing club server message is not registered.");
+ const path="/channels/1576918989555241021";
+ const channel=(await platformDiscord(env,path)).data;
+ if(channel.guild_id!==GUILD_ID||![0,5].includes(channel.type))throw Error("Unexpected club server channel.");
+ const messagePath=path+"/messages/"+row.message_id;
+ const old=(await platformDiscord(env,messagePath)).data;
+ if(old.author?.id!==APPLICATION_ID)throw Error("Club server notice is not owned by this bot.");
+ const currentLink=old.components?.flatMap(r=>r.components||[]).find(b=>b.style===5&&b.label==="Join Club Server")?.url;
+ const inviteUrl=row.invite_url||currentLink;
+ const invite=new URL(inviteUrl);
+ if(invite.origin!=="https://www.roblox.com"||invite.pathname!=="/share"||invite.searchParams.get("type")!=="Server"||!/^[a-f0-9]{32}$/.test(invite.searchParams.get("code")||""))throw Error("Invalid club server invitation.");
+ const payload=clubServerPayload(inviteUrl);
+ await platformDiscord(env,messagePath,"PATCH",payload);
+ const verified=(await platformDiscord(env,messagePath)).data;
+ if(verified.author?.id!==APPLICATION_ID||verified.embeds?.[0]?.description!==payload.embeds[0].description||verified.components?.[0]?.components?.[0]?.url!==inviteUrl)throw Error("Club server notice read-back did not match.");
+ // The invitation remains in Discord; do not copy the private URL into source or diagnostics.
+ await env.DB.prepare("UPDATE club_server_notice SET invite_url=NULL,channel_name=?,author_id=?,verified_at=?,lease_until=0,last_error=NULL WHERE id=1").bind(channel.name,verified.author.id,new Date().toISOString()).run();
+ return {channel_id:channel.id,message_id:verified.id,link_verified:true};
+}
+async function refreshCommunityPanelPresentation(env){
+ const revision="community-panels-20261205-v1",now=Date.now();
+ await env.DB.prepare("CREATE TABLE IF NOT EXISTS community_panel_presentation(revision TEXT PRIMARY KEY,step INTEGER NOT NULL DEFAULT 0,report TEXT NOT NULL DEFAULT '{}',lease_until INTEGER NOT NULL DEFAULT 0,last_error TEXT,updated_at TEXT)").run();
+ await env.DB.prepare("INSERT OR IGNORE INTO community_panel_presentation(revision) VALUES(?)").bind(revision).run();
+ const state=await env.DB.prepare("SELECT step,report FROM community_panel_presentation WHERE revision=?").bind(revision).first();
+ if(state.step>=5)return;
+ const claim=await env.DB.prepare("UPDATE community_panel_presentation SET lease_until=? WHERE revision=? AND step=? AND lease_until<=?").bind(now+180000,revision,state.step,now).run();
+ if(!claim.meta?.changes)return;
+ const report=JSON.parse(state.report);
+ try{
+  if(state.step===0){
+   await ensureClubEventPanel(env);
+   // Existing open announcements retain their hosts, times, signups and controls.
+   const events=await env.DB.prepare("SELECT event_id,channel_id,message_id FROM club_events WHERE status='active' AND message_id IS NOT NULL").all();
+   let edited=0;
+   for(const event of events.results||[]){
+    const path="/channels/"+event.channel_id+"/messages/"+event.message_id;
+    const found=await discordApi(env,path);
+    if(found.status===404)continue;
+    if(found.status!==200||found.data?.author?.id!==APPLICATION_ID)throw Error("Event announcement lookup failed.");
+    const before=JSON.stringify(found.data.embeds||[]);
+    const after=before.replaceAll("Military Base Bunker","Military Bunker").replaceAll("MILITARY BUNKER • MILITARY BASE","MILITARY BUNKER");
+    if(before!==after){await platformDiscord(env,path,"PATCH",{embeds:JSON.parse(after),allowed_mentions:{parse:[]}});edited++;}
+   }
+   report.events={active_checked:(events.results||[]).length,edited};
+  }else if(state.step===1){
+   await ensurePlatformPanel(env);
+  }else if(state.step===2){
+   await ensureCommunityIntroChannels(env);
+  }else if(state.step===3){
+   report.club_server=await refreshClubServerNotice(env);
+  }else{
+   const refs=[
+    {name:"events",channel:CLUB_EVENTS_CHANNEL,id:(await env.DB.prepare("SELECT message_id FROM club_event_panels WHERE channel_id=?").bind(CLUB_EVENTS_CHANNEL).first())?.message_id},
+    {name:"platforms",channel:PLATFORM_CHANNEL,id:(await env.DB.prepare("SELECT message_id FROM platform_role_panel WHERE channel_id=?").bind(PLATFORM_CHANNEL).first())?.message_id},
+    {name:"about_you",channel:PLATFORM_CHANNEL,id:(await env.DB.prepare("SELECT value FROM community_intro_setup WHERE key='panel_id'").first())?.value},
+    {name:"roblox",channel:PLATFORM_CHANNEL,id:(await env.DB.prepare("SELECT value FROM community_intro_setup WHERE key='roblox_panel_id'").first())?.value}
+   ];
+   report.panels={};
+   for(const ref of refs){
+    if(!ref.id)throw Error("Missing panel: "+ref.name);
+    const m=(await platformDiscord(env,"/channels/"+ref.channel+"/messages/"+ref.id)).data;
+    if(m.author?.id!==APPLICATION_ID)throw Error("Unexpected panel author: "+ref.name);
+    report.panels[ref.name]={channel_id:ref.channel,message_id:m.id,embeds:m.embeds,components:m.components};
+   }
+   const mapping=await env.DB.prepare("SELECT role_map,status FROM platform_role_panel WHERE channel_id=?").bind(PLATFORM_CHANNEL).first();
+   const roleMap=JSON.parse(mapping?.role_map||"{}");
+   const roles=(await platformDiscord(env,"/guilds/"+GUILD_ID+"/roles")).data;
+   const consoleRole=roles.find(r=>r.id===roleMap.console);
+   if(mapping?.status!=="ready"||consoleRole?.name!=="Console"||consoleRole.managed||String(consoleRole.permissions)!=="0")throw Error("Console role is not ready.");
+   report.console={role_id:consoleRole.id,name:consoleRole.name,permissions:consoleRole.permissions};
+  }
+  await env.DB.prepare("UPDATE community_panel_presentation SET step=?,report=?,lease_until=0,last_error=NULL,updated_at=? WHERE revision=? AND step=?").bind(state.step+1,JSON.stringify(report),new Date().toISOString(),revision,state.step).run();
+ }catch(error){
+  await env.DB.prepare("UPDATE community_panel_presentation SET last_error=?,lease_until=?,updated_at=? WHERE revision=?").bind(String(error).slice(0,500),Date.now()+60000,new Date().toISOString(),revision).run();
+  throw error;
+ }
+}
+
 export default {
 async scheduled(event,env,ctx){
   if(!env.DISCORD_BOT_TOKEN)return;
+  // Refresh one panel group per tick before routine jobs consume the request budget.
+  try{await refreshCommunityPanelPresentation(env)}catch(e){console.error("Community panel presentation",String(e))}
   // Finish access migrations before routine jobs consume the per-invocation request budget.
   try{await ensureBetaHubAccess(env)}catch(e){console.error("VIP hub access",String(e))}
   try{await verifyPurgeCommand(env)}catch(e){console.error("Purge command registration",String(e))}
