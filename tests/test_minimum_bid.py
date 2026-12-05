@@ -175,10 +175,11 @@ local function fixture(options)
  if options.opening~=nil then
   updateEvent.OnClientEvent:Fire(options.opening,'Starting',nil,options.opening+10,garage)
  end
- return {state=State,hub=ThisHubInstance,garage=garage,container=container,button=bidButton,
+ return {state=State,hub=ThisHubInstance,garage=garage,outline=outline,container=container,button=bidButton,
   counts=counts,notifications=notifications,records=enterRecords,advance=advance,run=run,task=task,
   bid=StartAutoBidLoop,pause=StartPauseAuctionWatcher,farm=function() StartFarming(1) end,
-  check=function() return ThisHubInstance.CheckMinimumBidAuction(garage,1) end,
+  check=function() return ThisHubInstance.CheckAuctionFilters(garage,1) end,
+  checkMinimum=function() return ThisHubInstance.CheckMinimumBidAuction(garage,1) end,
   checkIndex=function() return ThisHubInstance.CheckIndexAuction(garage,1) end,
   wait=function() return WaitForAuctionFinished(1,0,0,0) end,
   completed=function() return FarmingCompletedGarage end,
@@ -298,15 +299,15 @@ do
 end
 
 do
- local f=fixture({opening=99,index=true,outline=true,replies={
+ local f=fixture({opening=99,replies={
   {result=false},{result={ok=false}},{result={success=false}},{result=true,close=true}}})
  assert(f.run(f.check)=='skipped')
  assert(f.counts.leaves==4,'rejected leave not retried')
  assert(f.completed()==f.garage and f.hub.ActiveAuctionAreaOpen==false)
  assert(f.hub.MinimumBidSkipUntil[f.garage]>f.now() and not f.hub.IndexSkipUntil[f.garage])
- assert(f.hub.IndexLeaveRequest==nil and f.hub.MinimumBidLeavingSerial==nil)
+ assert(f.hub.IndexLeaveRequest==nil and f.hub.AuctionFilterLeavingSerial==nil)
  assert(f.state.Farming and f.state.AutoBid,'successful skip stopped automation')
- print('PASS minimum rejection overrides outline; rejected leaves retry and confirm closure')
+ print('PASS minimum-only rejection; rejected leaves retry and confirm closure')
 end
 
 do
@@ -334,35 +335,122 @@ do
  assert(off.run(off.check)=='disabled' and off.counts.leaves==0)
  local preLeave=fixture({opening=99})
  preLeave.task.delay(.05,function() preLeave.state.MinimumStartingBid=99 end)
- assert(preLeave.run(preLeave.check)=='pending' and preLeave.counts.leaves==0 and preLeave.hub.MinimumBidAllowed())
+ preLeave.run(preLeave.check)
+ assert(preLeave.counts.leaves==0 and preLeave.hub.MinimumBidAllowed())
  local inFlight=fixture({opening=99,replies={{result=true,delay=.3,disable=true,close=true}}})
  assert(inFlight.run(inFlight.check)=='skipped','toggle off abandoned already-sent leave')
  local closedInFlight=fixture({opening=99,replies={{result=true,delay=.3,disable=true,close=true,serverClose=true}}})
  assert(closedInFlight.run(closedInFlight.check)=='skipped','area close erased leave latch before cleanup')
- assert(closedInFlight.completed()==closedInFlight.garage and closedInFlight.hub.MinimumBidLeavingSerial==nil)
+ assert(closedInFlight.completed()==closedInFlight.garage and closedInFlight.hub.AuctionFilterLeavingSerial==nil)
  print('PASS delayed opening data, safe unknown timeout, threshold edits and toggle changes')
 end
 
 do
- local combined=fixture({opening=100,index=true,outline=true})
- assert(not combined.hub.IndexBidAllowed(),'minimum bypassed index approval')
- assert(combined.run(combined.checkIndex)=='matched' and combined.hub.IndexBidAllowed())
- combined.state.MinimumStartingBid=101
- assert(not combined.hub.IndexBidAllowed(),'index approval bypassed minimum')
- combined.state.MinimumBidEnabled=false
- assert(combined.hub.IndexBidAllowed(),'disabled minimum blocked approved index')
- combined.hub.IndexApprovedSerial=0
- assert(not combined.hub.IndexBidAllowed(),'stale index approval accepted')
- local minimumOnly=fixture({opening=100})
- assert(minimumOnly.hub.IndexBidAllowed())
- print('PASS independent and combined filters require current approvals')
+ local cases={
+  {opening=99,index=true,outline=true,expected='matched'},
+  {opening=100,index=true,outline=false,expected='matched'},
+  {opening=101,index=true,outline=false,expected='matched'},
+  {opening=99,index=true,outline=false,expected='skipped'},
+  {index=true,outline=true,expected='matched'},
+  {index=true,outline=false,expected='skipped'},
+  {opening=99,index=true,outline=true,enabled=false,expected='matched'},
+  {opening=101,index=true,outline=false,enabled=false,expected='skipped'},
+  {opening=99,index=false,outline=true,expected='skipped'},
+  {opening=100,index=false,outline=false,expected='matched'},
+  {opening=99,index=false,outline=false,enabled=false,expected='disabled'},
+ }
+ for number,options in ipairs(cases) do
+  local f=fixture(options)
+  assert(f.run(f.check)==options.expected,'OR truth table case '..number)
+  assert((f.counts.leaves>0)==(options.expected=='skipped'),'wrong leave outcome case '..number)
+  if options.expected~='skipped' then assert(f.hub.IndexBidAllowed(),'eligible case blocked '..number) end
+ end
+ print('PASS OR filter truth table, unknown price and unchanged single/both-off behavior')
+end
+
+do
+ for _,worker in ipairs({'bid','pause'}) do
+  local f=fixture({opening=99,index=true})
+  local result
+  f.task.spawn(function() result=f.check() end)
+  f[worker]()
+  f.advance(.35)
+  assert(f.counts.leaves==0 and f.counts.bids==0 and result==nil,worker..' skipped/bid before delayed index scan')
+  f.outline.Enabled=true
+  f.advance(.35)
+  assert(result=='matched' and f.counts.bids>0 and f.counts.leaves==0,worker..' did not bid on low highlighted auction')
+  f.stop()
+  local high=fixture({opening=100,index=true})
+  high[worker]();high.advance(.2)
+  assert(high.counts.bids>0 and high.counts.leaves==0,worker..' blocked matching price without highlight')
+  high.stop()
+ end
+ local unknown=fixture({index=true})
+ unknown.task.delay(.5,function() unknown.outline.Enabled=true end)
+ assert(unknown.run(unknown.check)=='matched' and unknown.counts.leaves==0,'unknown price overrode delayed index')
+ print('PASS both bidding workers accept price OR delayed index without premature leave')
+end
+
+do
+ local combined=fixture({opening=99,index=true,outline=true})
+ assert(combined.run(combined.check)=='matched' and combined.hub.IndexBidAllowed())
+ combined.state.MinimumStartingBid=1000000
+ assert(combined.hub.IndexBidAllowed(),'threshold edit cancelled valid index qualification')
+ combined.state.AutoCompleteIndex=false
+ assert(not combined.hub.IndexBidAllowed(),'disabling index retained its price override')
+ assert(combined.run(combined.check)=='skipped','minimum not reapplied after index disabled')
+ local stale=fixture({opening=99,index=true,outline=true})
+ assert(stale.run(stale.check)=='matched')
+ stale.hub.IndexApprovedSerial=0
+ assert(not stale.hub.IndexBidAllowed(),'stale serial approval accepted')
+ stale.hub.IndexApprovedSerial=1;stale.hub.IndexApprovedRunId=0
+ assert(not stale.hub.IndexBidAllowed(),'stale run approval accepted')
+ stale.hub.IndexApprovedRunId=1;stale.hub.IndexApprovedGarage=object('Model','Other')
+ assert(not stale.hub.IndexBidAllowed(),'other garage approval accepted')
+ local enabledLate=fixture({opening=99})
+ enabledLate.task.delay(.05,function() enabledLate.state.AutoCompleteIndex=true;enabledLate.outline.Enabled=true end)
+ enabledLate.run(enabledLate.check)
+ assert(enabledLate.counts.leaves==0,'newly enabled highlighted index ignored before leave')
+ assert(enabledLate.run(enabledLate.check)=='matched' and enabledLate.hub.IndexBidAllowed())
+ print('PASS live filter edits preserve valid index overrides and reject stale approvals')
+end
+
+do
+ local pending=fixture({opening=99,index=true,replies={{result=true,delay=1,close=true}}})
+ local result
+ pending.task.spawn(function() result=pending.check() end)
+ pending.advance(1.1)
+ assert(pending.counts.leaves==1 and pending.hub.IndexLeaveRequest,'expected pending no-match leave')
+ pending.outline.Enabled=true
+ pending.state.MinimumStartingBid=0
+ pending.state.MinimumBidEnabled=false;pending.state.AutoCompleteIndex=false
+ assert(not pending.hub.IndexBidAllowed(),'control edits bypassed already-sent leave')
+ pending.bid();pending.pause();pending.advance(.4)
+ assert(pending.counts.bids==0,'bidding restarted during pending leave')
+ pending.advance(2)
+ assert(result=='skipped' and pending.counts.leaves==1 and pending.hub.AuctionFilterLeavingSerial==nil)
+ pending.stop()
+ print('PASS already-sent leave blocks bidding despite highlight or toggle changes')
 end
 
 do
  local f=fixture({opening=100})
  f.task.delay(.12,function() f.state.MinimumStartingBid=101 end)
  local finished,reason=f.run(f.wait)
- assert(finished==false and reason=='minimum_bid_skipped' and f.counts.leaves==1)
+ assert(finished==false and reason=='filter_skipped' and f.counts.leaves==1)
+ local qualified=fixture({opening=99,index=true,outline=true})
+ assert(qualified.run(qualified.check)=='matched')
+ qualified.task.delay(.1,function() qualified.state.MinimumStartingBid=1000000 end)
+ qualified.task.delay(.25,function() qualified.close(true);qualified.hub.PickupStartSerial=1 end)
+ assert(qualified.run(qualified.wait)==true and qualified.counts.leaves==0,'waiting discarded index price override')
+ local priceOnly=fixture({opening=100,index=true})
+ priceOnly.task.delay(.2,function() priceOnly.close(true);priceOnly.hub.PickupStartSerial=1 end)
+ assert(priceOnly.run(priceOnly.wait)==true and priceOnly.counts.leaves==0,'waiting required index despite matching price')
+ local indexOff=fixture({opening=99,index=true,outline=true})
+ assert(indexOff.run(indexOff.check)=='matched')
+ indexOff.task.delay(.1,function() indexOff.state.AutoCompleteIndex=false end)
+ local offFinished,offReason=indexOff.run(indexOff.wait)
+ assert(offFinished==false and offReason=='filter_skipped','waiting ignored index disable below minimum')
  local closed=fixture({opening=100})
  closed.close(true);closed.hub.ActiveAuctionAreaGarage=nil;closed.hub.ResetMinimumStartingBid()
  closed.hub.PickupStartSerial=1
