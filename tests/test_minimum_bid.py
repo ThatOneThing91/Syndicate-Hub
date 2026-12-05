@@ -28,8 +28,15 @@ def block(start, end):
 
 core = block('-- Minimum starting bid:',
              'ThisHubInstance.IndexBidAllowed = function()')
+auction_ui = block('local function AuctionIsOpen()', 'local AuctionEvents = ReplicatedStorage')
 events = block('do\n    local update = AuctionEvents:FindFirstChild("UpdateCurrentWinningBid")',
                'ThisHubInstance.EnsureBidPosition = function()')
+completion = block('-- Confirm each auction once, independently of lingering bidding UI.',
+                   'do\n    local update = AuctionEvents:FindFirstChild("UpdateCurrentWinningBid")')
+sold_pickup = block('ThisHubInstance.AuctioneerSoldSerial = 0', 'local function WaitForAuctionFinished(')
+notify_at = source.index('local notifyRemote =', source.index('ThisHubInstance.FormatAuctionOption ='))
+notify_start = source.rfind('\ndo\n', 0, notify_at)
+won_notification = source[notify_start:source.index('ThisHubInstance.IndexSkipUntil = setmetatable', notify_at)]
 gate = block('ThisHubInstance.IndexBidAllowed = function()', 'local AutoBidLoopRunning')
 bid = block('local AutoBidLoopRunning', 'ThisHubInstance.SetAutoBid = function')
 pause = block('local function FireAuctionPause()', '\nStartPauseAuctionWatcher()')
@@ -105,7 +112,8 @@ local function fixture(options)
  local outline=object('Highlight','SpotOutline');outline.Enabled=options.outline==true
  garage.children={object('Folder','Floorspace',nil,{object('Model','Item',nil,{outline})})}
  local container=object('Frame','Auction')
- local bidButton=object('TextButton','Bid')
+ local bidButton=object('TextButton','BidButton')
+ container.children={bidButton}
  local uiOpen=true
  local buttonReady=true
  local ThisHubInstance={ActiveAuctionAreaOpen=true,ActiveAuctionAreaGarage=garage,IndexAuctionSerial=1,
@@ -122,9 +130,8 @@ local function fixture(options)
  local counts={bids=0,pauses=0,leaves=0,entries=0,position=0}
  local notifications={}
  local enterRecords={}
- local function GetAuctionContainer() return container end
- local function AuctionIsOpen() return uiOpen end
- local function GetBidButton() if uiOpen and buttonReady then return bidButton end end
+ local function GetAuctionContainer() container.Visible=uiOpen;bidButton.Visible=buttonReady;return container end
+'''+auction_ui+r'''
  local function GetGaragePrompt(g) return g.prompt end
  local function Notify(title,message) table.insert(notifications,{title=title,message=message}) end
  local function TeleportToBidEntrySquare() end
@@ -146,6 +153,10 @@ local function fixture(options)
  local leaveRemote={IsA=function(_,kind) return kind=='RemoteFunction' end}
  local updateEvent={IsA=function(_,kind) return kind=='RemoteEvent' end,OnClientEvent=signal()}
  local toggleEvent={IsA=function(_,kind) return kind=='RemoteEvent' end,OnClientEvent=signal()}
+ local soldEvent={IsA=function(_,kind) return kind=='RemoteEvent' end,OnClientEvent=signal()}
+ local pickupEvent={IsA=function(_,kind) return kind=='RemoteEvent' end,OnClientEvent=signal()}
+ local wonEvent={IsA=function(_,kind) return kind=='RemoteEvent' end,OnClientEvent=signal()}
+ local LocalPlayer={Name='TestPlayer'}
  local function TrackConnection(connection) return connection end
  function leaveRemote:InvokeServer()
   counts.leaves+=1
@@ -161,17 +172,25 @@ local function fixture(options)
   if name=='LeaveAuction' and not options.noRemote then return leaveRemote end
   if name=='UpdateCurrentWinningBid' then return updateEvent end
   if name=='ToggleAuctionArea' then return toggleEvent end
+  if name=='AuctionPickupStart' and not options.noPickup then return pickupEvent end
+ end}
+ local UIEvents={FindFirstChild=function(_,name)
+  if name=='NPCChat' and not options.noChat then return soldEvent end
+  if name=='Notify' then return wonEvent end
  end}
  local ReplicatedStorage={FindFirstChild=function(_,name)
-  if name=='Events' then return {FindFirstChild=function(_,child) if child=='Auction' then return AuctionEvents end end} end
+  if name=='Events' then return {FindFirstChild=function(_,child)
+   if child=='Auction' then return AuctionEvents end
+   if child=='UI' then return UIEvents end
+  end} end
  end}
  local function FarmGarage(name,area,runId,g)
-  assert(not uiOpen and not ThisHubInstance.ActiveAuctionAreaOpen,'entered another garage before leaving')
+  assert(not AuctionIsOpen() and not ThisHubInstance.ActiveAuctionAreaOpen,'entered another garage before leaving')
   counts.entries+=1;table.insert(enterRecords,{name=name,area=area,garage=g})
   State.Farming=false
   return 'finished'
  end
-'''+core+events+gate+bid+pause+leave+wait+route+farm+r'''
+'''+core+completion+events+gate+bid+pause+sold_pickup+won_notification+leave+wait+route+farm+r'''
  if options.opening~=nil then
   updateEvent.OnClientEvent:Fire(options.opening,'Starting',nil,options.opening+10,garage)
  end
@@ -182,11 +201,17 @@ local function fixture(options)
   checkMinimum=function() return ThisHubInstance.CheckMinimumBidAuction(garage,1) end,
   checkIndex=function() return ThisHubInstance.CheckIndexAuction(garage,1) end,
   wait=function() return WaitForAuctionFinished(1,0,0,0) end,
+  waitCurrent=function() return WaitForAuctionFinished(1,ThisHubInstance.PickupStartSerial,ThisHubInstance.AuctioneerSoldSerial,AuctionWonSerial) end,
   completed=function() return FarmingCompletedGarage end,
   close=function(server) uiOpen=false;if server then toggleEvent.OnClientEvent:Fire(false) end end,
   open=function() uiOpen=true end,
   update=function(...) updateEvent.OnClientEvent:Fire(...) end,
   toggle=function(...) toggleEvent.OnClientEvent:Fire(...) end,
+  sold=function() soldEvent.OnClientEvent:Fire(object('Model','Auctioneer'),'Sold to TestPlayer','Chat') end,
+  pickup=function(...) pickupEvent.OnClientEvent:Fire(...) end,
+  won=function() wonEvent.OnClientEvent:Fire('Auction won!') end,
+  rawOpen=function() return uiOpen end,
+  effectiveOpen=AuctionIsOpen,effectiveBid=GetBidButton,
   runIds=RunIds,
   ready=function(value) buttonReady=value end,
   stop=function() HubDestroyed=true end,
@@ -465,6 +490,88 @@ do
  assert(farm.records[1].garage==nextGarage and farm.records[1].area=='Area A','did not continue selected area')
  assert(farm.hub.MinimumBidSkipUntil[farm.garage]>farm.now())
  print('PASS live threshold changes interrupt waiting and confirmed skips continue selected-area farming')
+end
+
+do
+ for _,event in ipairs({'sold','pickup','won'}) do
+  local f=fixture({opening=100,noChat=event~='sold',noPickup=event=='won'})
+  f.task.delay(.05,function() f[event]() end)
+  assert(f.run(f.wait,.2)==true,event..' did not complete promptly with lingering bid UI')
+  assert(f.now()<.2 and f.rawOpen() and not f.effectiveOpen() and f.effectiveBid()==nil)
+  assert(f.counts.leaves==0 and f.completed()==f.garage,'completion was treated as a rejected auction')
+  assert(f.run(f.waitCurrent,.1)==true,'restart lost completion after recapturing counters')
+ end
+ local cleared=fixture({opening=99,index=true,outline=true})
+ assert(cleared.run(cleared.check)=='matched')
+ cleared.task.delay(.05,function()
+  cleared.hub.IndexApprovedSerial=nil;cleared.outline.Enabled=false;cleared.ready(false)
+  cleared.sold()
+ end)
+ assert(cleared.run(cleared.wait,.2)==true,'cleared index approval triggered post-win rescan')
+ local scanning=fixture({index=true})
+ scanning.task.delay(.1,function() scanning.sold() end)
+ assert(scanning.run(scanning.check,.2)=='finished','completion during filter scan was missed')
+ print('PASS sold/pickup/won events finish within 0.2s despite stale UI or cleared filter approval')
+end
+
+do
+ for _,worker in ipairs({'bid','pause'}) do
+  local f=fixture({opening=100})
+  f[worker]();f.advance(.01)
+  assert(f.counts.bids>0,'worker did not start before completion test')
+  f.sold()
+  local beforeBids,beforePauses=f.counts.bids,f.counts.pauses
+  f.advance(.5)
+  assert(f.counts.bids==beforeBids and f.counts.pauses==beforePauses,worker..' sent after completion')
+  f.stop()
+ end
+ local nextGarage=object('Model','Fallback')
+ local options={opening=100,entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}}
+ local next=fixture(options)
+ next.sold();assert(next.rawOpen(),'raw GUI should still be visible')
+ next.farm();next.advance(.2)
+ assert(next.counts.entries==1 and next.records[1].garage==nextGarage,'next garage waited for obsolete UI')
+ print('PASS both bid paths stop immediately; next garage entry ignores obsolete bid UI')
+end
+
+do
+ local f=fixture({opening=100})
+ f.sold()
+ local nextGarage=object('Model','Fallback')
+ assert(f.hub.BeginMinimumBidAuction(nextGarage,1))
+ local pending=f.hub.MinimumBidPendingAuction
+ f.sold();f.pickup();f.won()
+ assert(f.hub.MinimumBidPendingAuction==pending,'duplicate completion erased next pending entry')
+ f.toggle(true,nextGarage)
+ f.update(100,'Starting',nil,110,nextGarage)
+ f.pickup();f.won()
+ assert(not f.hub.HasCompletedAuction(),'late secondary completion events closed the next auction')
+ assert(not f.hub.HasCompletedAuction() and f.hub.IndexBidAllowed(),'new serial retained old completion latch')
+ assert(f.effectiveOpen() and f.effectiveBid()~=nil)
+ f.hub.CompleteFarmingAuction(f.garage)
+ assert(not f.hub.HasCompletedAuction() and f.hub.ActiveAuctionAreaGarage==nextGarage,'stale worker completed another garage')
+ f.toggle(false,f.garage)
+ assert(f.hub.ActiveAuctionAreaGarage==nextGarage and f.hub.ActiveAuctionAreaOpen
+  and f.hub.CaptureMinimumStartingBid()==100,'late old-garage close cleared new active auction')
+ local reused=fixture({opening=100})
+ local oldSerial=reused.hub.IndexAuctionSerial
+ reused.sold();reused.toggle(true,reused.garage)
+ reused.update(100,'Starting',nil,110,reused.garage)
+ reused.hub.CompleteFarmingAuction(reused.garage,oldSerial)
+ assert(not reused.hub.HasCompletedAuction() and reused.hub.IndexBidAllowed(),'stale serial completed a reused garage')
+ for _,sameGarage in ipairs({false,true}) do
+  local queued=fixture({opening=100})
+  queued.sold()
+  local target=sameGarage and queued.garage or object('Model','Next')
+  assert(queued.hub.BeginMinimumBidAuction(target,1))
+  queued.update(500,'Starting',nil,550,target)
+  local entry=queued.hub.MinimumBidPendingAuction
+  if sameGarage then queued.toggle(false) else queued.toggle(false,queued.garage) end
+  assert(queued.hub.MinimumBidPendingAuction==entry and entry.amount==500,'old close erased next queued opening')
+  queued.toggle(true,target)
+  assert(queued.hub.CaptureMinimumStartingBid()==500 and queued.hub.IndexBidAllowed(),'queued opening lost after old close')
+ end
+ print('PASS duplicate/stale completion preserves next attempt and fresh serial allows bidding')
 end
 '''
 
