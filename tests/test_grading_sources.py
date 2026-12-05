@@ -33,6 +33,12 @@ controls = source[begin:end]
 begin = source.index('-- Isolate preset controller locals')
 end = source.index('end -- End isolated automation preset controller scope', begin)
 presets = source[begin:end] + 'end\n'
+begin = source.index('    local suffixes = {K = 1e3')
+end = source.index('    local function currentSnapshot(', begin)
+amount_parser = 'do\n' + source[begin:end] + '\nend\n'
+begin = source.index('ThisHubInstance.SetGradingMinimumValue = function(raw)')
+end = source.index('\n\ntask.spawn(function()', begin)
+minimum_setter = source[begin:end] + '\n'
 
 harness = r'''
 local function copy(value)
@@ -89,16 +95,30 @@ local function make(options)
  local modules=node('Modules','Folder',ReplicatedStorage)
  local itemModule=node('Items','ModuleScript',modules)
  local mutatorModule=node('MutatorModule','ModuleScript',modules)
- local definitions={['101']={Name='Inventory Painting',Rarity='Rare'},['102']={Name='Truck Sculpture',Rarity='Epic'}}
+ local definitions=options.definitions or {['101']={Name='Inventory Painting',Rarity='Rare',BasePrice=100},
+  ['102']={Name='Truck Sculpture',Rarity='Epic',BasePrice=500}}
+ local priceCalls={}
+ local pricing={}
+ if not options.noPricing then
+  function pricing:CalculatePriceForEntry(base,record)
+   table.insert(priceCalls,{base=base,record=copy(record)})
+   if options.price then return options.price(base,record) end
+   if record.PriceError then error('item value unavailable') end
+   if record.PriceUnknown then return nil end
+   return base*(record.Multiplier or 1)
+  end
+ end
  local function require(module)
   if module==itemModule then return definitions end
-  if module==mutatorModule then return {} end
+  if module==mutatorModule then return pricing end
   error('unexpected module required')
  end
  local workspace={GetServerTimeNow=function() return now end}
- local State={GradingIncludeTruckItems=options.includeTruck==true}
+ local State={GradingIncludeTruckItems=options.includeTruck==true,
+  GradingMinimumValueEnabled=options.minimumEnabled==true,GradingMinimumValue=options.minimum or 0}
  local HubDestroyed=false
  local ThisHubInstance={State=State,TestsExtraPage={}}
+'''+amount_parser+minimum_setter+r'''
  function ThisHubInstance.Destroy() HubDestroyed=true end
  local backendButtons={}
  local function New(class,properties,parent)
@@ -110,7 +130,8 @@ local function make(options)
   local button={Text=text,callback=callback};backendButtons[text]=button;return button
  end
  local function Corner() end
- local UDim2={new=function() return {} end}
+ local UDim2={new=function() return {} end,fromOffset=function() return {} end}
+ local UDim={new=function() return {} end}
  local Color3={fromRGB=function(...) return {...} end}
  local DarkerBackground={}
  local Enum={Font={Gotham='Gotham',GothamBold='GothamBold',Code='Code'},
@@ -176,11 +197,27 @@ local function make(options)
  local toggleSetters={}
  local toggleValues={}
  local toggleCalls={}
+ local minimumBox
  local function installControls()
   local Backend=ThisHubInstance
   local target={}
   local function notify(message) table.insert(notices,message) end
   local function refreshPreview() previewRefreshes+=1 end
+  local rowSpecs={}
+  local muted,ink={},{}
+  local function row()
+   local value={};rowSpecs[value]={};return value
+  end
+  local function make(class,properties)
+   local object=properties or {}
+   if class=='TextBox' then
+    object.FocusLost={}
+    minimumBox=object
+   end
+   return object
+  end
+  local function tint(object) return object end
+  local function connect(event,callback) event.callback=callback end
   local function toggle(_,name,_,default,callback)
    assert(type(default)=='boolean','toggle default must be boolean')
    assert(type(callback)=='function','toggle callback missing')
@@ -218,6 +255,11 @@ local function make(options)
   enable=function(value) assert(controller,'backend not installed');return controller:SetEnabled(value) end,
   include=function(value) assert(controller,'backend not installed');return controller:SetIncludeTruckItems(value) end,
   uiInclude=function(value) return toggleSetters['Include Truck Items'](value) end,
+  minimumEnabled=function(value) return controller:SetMinimumValueEnabled(value) end,
+  minimum=function(value) return controller:SetMinimumValue(value) end,
+  uiMinimumEnabled=function(value) return toggleSetters['Minimum Grading Value'](value) end,
+  uiMinimum=function(raw) minimumBox.Text=raw;minimumBox.FocusLost.callback();return minimumBox.Text end,
+  minimumText=function() return minimumBox.Text end,
   included=function() return State.GradingIncludeTruckItems==true end,
   mode=function(value) return controller:SetMode(value) end,
   matcher=function(callback) return controller:SetMatcher(callback) end,
@@ -237,6 +279,7 @@ local function make(options)
   occupy=function(slot,guid,remaining) slots[slot]={ItemGUID=guid,StartTime=now,RequiredDuration=remaining or 0,Source='Vehicle'} end,
   close=function() ThisHubInstance.Destroy() end,
   calls=calls,state=State,toggleCalls=toggleCalls,toggleValues=toggleValues,notices=notices,warnings=warnings,
+  definitions=definitions,priceCalls=priceCalls,
  }
 end
 local count=0
@@ -393,8 +436,179 @@ test('pending Preset1 selection preserves truck choice through delayed backend l
  assert(e.included(),'pending preset did not execute actual truck toggle callback')
  local c=e.install();assert(c:GetIncludeTruckItems(),'late controller lost pending preset source selection')
 end)
+test('minimum grading value defaults off and leaves legacy grading eligible',function()
+ local e=make({unlocked=2,noPricing=true})
+ assert(not e.state.GradingMinimumValueEnabled and not e.controller():GetMinimumValueEnabled())
+ assert(e.state.GradingMinimumValue==0 and e.controller():GetMinimumValue()==0)
+ assert(e.toggleValues['Minimum Grading Value']==false and e.minimumText()=='0')
+ e.add(entry('legacy-unknown-value','Inventory',nil,'missing'))
+ assert(e.controller():AllowsValue(entry('unknown','Inventory',nil,'missing')))
+ e.enable(true);e.untilDone(function() return #e.calls.starts==1 end)
+ assert(e.calls.starts[1].guid=='legacy-unknown-value')
+end)
+test('Grade All applies an inclusive minimum to real calculated item values',function()
+ local e=make({unlocked=3,definitions={
+  ['101']={Name='Below',BasePrice=499999},['102']={Name='Equal',BasePrice=500000},['103']={Name='Above',BasePrice=500001}}})
+ assert(e.minimum('500k'));e.minimumEnabled(true)
+ e.add(entry('below','Inventory',nil,'101'));e.add(entry('equal','Inventory',nil,'102'));e.add(entry('above','Inventory',nil,'103'))
+ e.enable(true);e.runFor(4)
+ assert(#e.calls.starts==2 and e.calls.starts[1].guid=='equal' and e.calls.starts[2].guid=='above')
+ assert(e.controller():GetMode()=='Grade All','value gate changed grading mode')
+ local snapshot=e.controller():GetSnapshot()
+ assert(snapshot.minimumValueEnabled==true and snapshot.minimumValue==500000)
+end)
+test('value calculation merges mutation metadata and preserves the original entry',function()
+ local e=make({price=function(base,data)
+  assert(base==100 and data.ItemId=='101' and data.Quality=='outer' and data.Multiplier==5000)
+  assert(data.Mutators[1]=='Gold' and data.source=='Inventory')
+  return base*data.Multiplier
+ end})
+ local item=entry('mutated','Inventory');item.Multiplier=1;item.Quality='outer'
+ item.data.Multiplier=5000;item.data.Mutators={'Gold'}
+ assert(e.controller():GetItemValue(item)==500000)
+ assert(item.Multiplier==1 and item.ItemId==nil,'value calculation mutated the source entry')
+ assert(e.minimum('500,000'));e.minimumEnabled(true)
+ assert(e.controller():AllowsValue(item))
+ e.add(item);e.enable(true);e.untilDone(function() return #e.calls.starts==1 end)
+ checkStart(e.calls.starts[1],'mutated','Inventory',nil)
+end)
+test('all supported nested item schemas use definition base price and merged metadata',function()
+ local e=make()
+ for _,field in ipairs({'data','Data','item','Item','ItemData'}) do
+  local item={guid=field,source='Inventory',Multiplier=2}
+  item[field]={ItemId='102',Multiplier=3}
+  assert(e.controller():GetItemValue(item)==1500,field..' did not merge nested value metadata')
+ end
+ assert(e.controller():GetItemValue({ItemId='101',Multiplier=4})==400)
+end)
+test('unknown base value or failed mutation pricing is skipped even at minimum zero',function()
+ local e=make({unlocked=6,minimumEnabled=true})
+ local missing=entry('missing-definition','Inventory',nil,'unknown');missing.data.Value=999999;missing.Price=999999
+ local failed=entry('calculator-error','Inventory');failed.data.PriceError=true
+ local unknown=entry('calculator-unknown','Inventory');unknown.data.PriceUnknown=true
+ local badNested=entry('bad-schema','Inventory');badNested.data='broken'
+ e.definitions['103']={Name='Missing base',Price=999999}
+ local noBase=entry('missing-base','Inventory',nil,'103');noBase.BasePrice=999999
+ for _,item in ipairs({missing,failed,unknown,badNested,noBase}) do
+  assert(e.controller():GetItemValue(item)==nil and not e.controller():AllowsValue(item))
+  e.add(item)
+ end
+ e.enable(true);e.runFor(4)
+ assert(#e.calls.starts==0,'unknown item value was treated as zero or a guessed value')
+ local absent=make({minimumEnabled=true,noPricing=true})
+ absent.add(entry('no-module-pricing','Inventory'));absent.enable(true);absent.runFor(3)
+ assert(#absent.calls.starts==0,'missing calculator fell back to base price')
+end)
+test('nonfinite or negative base and calculated prices never pass the enabled gate',function()
+ for _,value in ipairs({-1,math.huge,0/0}) do
+  local base=make({minimumEnabled=true,definitions={['101']={BasePrice=value}}})
+  assert(base.controller():GetItemValue(entry('bad-base','Inventory'))==nil)
+  local calculated=make({minimumEnabled=true,price=function() return value end})
+  assert(not calculated.controller():AllowsValue(entry('bad-result','Inventory')))
+ end
+ local zero=make({minimumEnabled=true,definitions={['101']={BasePrice=0}}})
+ assert(zero.controller():GetItemValue(entry('free','Inventory'))==0)
+ assert(zero.controller():AllowsValue(entry('free','Inventory')),'known zero price rejected at zero minimum')
+end)
+test('Grade Selected matcher cannot bypass minimum value or source selection',function()
+ local e=make({unlocked=4,minimumEnabled=true,minimum=500})
+ e.mode('Grade Selected');e.matcher(function(item) return item.guid:find('wanted',1,true)~=nil end)
+ e.add(entry('wanted-low','Inventory',nil,'101'));e.add(entry('wanted-high','Inventory',nil,'102'))
+ e.add(entry('other-high','Inventory',nil,'102'));e.add(entry('wanted-truck','Vehicle','truck','102'))
+ e.enable(true);e.runFor(3)
+ assert(#e.calls.starts==1 and e.calls.starts[1].guid=='wanted-high')
+ e.include(true);e.untilDone(function() return #e.calls.starts==2 end)
+ checkStart(e.calls.starts[2],'wanted-truck','Vehicle','truck')
+ assert(e.controller():GetMode()=='Grade Selected')
+end)
+test('native selected rarity and minimum value must both match',function()
+ local e=make({unlocked=3,minimumEnabled=true,minimum=200})
+ e.mode('Grade Selected');e.button('[ ] Rare')
+ local changed=entry('rare-mutated','Inventory',nil,'101');changed.data.Multiplier=2
+ e.add(entry('rare-low','Inventory',nil,'101'));e.add(changed);e.add(entry('epic-high','Inventory',nil,'102'))
+ e.enable(true);e.runFor(4)
+ assert(#e.calls.starts==1 and e.calls.starts[1].guid=='rare-mutated')
+end)
+test('amount changed during inventory RPC applies to the returned snapshot',function()
+ local e=make({minimumEnabled=true,minimum=100})
+ e.add(entry('now-too-low','Inventory',nil,'102'));e.blockInventory(true);e.enable(true)
+ e.untilDone(function() return e.calls.inventoryPending>0 end)
+ assert(e.minimum(501));e.blockInventory(false);e.runFor(3)
+ assert(#e.calls.starts==0,'old inventory RPC retained stale minimum')
+end)
+test('enabling or disabling value filter during inventory RPC uses current policy',function()
+ for _,enabled in ipairs({false,true}) do
+  local e=make({minimumEnabled=not enabled,minimum=500})
+  e.add(entry('low','Inventory'));e.blockInventory(true);e.enable(true)
+  e.untilDone(function() return e.calls.inventoryPending>0 end)
+  e.minimumEnabled(enabled);e.blockInventory(false);e.runFor(3)
+  assert((#e.calls.starts==0)==enabled,'current minimum toggle ignored')
+ end
+end)
+test('rejected start followed by threshold change blocks remaining cached candidates',function()
+ local e=make({minimumEnabled=true,minimum=100})
+ e.add(entry('first','Inventory'));e.add(entry('second','Inventory'))
+ e.startResult(false);e.blockStart(true);e.enable(true)
+ e.untilDone(function() return #e.calls.starts==1 end)
+ assert(e.minimum(101));e.blockStart(false);e.runFor(3)
+ assert(#e.calls.starts==1,'cached candidate bypassed updated threshold after rejection')
+end)
+test('filter enabled after first rejected start blocks remaining cached low-value items',function()
+ local e=make({minimum=101})
+ e.add(entry('first','Inventory'));e.add(entry('second','Inventory'))
+ e.startResult(false);e.blockStart(true);e.enable(true)
+ e.untilDone(function() return #e.calls.starts==1 end)
+ e.minimumEnabled(true);e.blockStart(false);e.runFor(3)
+ assert(#e.calls.starts==1,'enabling filter did not protect cached grading candidates')
+end)
+test('rejected start refreshes item values before trying another candidate',function()
+ local e=make({minimumEnabled=true,minimum=500})
+ local second=entry('second-mutated','Inventory');second.data.Multiplier=5
+ e.add(entry('first-rejected','Inventory',nil,'102'));e.add(second)
+ e.startResult(false)
+ e.afterStart(function(request)
+  if request.guid=='first-rejected' then second.data.Multiplier=1 end
+ end)
+ e.enable(true);e.runFor(4)
+ assert(#e.calls.starts>0 and e.calls.starts[1].guid=='first-rejected')
+ assert(e.calls.inventory>=2,'rejected grading start did not refresh item snapshot')
+ for _,request in ipairs(e.calls.starts) do
+  assert(request.guid~='second-mutated','stale mutation value sent the next cached item for grading')
+ end
+end)
+test('threshold changed between slots prevents subsequent low-value starts',function()
+ local e=make({unlocked=3,minimumEnabled=true,minimum=100})
+ e.add(entry('first','Inventory'));e.add(entry('second-low','Inventory'));e.add(entry('third-high','Inventory',nil,'102'))
+ e.afterStart(function(request) if request.guid=='first' then e.minimum(500) end end)
+ e.enable(true);e.runFor(4)
+ assert(#e.calls.starts==2 and e.calls.starts[1].guid=='first' and e.calls.starts[2].guid=='third-high')
+end)
+test('minimum value never interrupts revealing and claiming occupied grading slots',function()
+ local e=make({minimumEnabled=true,minimum=1e12})
+ e.occupy(1,'already-started-low-truck',0);e.add(entry('next-low','Inventory'))
+ e.enable(true);e.untilDone(function() return #e.calls.claim==1 end);e.runFor(2)
+ assert(#e.calls.reveal==1 and #e.calls.claim==1 and #e.calls.starts==0)
+end)
+test('amount textbox accepts raw suffix/comma formats and restores invalid input',function()
+ local e=make({delayBackend=true})
+ assert(e.uiMinimum('500k')=='500000' and e.state.GradingMinimumValue==500000)
+ assert(e.uiMinimum('500,000')=='500000')
+ assert(e.uiMinimum('$1.5m')=='1500000')
+ for _,invalid in ipairs({'','-1','1,00','not money','1e6'}) do
+  assert(e.uiMinimum(invalid)=='1500000' and e.state.GradingMinimumValue==1500000,'invalid textbox value committed')
+ end
+ assert(#e.notices==5,'invalid input did not report validation')
+ e.uiMinimumEnabled(true)
+ assert(e.state.GradingMinimumValueEnabled and e.toggleValues['Minimum Grading Value'])
+ local c=e.install()
+ assert(c:GetMinimumValueEnabled() and c:GetMinimumValue()==1500000,'late controller erased early UI settings')
+ e.uiMinimumEnabled(false);assert(not c:GetMinimumValueEnabled())
+ assert(e.previews()==5,'valid value/toggle changes did not refresh eligible preview')
+ assert(e.minimum('500k') and c:GetMinimumValue()==500000)
+ assert(not e.minimum('invalid') and c:GetMinimumValue()==500000)
+end)
 assert(#failures==0,table.concat(failures,'\n'))
-print('PASS '..count..' actual grading source, lifecycle, UI and preset scenarios')
+print('PASS '..count..' actual grading source, value, lifecycle, UI and preset scenarios')
 '''
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / 'grading_sources.luau'

@@ -71,12 +71,21 @@ local function node(name,class,parent,attributes)
  return n
 end
 function methods:IsA(class) return self.ClassName==class or class=='BasePart' and self.ClassName=='Part' end
-function methods:FindFirstChild(name)
+function methods:FindFirstChild(name,recursive)
  assert(type(name)=='string','FindFirstChild requires a string')
  for _,child in ipairs(self.children) do if child.Name==name then return child end end
+ if recursive then
+  for _,child in ipairs(self:GetDescendants()) do if child.Name==name then return child end end
+ end
 end
 function methods:FindFirstChildOfClass(class)
  for _,child in ipairs(self.children) do if child:IsA(class) then return child end end
+end
+function methods:FindFirstChildWhichIsA(class,recursive)
+ for _,child in ipairs(self.children) do if child:IsA(class) then return child end end
+ if recursive then
+  for _,child in ipairs(self:GetDescendants()) do if child:IsA(class) then return child end end
+ end
 end
 function methods:GetChildren() return table.clone(self.children) end
 function methods:GetDescendants()
@@ -96,6 +105,13 @@ local workspace=node('Workspace','Workspace')
 function workspace:GetServerTimeNow() return now end
 local areas=node('Areas','Folder',workspace)
 local mines=node('The Mines','Folder',areas)
+local decoy=node('Old Miner','Model',node('Other Area','Folder',areas))
+local decoyPart=node('HumanoidRootPart','Part',decoy);decoyPart.CFrame=cf(-1000,10,0)
+local oldMiner=node('Old Miner','Model',node('NPC','Folder',mines))
+local minerPart=node('HumanoidRootPart','Part',oldMiner);minerPart.CFrame=cf(500,10,100)
+oldMiner.PrimaryPart=minerPart
+local minerPrompt=node('NPCQuestPrompt','ProximityPrompt',node('PromptAttachment','Attachment',minerPart))
+minerPrompt.MaxActivationDistance=8
 local season=node('MiningSeason','Folder',mines)
 local blocks=node('Blocks','Folder',season)
 local origin=node('Origin','Part',season,{BlockSize=4,GridX=2,GridZ=1,Depth=2})
@@ -110,7 +126,7 @@ local pickaxe=node('Pickaxe','Tool',character,{ItemId='70',MiningSpeed=150})
 local stats=node('leaderstats','Folder',player)
 local netWorth=node('Net Worth','StringValue',stats,{RawValue=1000});netWorth.Value='$1,234.50'
 local config={
- AreaName='The Mines',FolderName='MiningSeason',BlocksFolderName='Blocks',Reach=24,DigPingSeconds=.2,
+ AreaName='The Mines',OldMinerName='Old Miner',UseDistance=30,FolderName='MiningSeason',BlocksFolderName='Blocks',Reach=24,DigPingSeconds=.2,
  InsideAttribute='InMiningSeason',EndsAtAttribute='CrystalCavernEndsAt',ReadyAtAttribute='CrystalCavernReadyAt',
  OpenFeeDiamonds=15,Color={},Crack={MinHitGapSeconds=.18,IdleTimeoutSeconds=20},
 }
@@ -156,7 +172,10 @@ function dig:FireServer(key)
 end
 local open=node('Open','RemoteFunction',remotes)
 local openCalls=0
-function open:InvokeServer() openCalls+=1;player.attributes.CrystalCavernEndsAt=now+900;return {ok=true} end
+function open:InvokeServer()
+ assert((root.Position-minerPart.Position).Magnitude<=6,'opened cavern before reaching Old Miner')
+ openCalls+=1;player.attributes.CrystalCavernEndsAt=now+900;return {ok=true}
+end
 local gui={Parent=true,AncestryChanged={}}
 local testing={}
 local rowSpecs={}
@@ -211,13 +230,105 @@ mineEnabled=true;mineToken+=1
 player.attributes.CrystalCavernEndsAt=0
 player.attributes.CrystalCavernReadyAt=now+1.2
 local reopened=false
+local cooldownPosition=root.CFrame
 task.spawn(function() reopened=openCavern(mineToken) end)
 tick()
 assert(mineStatus.Text:find('Cavern cooldown: 0:02',1,true),'cooldown display failed')
+assert(root.CFrame==cooldownPosition and openCalls==0,'cooldown teleported or opened early')
 untilDone(function() return reopened end)
 assert(openCalls==1,'did not reopen after cooldown')
 mineEnabled=false
 print('PASS mining runtime: UI root scope, exact folder, formatted worth, respawn, error detail/recovery, layer digging, cancellation, cooldown')
+
+-- Closed-cavern travel targets the named NPC in the mining area, including
+-- prompts parented to attachments; it never chooses the other-area namesake.
+mineEnabled=true;mineToken+=1
+assert(oldMinerTarget()==minerPart,'did not resolve Old Miner prompt attachment')
+local genericPart=node('UnrelatedPart','Part',oldMiner);genericPart.CFrame=cf(900,10,0)
+node('GenericPrompt','ProximityPrompt',genericPart).MaxActivationDistance=10
+-- A generic prompt appears first in traversal; the documented NPC prompt wins.
+table.remove(oldMiner.children,#oldMiner.children);table.insert(oldMiner.children,1,genericPart)
+assert(oldMinerTarget()==minerPart,'generic prompt overrode named NPCQuestPrompt')
+minerPrompt.Name='ShopPrompt'
+assert(oldMinerTarget()==minerPart,'documented ShopPrompt fallback not preferred')
+minerPrompt.Name='NPCQuestPrompt';remove(genericPart)
+local renamed=node('Cavern Keeper','Model',mines)
+local renamedPart=node('HumanoidRootPart','Part',renamed);renamedPart.CFrame=cf(700,10,0)
+renamed.PrimaryPart=renamedPart
+node('ShopPrompt','ProximityPrompt',renamedPart).MaxActivationDistance=10
+config.OldMinerName='Cavern Keeper';config.UseDistance=3
+local chosen,reach=oldMinerTarget()
+assert(chosen==renamedPart and reach==2,'configured NPC name/direct path or UseDistance ignored')
+config.OldMinerName='Old Miner';config.UseDistance=30;remove(renamed)
+
+player.attributes.CrystalCavernEndsAt=0
+root.CFrame=minerPart.CFrame*CFrame.new(1,0,0)
+local alreadyNear=root.CFrame
+local before=openCalls
+local nearDone=false
+task.spawn(function() nearDone=openCavern(mineToken) end)
+untilDone(function() return nearDone end)
+assert(root.CFrame==alreadyNear and openCalls==before+1,'already-near opening needlessly teleported')
+
+-- Missing/streaming NPC waits visibly without opening or changing position.
+oldMiner.Name='Not the miner'
+player.attributes.CrystalCavernEndsAt=0
+root.CFrame=cf(100,10,0)
+local waitingPosition=root.CFrame
+before=openCalls
+local loaded=false
+task.spawn(function() loaded=openCavern(mineToken) end)
+tick()
+assert(root.CFrame==waitingPosition and openCalls==before,'missing NPC caused opening or arbitrary teleport')
+assert(mineStatus.Text:find('Waiting for Old Miner',1,true),'missing NPC status not exposed')
+oldMiner.Name='Old Miner'
+untilDone(function() return loaded end)
+assert(openCalls==before+1 and (root.Position-minerPart.Position).Magnitude<=6)
+
+-- Cancellation or respawn during the post-teleport settle must not open.
+player.attributes.CrystalCavernEndsAt=0
+root.CFrame=cf(100,10,0)
+before=openCalls
+mineToken+=1
+local cancelToken=mineToken
+local cancelled
+ task.spawn(function() cancelled=openCavern(cancelToken) end)
+tick()
+assert((root.Position-minerPart.Position).Magnitude<=6,'did not teleport before settling')
+mineEnabled=false
+untilDone(function() return cancelled~=nil end)
+assert(cancelled==false and openCalls==before,'disabled opening still fired after teleport')
+mineEnabled=true;mineToken+=1
+root.CFrame=cf(100,10,0)
+local respawned
+ task.spawn(function() respawned=openCavern(mineToken) end)
+tick();player.Character=nil
+for _=1,6 do tick() end
+assert(openCalls==before,'respawn during settle opened remotely')
+mineEnabled=false;mineToken+=1
+untilDone(function() return respawned~=nil end)
+player.Character=character
+
+-- Transient remote failures retry in place, rather than teleporting each time.
+mineEnabled=true;mineToken+=1
+player.attributes.CrystalCavernEndsAt=0
+root.CFrame=cf(100,10,0)
+local actualOpen=open.InvokeServer
+local retryCalls=0
+local settledPosition
+function open:InvokeServer()
+ retryCalls+=1
+ if retryCalls==1 then settledPosition=root.CFrame;return {ok=false,reason='Busy'} end
+ assert(root.CFrame==settledPosition,'retry teleported despite remaining beside Old Miner')
+ return actualOpen(self)
+end
+local retried=false
+task.spawn(function() retried=openCavern(mineToken) end)
+untilDone(function() return retried end)
+assert(retryCalls==2,'transient opening failure did not retry')
+open.InvokeServer=actualOpen
+mineEnabled=false
+print('PASS Old Miner travel: scoped NPC/prompt, cooldown, already-near, streaming, cancellation, respawn and in-place retry')
 '''
 with tempfile.TemporaryDirectory() as directory:
     path=Path(directory)/'mining_runtime.luau'
