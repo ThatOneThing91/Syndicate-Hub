@@ -2107,14 +2107,18 @@ async function retryStaffTicketDeletions(env){
  await Promise.all(due.results.map(row=>deleteRequestedStaffTicket(env,row.channel_id)));
 }
 
-function keyAccessPanelPayload(){
+function keyAccessPanelPayload(botUser){
+ const avatar=botUser?.id===APPLICATION_ID&&botUser.avatar;
+ const thumbnail=avatar?{url:"https://cdn.discordapp.com/avatars/"+APPLICATION_ID+"/"+avatar+(avatar.startsWith("a_")?".gif":".png")+"?size=128"}:undefined;
  return {
   "content": "",
   "embeds": [
     {
-      "title": "Syndicate Hub",
-      "description": "**Storage Hunters • Open World**\n\nWelcome to Syndicate Hub. 💜",
-      "color": 8414381
+      author:{name:"SYNDICATE HUB"},
+      title:"Storage Hunters: Open World",
+      description:"See what changed in <#"+SCRIPT_RELEASE_CHANNEL+">.",
+      color:0x9B72CF,
+      thumbnail
     }
   ],
   "components": [
@@ -2150,7 +2154,7 @@ function keyAccessPanelPayload(){
 // Upgrade the existing bot-owned lifetime panel once, without posting duplicates.
 async function syncExistingKeyAccessPanel(env){
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS key_access_panel_layout(id INTEGER PRIMARY KEY CHECK(id=1),revision TEXT NOT NULL,status TEXT NOT NULL,channel_id TEXT,message_id TEXT,checked_at TEXT NOT NULL)").run();
- const revision="script-panel-classic-vip-v2", channelId="1563145457910153319";
+ const revision="script-panel-game-title-v3", channelId="1563145457910153319";
  const current=await env.DB.prepare("SELECT revision,status,channel_id,message_id FROM key_access_panel_layout WHERE id=1").first();
  if(current?.revision===revision&&current.status==="updated")return;
  const path="/channels/"+channelId;
@@ -2171,13 +2175,15 @@ async function syncExistingKeyAccessPanel(env){
   panel=history.find(m=>m.author?.id===APPLICATION_ID&&m.components?.some(row=>row.components?.some(c=>c.custom_id==="syndicate_generate_key")));
  }
  if(!panel||panel.author?.id!==APPLICATION_ID||!panel.components?.some(row=>row.components?.some(c=>c.custom_id==="syndicate_generate_key")))throw Error("Bot-owned script panel could not be verified.");
- const payload=keyAccessPanelPayload(), messagePath=path+"/messages/"+panel.id;
+ const payload=keyAccessPanelPayload(panel.author), messagePath=path+"/messages/"+panel.id;
  await platformDiscord(env,messagePath,"PATCH",payload);
  const verified=(await platformDiscord(env,messagePath)).data;
  const expected=payload.embeds[0], actual=verified.embeds?.[0];
- if(verified.author?.id!==APPLICATION_ID||verified.id!==panel.id||verified.content
+ const buttonLayout=rows=>rows?.map(row=>row.components.map(button=>[button.custom_id,button.label,button.type,button.style,Boolean(button.disabled)]));
+ if(verified.author?.id!==APPLICATION_ID||verified.id!==panel.id||verified.content||verified.embeds?.length!==1
   ||actual?.title!==expected.title||actual?.description!==expected.description||actual?.color!==expected.color
-  ||JSON.stringify(verified.components?.flatMap(r=>r.components.map(c=>[c.custom_id,c.label])))!==JSON.stringify(payload.components.flatMap(r=>r.components.map(c=>[c.custom_id,c.label]))))throw Error("Script panel edit not confirmed.");
+  ||actual?.author?.name!==expected.author.name||actual?.thumbnail?.url!==expected.thumbnail?.url
+  ||JSON.stringify(buttonLayout(verified.components))!==JSON.stringify(buttonLayout(payload.components)))throw Error("Script panel edit not confirmed.");
  await env.DB.prepare("INSERT INTO key_access_panel_layout(id,revision,status,channel_id,message_id,checked_at) VALUES(1,?,'updated',?,?,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,status=excluded.status,channel_id=excluded.channel_id,message_id=excluded.message_id,checked_at=excluded.checked_at").bind(revision,channelId,panel.id,new Date().toISOString()).run();
 }
 async function postPanel(i,env){

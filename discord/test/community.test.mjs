@@ -725,8 +725,17 @@ test("an unexpected Premium role identity prevents channel changes and role dele
  assert.ok(!h.calls.some(([m])=>m!=="GET"));
  assert.ok(h.roles.some(r=>r.id===premiumRole));
 });
-test("the classic script panel is edited in place and read back without key instructions",async()=>{
- const f=await fixture(),message={id:"1563172153464197131",author:{id:app},content:"legacy text",...bot.keyAccessPanelPayload()};
+test("the revised script card replaces the welcome in place and preserves its three controls",async()=>{
+ const f=await fixture(),message={
+  id:"1563172153464197131",author:{id:app,avatar:"a_11223344556677889900aabbccddeeff"},
+  content:"",embeds:[{title:"Syndicate Hub",description:"Welcome to Syndicate Hub. 💜"}],
+  components:[{type:1,components:[
+   {type:2,style:1,label:"Get Key",custom_id:"syndicate_generate_key"},
+   {type:2,style:2,label:"Get Script",custom_id:"syndicate_get_script"},
+   {type:2,style:2,label:"Revoke Key",custom_id:"syndicate_revoke_own_key"}
+  ]}]
+ };
+ const originalControls=structuredClone(message.components);
  const requests=[];let altered=false;
  globalThis[fetchKey]=async(input,opts={})=>{
   const p=new URL(input).pathname.replace("/api/v10",""),method=opts.method||"GET";requests.push([method,p]);
@@ -741,12 +750,15 @@ test("the classic script panel is edited in place and read back without key inst
   throw Error("Unexpected panel request "+method+" "+p);
  };
  f.sql.exec("CREATE TABLE key_access_panel_layout(id INTEGER PRIMARY KEY,revision TEXT,status TEXT,channel_id TEXT,message_id TEXT,checked_at TEXT)");
- f.sql.prepare("INSERT INTO key_access_panel_layout VALUES(1,'old','updated',?,?,'old')").run(scriptChannel,message.id);
+ f.sql.prepare("INSERT INTO key_access_panel_layout VALUES(1,'script-panel-classic-vip-v2','updated',?,?,'old')").run(scriptChannel,message.id);
  await bot.syncExistingKeyAccessPanel(f.env);
  assert.equal(altered,true);assert.equal(message.content,"");
- assert.equal(message.embeds[0].title,"Syndicate Hub");assert.equal(message.embeds[0].color,8414381);
- assert.doesNotMatch(message.embeds[0].description,/key|premium|24.hour/i);
- assert.equal(message.components[0].components.length,3);
+ const embed=message.embeds[0];
+ assert.equal(embed.title,"Storage Hunters: Open World");assert.equal(embed.author.name,"SYNDICATE HUB");
+ assert.equal(embed.thumbnail.url,"https://cdn.discordapp.com/avatars/"+app+"/"+message.author.avatar+".gif?size=128");
+ assert.match(embed.description,/<#1576468830811848865>/);
+ assert.doesNotMatch(embed.description,/welcome|syndicate hub|key|premium|24.hour/i);
+ assert.deepEqual(message.components,originalControls);
  assert.deepEqual(requests.at(-1),["GET","/channels/"+scriptChannel+"/messages/"+message.id]);
  const before=requests.length;await bot.syncExistingKeyAccessPanel(f.env);assert.equal(requests.length,before);
 });
