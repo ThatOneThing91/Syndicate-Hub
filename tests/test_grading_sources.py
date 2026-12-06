@@ -39,6 +39,9 @@ amount_parser = 'do\n' + source[begin:end] + '\nend\n'
 begin = source.index('ThisHubInstance.SetGradingMinimumValue = function(raw)')
 end = source.index('\n\ntask.spawn(function()', begin)
 minimum_setter = source[begin:end] + '\n'
+begin = source.index('-- Safe item metadata.')
+end = source.index('-- End safe item metadata.', begin)
+safe_metadata = source[begin:end] + '\n'
 
 harness = r'''
 local function copy(value)
@@ -96,7 +99,10 @@ local function make(options)
  local itemModule=node('Items','ModuleScript',modules)
  local mutatorModule=node('MutatorModule','ModuleScript',modules)
  local definitions=options.definitions or {['101']={Name='Inventory Painting',Rarity='Rare',BasePrice=100},
-  ['102']={Name='Truck Sculpture',Rarity='Epic',BasePrice=500}}
+  ['102']={Name='Truck Sculpture',Rarity='Epic',BasePrice=500},
+  ['201']={Name='Steel Safe',Rarity='Rare',BasePrice=500,IsSafe=true},
+  ['202']={Name='Small Safe',Rarity='Rare',BasePrice=100,IsSafe=true},
+  ['203']={Name='Luxury Safe',Rarity='Epic',BasePrice=500,IsSafe=true}}
  local priceCalls={}
  local pricing={}
  if not options.noPricing then
@@ -115,10 +121,11 @@ local function make(options)
  end
  local workspace={GetServerTimeNow=function() return now end}
  local State={GradingIncludeTruckItems=options.includeTruck==true,
-  GradingMinimumValueEnabled=options.minimumEnabled==true,GradingMinimumValue=options.minimum or 0}
+  GradingMinimumValueEnabled=options.minimumEnabled==true,GradingMinimumValue=options.minimum or 0,
+  AutoOpenGradedSafes=options.prioritySafes==true}
  local HubDestroyed=false
  local ThisHubInstance={State=State,TestsExtraPage={}}
-'''+amount_parser+minimum_setter+r'''
+'''+amount_parser+minimum_setter+safe_metadata+r'''
  function ThisHubInstance.Destroy() HubDestroyed=true end
  local backendButtons={}
  local function New(class,properties,parent)
@@ -260,6 +267,7 @@ local function make(options)
   uiMinimumEnabled=function(value) return toggleSetters['Minimum Grading Value'](value) end,
   uiMinimum=function(raw) minimumBox.Text=raw;minimumBox.FocusLost.callback();return minimumBox.Text end,
   minimumText=function() return minimumBox.Text end,
+  prioritySafes=function(value) State.AutoOpenGradedSafes=value==true end,
   included=function() return State.GradingIncludeTruckItems==true end,
   mode=function(value) return controller:SetMode(value) end,
   matcher=function(callback) return controller:SetMatcher(callback) end,
@@ -606,6 +614,78 @@ test('amount textbox accepts raw suffix/comma formats and restores invalid input
  assert(e.previews()==5,'valid value/toggle changes did not refresh eligible preview')
  assert(e.minimum('500k') and c:GetMinimumValue()==500000)
  assert(not e.minimum('invalid') and c:GetMinimumValue()==500000)
+end)
+test('safe grading priority defaults off and ordinary safe opening does not reorder grading',function()
+ local e=make({unlocked=3})
+ e.state.AutoOpenSafes=true
+ e.add(entry('normal-first','Inventory'));e.add(entry('safe-second','Inventory',nil,'201'));e.add(entry('normal-third','Inventory',nil,'102'))
+ e.enable(true);e.untilDone(function() return #e.calls.starts==3 end)
+ assert(e.calls.starts[1].guid=='normal-first' and e.calls.starts[2].guid=='safe-second' and e.calls.starts[3].guid=='normal-third')
+end)
+test('graded-safe mode stably prioritizes eligible safes without excluding normal items',function()
+ local e=make({unlocked=3,prioritySafes=true})
+ e.add(entry('normal-first','Inventory'));e.add(entry('safe-first','Inventory',nil,'201'))
+ e.add(entry('normal-second','Inventory',nil,'102'));e.add(entry('safe-second','Inventory',nil,'203'))
+ e.enable(true);e.untilDone(function() return #e.calls.starts==3 end)
+ assert(e.calls.starts[1].guid=='safe-first' and e.calls.starts[2].guid=='safe-second' and e.calls.starts[3].guid=='normal-first')
+end)
+test('safe priority resolves outer item ID when nested data contains only metadata',function()
+ local e=make({unlocked=2,prioritySafes=true,minimumEnabled=true,minimum=500})
+ e.add(entry('normal-first','Inventory',nil,'102'))
+ e.add({guid='outer-safe',source='Inventory',ItemId='201',data={Grade='A',Multiplier=2}})
+ e.enable(true);e.untilDone(function() return #e.calls.starts==2 end)
+ assert(e.calls.starts[1].guid=='outer-safe' and e.calls.starts[2].guid=='normal-first')
+ checkStart(e.calls.starts[1],'outer-safe','Inventory',nil)
+end)
+test('safe priority preserves selected-item, source and minimum-value eligibility',function()
+ local e=make({unlocked=3,prioritySafes=true,minimumEnabled=true,minimum=500})
+ e.mode('Grade Selected');e.matcher(function(item) return item.guid:find('wanted',1,true)~=nil end)
+ e.add(entry('wanted-normal','Inventory',nil,'102'));e.add(entry('other-safe','Inventory',nil,'201'))
+ e.add(entry('wanted-low-safe','Inventory',nil,'202'));e.add(entry('wanted-truck-safe','Vehicle','truck','201'))
+ e.add(entry('wanted-inventory-safe','Inventory',nil,'201'))
+ e.enable(true);e.runFor(3)
+ assert(#e.calls.starts==2 and e.calls.starts[1].guid=='wanted-inventory-safe' and e.calls.starts[2].guid=='wanted-normal')
+ e.include(true);e.untilDone(function() return #e.calls.starts==3 end)
+ checkStart(e.calls.starts[3],'wanted-truck-safe','Vehicle','truck')
+end)
+test('native rarity selection still excludes nonmatching safes from priority queue',function()
+ local e=make({unlocked=3,prioritySafes=true})
+ e.mode('Grade Selected');e.button('[ ] Rare')
+ e.add(entry('rare-normal','Inventory'));e.add(entry('epic-safe','Inventory',nil,'203'));e.add(entry('rare-safe','Inventory',nil,'201'))
+ e.enable(true);e.runFor(4)
+ assert(#e.calls.starts==2 and e.calls.starts[1].guid=='rare-safe' and e.calls.starts[2].guid=='rare-normal')
+end)
+test('safe priority changes during inventory RPC use the current toggle',function()
+ for _,priority in ipairs({false,true}) do
+  local e=make({prioritySafes=not priority})
+  e.add(entry('normal','Inventory'));e.add(entry('safe','Inventory',nil,'201'))
+  e.blockInventory(true);e.enable(true);e.untilDone(function() return e.calls.inventoryPending>0 end)
+  e.prioritySafes(priority);e.blockInventory(false);e.untilDone(function() return #e.calls.starts==1 end)
+  assert(e.calls.starts[1].guid==(priority and 'safe' or 'normal'),'stale priority after inventory yield')
+ end
+end)
+test('enabling safe priority after rejected start refreshes the cached queue',function()
+ local e=make()
+ e.add(entry('first-rejected','Inventory'));e.add(entry('normal-second','Inventory'));e.add(entry('safe-third','Inventory',nil,'201'))
+ e.startResult(false);e.blockStart(true);e.enable(true);e.untilDone(function() return #e.calls.starts==1 end)
+ assert(e.calls.starts[1].guid=='first-rejected')
+ e.prioritySafes(true);e.startResult(true);e.blockStart(false)
+ e.untilDone(function() return #e.calls.starts>=2 end)
+ assert(e.calls.inventory>=2 and e.calls.starts[2].guid=='safe-third','safe enable retained old candidate order')
+end)
+test('disabling safe priority after rejected start restores fresh normal ordering',function()
+ local e=make({prioritySafes=true})
+ e.add(entry('normal-first','Inventory'));e.add(entry('safe-rejected','Inventory',nil,'201'));e.add(entry('safe-second','Inventory',nil,'203'))
+ e.startResult(false);e.blockStart(true);e.enable(true);e.untilDone(function() return #e.calls.starts==1 end)
+ assert(e.calls.starts[1].guid=='safe-rejected')
+ e.prioritySafes(false);e.startResult(true);e.blockStart(false)
+ e.untilDone(function() return #e.calls.starts>=2 end)
+ assert(e.calls.inventory>=2 and e.calls.starts[2].guid=='normal-first','safe disable retained priority cached queue')
+end)
+test('safe opening preference alone never enables auto grading',function()
+ local e=make()
+ e.add(entry('safe','Inventory',nil,'201'));e.prioritySafes(true);e.runFor(3)
+ assert(not e.controller():GetEnabled() and #e.calls.starts==0 and e.calls.inventory==0)
 end)
 assert(#failures==0,table.concat(failures,'\n'))
 print('PASS '..count..' actual grading source, value, lifecycle, UI and preset scenarios')

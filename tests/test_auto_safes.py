@@ -20,6 +20,14 @@ else:
 start = source.index('-- Auto safe opening controller.')
 end = source.index('-- End auto safe opening controller.', start)
 controller = source[start:end]
+grade_start = source.index('-- Safe item metadata.')
+grade_end = source.index('-- End safe item metadata.', grade_start)
+grade_helper = source[grade_start:grade_end]
+shop_lines = source.splitlines()
+old_safe_toggle = next(index for index, line in enumerate(shop_lines)
+                      if line.startswith("toggle(shop,'Auto Open Safes',"))
+assert shop_lines[old_safe_toggle + 1].startswith("toggle(shop,'Auto Open Graded Safes',"), \
+    'graded safe toggle must appear immediately below the existing safe toggle'
 
 harness = r'''
 local function copy(value)
@@ -58,13 +66,15 @@ local function fixture()
  end
  local os={clock=function() return now end}
  local workspace={GetServerTimeNow=function() return 1000+now end}
- local State={AutoOpenSafes=false}
+ local State={AutoOpenSafes=false,AutoOpenGradedSafes=false}
+ local ThisHubInstance={}
  local HubDestroyed=false
  local ShopPage={}
- local toggle
+ local toggles={}
  local function CreateToggle(_,name,key,callback)
-  assert(name=='Auto Open Safes' and key=='AutoOpenSafes')
-  assert(not toggle,'registered duplicate safe toggles');toggle=callback
+  assert((name=='Auto Open Safes' and key=='AutoOpenSafes')
+   or (name=='Auto Open Graded Safes' and key=='AutoOpenGradedSafes'),'unexpected safe toggle')
+  assert(not toggles[key],'registered duplicate safe toggle');toggles[key]=callback
  end
  local warnings={}
  local function warn(...) warnings[#warnings+1]=table.pack(...) end
@@ -84,7 +94,10 @@ local function fixture()
     if item.guid==guid then
      assert(item.source==source and item.vehicleGUID==vehicleGUID,'StartLocksmith lost source or vehicle GUID')
      table.remove(eligible,position)
-     server.slots[index]=safe(guid,workspace:GetServerTimeNow(),60)
+     local slot=safe(guid,workspace:GetServerTimeNow(),60)
+     slot.ItemData=copy(item.data or item.Data or item.ItemData or item)
+     slot.ItemData.UUID=guid;slot.ItemData.ItemId='safe-fixture'
+     server.slots[index]=slot
      return {ok=true}
     end
    end
@@ -126,11 +139,13 @@ local function fixture()
  local events={FindFirstChild=function(_,name) if name=='Locksmith' and folderPresent then return folder end end}
  local storage={FindFirstChild=function(_,name) if name=='Events' then return events end end}
  local game={GetService=function(_,name) assert(name=='ReplicatedStorage');return storage end}
-'''+controller+r'''
- assert(toggle,'controller failed to register its toggle')
+'''+grade_helper+controller+r'''
+ assert(toggles.AutoOpenSafes and toggles.AutoOpenGradedSafes,'controller failed to register both toggles')
  return {
   tick=tick,server=server,eligible=eligible,hooks=hooks,calls=calls,warnings=warnings,
-  enable=function(value) State.AutoOpenSafes=value;toggle(value) end,
+  state=State,hub=ThisHubInstance,
+  enable=function(value) State.AutoOpenSafes=value;toggles.AutoOpenSafes(value) end,
+  enableGraded=function(value) State.AutoOpenGradedSafes=value;toggles.AutoOpenGradedSafes(value) end,
   destroy=function() HubDestroyed=true end,
   wait=task.wait,delay=task.delay,now=function() return now end,
   folder=function(value) folderPresent=value end,
@@ -349,6 +364,187 @@ test('late locksmith folder recovers without retoggling',function()
  local e=fixture();e.folder(false);e.server.unlockedCount=1;addItems(e,1)
  e.enable(true);e.tick(2);assert(#e.calls==0)
  e.folder(true);e.tick(3);assert(e.count('StartLocksmith')==1)
+end)
+test('both safe modes default off and remain idle until requested',function()
+ local e=fixture();addItems(e,3);e.tick(3)
+ assert(not e.state.AutoOpenSafes and not e.state.AutoOpenGradedSafes and #e.calls==0)
+end)
+test('graded mode alone admits graded entries and rejects ungraded or unknown data',function()
+ local e=fixture()
+ e.eligible[1]={guid='plain',source='Inventory'}
+ e.eligible[2]={guid='unknown',source='Inventory',data={}}
+ e.eligible[3]={guid='empty-grade',source='Inventory',data={Grade=''}}
+ e.eligible[4]={guid='false-grade',source='Inventory',data={Grade=false}}
+ e.eligible[5]={guid='nested-grade',source='Vehicle',vehicleGUID='truck-9',data={Grade='OneStar'}}
+ e.eligible[6]={guid='direct-grade',source='Inventory',Grade='TwoStar'}
+ e.enableGraded(true);e.tick(2)
+ assert(not e.state.AutoOpenSafes and e.count('StartLocksmith')==2,'standalone graded filtering failed')
+ local started={}
+ for _,call in ipairs(e.calls) do if call.name=='StartLocksmith' then started[call.args[2]]=call.args end end
+ assert(started['nested-grade'] and started['direct-grade'] and not started.plain and not started.unknown)
+ assert(started['nested-grade'][3]=='Vehicle' and started['nested-grade'][4]=='truck-9','graded vehicle routing changed')
+ local _,peak=e.inflight();assert(peak==1)
+end)
+test('grade metadata uses named grades and nested explicit values are authoritative',function()
+ local e=fixture();local has=e.hub.HasItemGrade
+ for _,record in ipairs({{Grade='OneStar'},{grade='TwoStar'},{data={Grade='ThreeStar'}},
+  {Data={Grade='Replica'}},{ItemData={Grade={Name='OneStar'}}},{item={Grade='TwoStar'}},
+  {Item={grade='ThreeStar'}},{Grade='ungraded',data={Grade='Replica'}}}) do
+  assert(has(record),'confirmed named grade was rejected')
+ end
+ for _,record in ipairs({{}, {GradeV=2}, {Grade=2}, {Grade=true}, {Grade=false}, {Grade={}},
+  {Grade=''}, {Grade='Unknown'}, {Grade='ungraded'}, {Grade='pending'},
+  {Grade='OneStar',data={Grade=false}}, {Grade='TwoStar',ItemData={Grade='ungraded'}}}) do
+  assert(not has(record),'unknown or explicitly ungraded metadata qualified')
+ end
+end)
+test('a newly graded inventory safe enters and completes locksmith without retoggling',function()
+ local e=fixture();e.server.unlockedCount=1
+ e.eligible[1]={guid='waiting-for-grade',source='Vehicle',vehicleGUID='confirmed-truck',data={ItemId='safe-fixture'}}
+ e.enableGraded(true);e.tick(3)
+ assert(e.count('StartLocksmith')==0 and #e.eligible==1,'ungraded safe started before grading returned it')
+ e.eligible[1].data.Grade='TwoStar'
+ e.tick(3)
+ assert(e.count('StartLocksmith')==1 and e.server.slots[1] and #e.eligible==0,'newly graded safe required retoggling')
+ for _,call in ipairs(e.calls) do if call.name=='StartLocksmith' then
+  assert(call.args[2]=='waiting-for-grade' and call.args[3]=='Vehicle' and call.args[4]=='confirmed-truck','grade handoff changed item routing')
+ end end
+ e.server.slots[1].StartTime=900;e.server.slots[1].Duration=1;e.tick(3)
+ assert(e.count('OpenSafe')==1 and e.count('ClaimItem')==1 and not next(e.server.slots))
+ local _,peak=e.inflight();assert(peak==1)
+end)
+test('both modes use the graded restriction through the same physical worker',function()
+ local e=fixture();e.server.unlockedCount=1
+ e.eligible[1]={guid='ungraded-first',source='Inventory'}
+ e.eligible[2]={guid='graded-second',source='Inventory',data={Grade='OneStar'}}
+ e.enable(true);e.enableGraded(true);e.tick(2)
+ assert(e.count('StartLocksmith')==1 and e.server.slots[1].ItemGUID=='graded-second','old toggle bypassed graded restriction')
+ assert(e.count('GetSlotState')<=3,'both toggles duplicated the worker loop')
+ local _,peak=e.inflight();assert(peak==1)
+ e.enable(false);e.server.slots[1].StartTime=900;e.server.slots[1].Duration=1;e.tick(3)
+ assert(e.count('OpenSafe')==1 and e.count('ClaimItem')==1,'disabling old mode stopped graded mode')
+ assert(e.count('StartLocksmith')==1,'ungraded safe admitted while graded-only remained enabled')
+end)
+test('graded mode checks authoritative occupied-slot ItemData before opening',function()
+ local e=fixture()
+ e.server.slots[1]=safe('ungraded',900,1)
+ e.server.slots[2]=safe('graded',900,1);e.server.slots[2].ItemData.Grade='OneStar'
+ e.server.slots[3]={ItemGUID='unknown',StartTime=900,Duration=1}
+ e.enableGraded(true);e.tick(3)
+ assert(e.count('OpenSafe')==1 and e.count('ClaimItem')==1,'occupied ungraded or unknown safe was opened')
+ assert(e.server.slots[1] and not e.server.slots[2] and e.server.slots[3])
+ for _,call in ipairs(e.calls) do if call.name=='OpenSafe' or call.name=='ClaimItem' then assert(call.args[1]==2) end end
+end)
+test('confirmed started grade survives omitted slot metadata but explicit ungraded data overrides it',function()
+ for _,explicit in ipairs({false,true}) do
+  local e=fixture();e.server.unlockedCount=1
+  e.eligible[1]={guid='confirmed-grade',source='Inventory',data={Grade='OneStar'}}
+  e.enableGraded(true);e.tick(1)
+  assert(e.count('StartLocksmith')==1 and e.server.slots[1])
+  e.server.slots[1].ItemData={UUID='confirmed-grade',ItemId='safe-fixture',GradeV=2}
+  if explicit then e.server.slots[1].ItemData.Grade='ungraded' end
+  e.server.slots[1].StartTime=900;e.server.slots[1].Duration=1;e.tick(3)
+  assert(e.count('OpenSafe')==(explicit and 0 or 1),'cached grade ignored explicit denial or missing metadata')
+  assert(e.count('ClaimItem')==(explicit and 0 or 1))
+ end
+end)
+test('accepted graded start retains proof when its slot appears after the retry reservation',function()
+ local e=fixture();e.server.unlockedCount=1
+ e.eligible[1]={guid='delayed-graded',source='Inventory',data={Grade='TwoStar'}}
+ e.hooks.StartLocksmith=function(index,guid)
+  table.remove(e.eligible,1)
+  e.delay(3.5,function() e.server.slots[index]=safe(guid,900,1) end)
+  return {ok=true}
+ end
+ e.enableGraded(true);e.tick(3)
+ assert(e.count('StartLocksmith')==1 and #e.eligible==0 and not next(e.server.slots),'fixture did not delay occupancy beyond two seconds')
+ assert(e.count('OpenSafe')==0 and e.count('ClaimItem')==0)
+ e.tick(3)
+ assert(e.count('StartLocksmith')==1 and e.count('OpenSafe')==1 and e.count('ClaimItem')==1,
+  'delayed slot lost the grade proven before its accepted start')
+ assert(not next(e.server.slots))
+ local _,peak=e.inflight();assert(peak==1)
+end)
+test('a delayed different slot GUID cannot inherit another accepted safe grade',function()
+ local e=fixture();e.server.unlockedCount=1
+ e.eligible[1]={guid='proven-guid',source='Inventory',data={Grade='OneStar'}}
+ e.hooks.StartLocksmith=function(index)
+  table.remove(e.eligible,1)
+  e.delay(3.5,function() e.server.slots[index]=safe('different-guid',900,1) end)
+  return {ok=true}
+ end
+ e.enableGraded(true);e.tick(7)
+ assert(e.count('StartLocksmith')==1 and e.server.slots[1].ItemGUID=='different-guid')
+ assert(e.count('OpenSafe')==0 and e.count('ClaimItem')==0,'another GUID inherited stale grade proof')
+ local _,peak=e.inflight();assert(peak==1)
+end)
+test('turning graded restriction off restores unrestricted mode without restarting it',function()
+ local e=fixture();e.server.unlockedCount=1;e.server.slots[1]=safe('plain-ready',900,1)
+ e.enable(true);e.enableGraded(true);e.tick(2)
+ assert(e.count('OpenSafe')==0)
+ e.enableGraded(false);e.tick(3)
+ assert(e.state.AutoOpenSafes and e.count('OpenSafe')==1 and e.count('ClaimItem')==1)
+ local _,peak=e.inflight();assert(peak==1)
+end)
+test('changing to graded during an inventory RPC discards its unrestricted candidate list',function()
+ local e=fixture();e.server.unlockedCount=1
+ e.eligible[1]={guid='plain',source='Inventory'}
+ e.eligible[2]={guid='graded',source='Inventory',data={Grade='OneStar'}}
+ e.hooks.GetLockableItems=function()
+  if e.count('GetLockableItems')==1 then local items=copy(e.eligible);e.wait(1);return {items=items} end
+ end
+ e.enable(true);e.tick(.1);assert(e.inflight()==1 and e.count('StartLocksmith')==0)
+ e.enableGraded(true);e.enable(false);e.tick(.2)
+ assert(e.count('StartLocksmith')==0,'replacement worker bypassed a yielding read')
+ e.tick(2)
+ assert(e.count('StartLocksmith')==1 and e.server.slots[1].ItemGUID=='graded','stale unrestricted read selected an ungraded safe')
+ local _,peak=e.inflight();assert(peak==1)
+end)
+test('changing to graded during an accepted start retains occupancy but cannot open its ungraded safe',function()
+ local e=fixture();e.server.unlockedCount=1
+ e.eligible[1]={guid='started-before-change',source='Inventory'}
+ e.hooks.StartLocksmith=function() e.wait(1) end
+ e.enable(true);e.tick(.1);assert(e.count('StartLocksmith')==1 and e.inflight()==1)
+ e.enableGraded(true);e.enable(false);e.tick(1.5)
+ assert(e.server.slots[1] and e.server.slots[1].ItemGUID=='started-before-change','accepted start was forgotten')
+ e.server.slots[1].StartTime=900;e.server.slots[1].Duration=1;e.tick(3)
+ assert(e.count('StartLocksmith')==1 and e.count('OpenSafe')==0 and e.count('ClaimItem')==0)
+ local _,peak=e.inflight();assert(peak==1)
+end)
+test('changing to graded during an accepted open preserves its claim phase without reopening',function()
+ local e=fixture();e.server.unlockedCount=1;e.server.slots[1]=safe('already-opening',900,1)
+ e.hooks.OpenSafe=function() e.wait(1);return {ok=true} end
+ e.enable(true);e.tick(.1);assert(e.count('OpenSafe')==1 and e.inflight()==1)
+ e.enableGraded(true);e.enable(false);e.tick(.2)
+ assert(e.count('ClaimItem')==0,'claim overlapped the still-pending open')
+ e.tick(4)
+ assert(e.count('OpenSafe')==1 and e.count('ClaimItem')==1 and not next(e.server.slots),'mode change stranded or reopened an accepted-open safe')
+ local _,peak=e.inflight();assert(peak==1)
+end)
+test('switching modes during a rejected claim resumes the claim phase',function()
+ local e=fixture();e.server.unlockedCount=1;e.server.slots[1]=safe('already-open',900,1)
+ e.hooks.ClaimItem=function()
+  if e.count('ClaimItem')==1 then e.wait(1);return false end
+ end
+ e.enable(true);e.tick(.3);assert(e.count('ClaimItem')==1 and e.inflight()==1)
+ e.enableGraded(true);e.enable(false);e.tick(4)
+ assert(e.count('OpenSafe')==1 and e.count('ClaimItem')==2 and not next(e.server.slots))
+ local _,peak=e.inflight();assert(peak==1)
+end)
+test('disabling both modes during a graded read stops all follow-up RPCs',function()
+ local e=fixture();e.server.unlockedCount=1
+ e.eligible[1]={guid='graded',source='Inventory',data={Grade='OneStar'}}
+ e.hooks.GetLockableItems=function() local items=copy(e.eligible);e.wait(1);return {items=items} end
+ e.enableGraded(true);e.tick(.1);assert(e.inflight()==1)
+ e.enableGraded(false);e.tick(3)
+ assert(e.count('StartLocksmith')==0 and e.count('GetSlotState')==1 and e.inflight()==0)
+end)
+test('destroying the hub while graded mode is reading leaves no follow-up actions',function()
+ local e=fixture();e.server.unlockedCount=1
+ e.eligible[1]={guid='graded',source='Inventory',data={Grade='OneStar'}}
+ e.hooks.GetSlotState=function() local result=copy(e.server);e.wait(1);return result end
+ e.enableGraded(true);e.tick(.1);e.destroy();e.tick(3)
+ assert(e.count('GetSlotState')==1 and e.count('GetLockableItems')==0 and e.count('StartLocksmith')==0 and e.inflight()==0)
 end)
 print('PASS '..count..' automatic-safe controller scenarios')
 '''
