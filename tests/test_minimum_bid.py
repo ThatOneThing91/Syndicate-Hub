@@ -170,7 +170,7 @@ local function fixture(options)
  end
  local AuctionEvents={FindFirstChild=function(_,name)
   if name=='LeaveAuction' and not options.noRemote then return leaveRemote end
-  if name=='UpdateCurrentWinningBid' then return updateEvent end
+  if name=='UpdateCurrentWinningBid' and not options.noBidUpdate then return updateEvent end
   if name=='ToggleAuctionArea' then return toggleEvent end
   if name=='AuctionPickupStart' and not options.noPickup then return pickupEvent end
  end}
@@ -208,6 +208,7 @@ local function fixture(options)
   update=function(...) updateEvent.OnClientEvent:Fire(...) end,
   toggle=function(...) toggleEvent.OnClientEvent:Fire(...) end,
   sold=function() soldEvent.OnClientEvent:Fire(object('Model','Auctioneer'),'Sold to TestPlayer','Chat') end,
+  chat=function(...) soldEvent.OnClientEvent:Fire(...) end,
   pickup=function(...) pickupEvent.OnClientEvent:Fire(...) end,
   won=function() wonEvent.OnClientEvent:Fire('Auction won!') end,
   rawOpen=function() return uiOpen end,
@@ -293,7 +294,18 @@ do
  f.toggle(false);f.hub.BeginMinimumBidAuction(f.garage,1)
  f.update(1000,'Starting',nil,1100,false)
  f.toggle(true,f.garage)
- assert(f.hub.CaptureMinimumStartingBid()==nil,'unbound early update was queued')
+ assert(f.hub.CaptureMinimumStartingBid()==1000,'false garage update did not bind armed pending auction')
+ f.toggle(false);f.hub.BeginMinimumBidAuction(f.garage,1)
+ f.update(1100,'Starting',nil,1200,nil)
+ f.toggle(true,f.garage)
+ assert(f.hub.CaptureMinimumStartingBid()==1100,'missing garage update did not bind armed pending auction')
+ f.toggle(false);f.update(1000,'Starting',nil,1100,false)
+ f.toggle(true,f.garage)
+ assert(f.hub.CaptureMinimumStartingBid()==nil,'unarmed numeric update carried into the next auction')
+ f.toggle(false);f.hub.BeginMinimumBidAuction(f.garage,1)
+ f.update(1000,'Starting',nil,1100,object('Model','Other'))
+ f.toggle(true,f.garage)
+ assert(f.hub.CaptureMinimumStartingBid()==nil,'explicit mismatched garage bound to pending auction')
  f.toggle(false);f.hub.BeginMinimumBidAuction(f.garage,1)
  f.update(1000,'Starting',nil,1100,f.garage)
  f.runIds.Farming=2;f.toggle(true,f.garage)
@@ -321,6 +333,98 @@ do
   assert(disabled.counts.bids>0,worker..' disabled behavior changed');disabled.stop()
  end
  print('PASS both bidding workers block low/unknown opening prices and recheck before send')
+end
+
+do
+ for _,worker in ipairs({'bid','pause'}) do
+  for _,case in ipairs({{amount='100,000.00',value=100000,outline=false,match=true},
+   {amount='100,000.00',value=100000,outline=true,match=true},
+   {amount='150,000.00',value=150000,outline=false,match=true},
+   {amount='99,999.00',value=99999,outline=true,match=true},
+   {amount='99,999.00',value=99999,outline=false,match=false}}) do
+   local f=fixture({minimum=100000,index=true,outline=case.outline,noBidUpdate=true})
+   local npc=object('Model','Auctioneer');npc.Parent=nil
+   f.chat(npc,'Starting bid: $'..case.amount..'!','Chat')
+   assert(f.hub.CaptureMinimumStartingBid()==case.value,'exact Auctioneer opening chat was not captured')
+   local result
+   f.task.spawn(function() result=f.check() end)
+   f[worker]();f.advance(2)
+   assert((result=='matched')==case.match,worker..' chat OR result mismatch')
+   assert((f.counts.bids>0)==case.match,worker..' chat opening did not gate bids correctly')
+   assert((f.counts.leaves>0)==not case.match,worker..' chat OR leave mismatch')
+   f.stop()
+  end
+ end
+ print('PASS exact Auctioneer chat alone drives inclusive OR eligibility and both bid workers')
+end
+
+do
+ for _,delay in ipairs({.5,4.08}) do
+  local f=fixture({minimum=100000,index=true,noBidUpdate=true})
+  f.task.delay(delay,function()
+   f.chat(object('Model','Auctioneer'),'Starting bid: $100,000.00!','Chat')
+  end)
+  f.run(f.check,6)
+  assert(f.counts.leaves==0,'delayed eligible opening chat did not cancel the pending skip')
+  assert(f.hub.IndexBidAllowed() and f.run(f.check)=='matched','delayed chat did not qualify auction')
+ end
+ print('PASS delayed chat qualifies during index scan and cancels skip before the first leave request')
+end
+
+do
+ local f=fixture({minimum=100000,index=true})
+ local npc=object('Model','Auctioneer')
+ for _,payload in ipairs({
+  {object('Model','Merchant'),'Starting bid: $100,000.00!','Chat'},
+  {'Auctioneer','Starting bid: $100,000.00!','Chat'},
+  {npc,'Starting bid: $100,000.00!','Other'},
+  {npc,'Current bid: $100,000.00!','Chat'},
+  {npc,'Next bid: $100,000.00!','Chat'},
+  {npc,'Requires net worth $100,000.00!','Chat'},
+  {npc,'Starting bid: $1,00!','Chat'},
+  {npc,'Starting bid: $100,000.00! trailing text','Chat'},
+  {npc,'Starting bid: $-100,000.00!','Chat'},
+  {npc,'Starting bid: $1.2.3!','Chat'},
+  {npc,'Starting bid: $nan!','Chat'},
+ }) do
+  f.chat(table.unpack(payload));assert(f.hub.CaptureMinimumStartingBid()==nil,'unverified/malformed NPC opening accepted')
+ end
+ f.chat(npc,'Starting bid: $99,999.00!','Chat')
+ f.chat(npc,'Starting bid: $150,000.00!','Chat')
+ f.update(150000,'Starting',nil,160000,f.garage)
+ assert(f.hub.CaptureMinimumStartingBid()==99999,'later opening event replaced the captured price')
+ assert(not f.hub.MinimumBidAllowed(),'higher later update admitted lower opening')
+ f.close(true)
+ f.chat(npc,'Starting bid: $150,000.00!','Chat')
+ f.toggle(true,f.garage)
+ assert(f.hub.CaptureMinimumStartingBid()==nil,'outside-auction chat carried into new auction')
+ f.update(100000,'Starting',nil,110000,f.garage)
+ f.chat(npc,'Starting bid: $99,999.00!','Chat')
+ assert(f.hub.CaptureMinimumStartingBid()==100000,'chat replaced an already verified numeric opening')
+ print('PASS NPC speaker/kind/format validation and immutable per-auction opening price')
+end
+
+do
+ local npc=object('Model','Auctioneer');npc.Parent=nil
+ local f=fixture()
+ f.close(true);assert(f.hub.BeginMinimumBidAuction(f.garage,1))
+ f.chat(npc,'Starting bid: $100,000.00!','Chat')
+ assert(f.hub.CaptureMinimumStartingBid()==nil,'armed chat became active before Toggle')
+ f.toggle(true,f.garage)
+ assert(f.hub.CaptureMinimumStartingBid()==100000,'armed chat before Toggle was lost')
+ f.toggle(false);assert(f.hub.BeginMinimumBidAuction(f.garage,1))
+ f.chat(npc,'Starting bid: $200,000.00!','Chat')
+ f.runIds.Farming=2;f.toggle(true,f.garage)
+ assert(f.hub.CaptureMinimumStartingBid()==nil,'old-run chat was applied to a later run')
+ f.toggle(false);assert(f.hub.BeginMinimumBidAuction(f.garage,2))
+ f.chat(npc,'Starting bid: $200,000.00!','Chat')
+ f.toggle(true,object('Model','Other'))
+ assert(f.hub.CaptureMinimumStartingBid()==nil,'queued chat moved to another garage')
+ f.toggle(false);assert(f.hub.BeginMinimumBidAuction(f.garage,2))
+ f.hub.IndexAuctionSerial+=1
+ f.chat(npc,'Starting bid: $200,000.00!','Chat')
+ assert(f.hub.MinimumBidPendingAuction.amount==nil,'wrong-serial pending chat accepted')
+ print('PASS pre-Toggle chat binds only the armed current-run/current-serial garage')
 end
 
 do
