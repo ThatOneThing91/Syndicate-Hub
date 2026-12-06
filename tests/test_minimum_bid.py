@@ -31,7 +31,7 @@ core = block('-- Minimum starting bid:',
 auction_ui = block('local function AuctionIsOpen()', 'local AuctionEvents = ReplicatedStorage')
 events = block('do\n    local update = AuctionEvents:FindFirstChild("UpdateCurrentWinningBid")',
                'ThisHubInstance.EnsureBidPosition = function()')
-completion = block('-- Confirm each auction once, independently of lingering bidding UI.',
+completion = block('-- Confirm each auction once,',
                    'do\n    local update = AuctionEvents:FindFirstChild("UpdateCurrentWinningBid")')
 sold_pickup = block('ThisHubInstance.AuctioneerSoldSerial = 0', 'local function WaitForAuctionFinished(')
 notify_at = source.index('local notifyRemote =', source.index('ThisHubInstance.FormatAuctionOption ='))
@@ -599,9 +599,14 @@ end
 do
  for _,event in ipairs({'sold','pickup','won'}) do
   local f=fixture({opening=100,noChat=event~='sold',noPickup=event=='won'})
-  f.task.delay(.05,function() f[event]() end)
-  assert(f.run(f.wait,.2)==true,event..' did not complete promptly with lingering bid UI')
-  assert(f.now()<.2 and f.rawOpen() and not f.effectiveOpen() and f.effectiveBid()==nil)
+  local result
+  f.task.spawn(function() result=table.pack(f.wait()) end)
+  f[event]();f.advance(.25)
+  assert(result==nil and not f.hub.HasCompletedAuction() and f.effectiveOpen(),event..' hid an active countdown')
+  assert(f.hub.PendingAuctionCompletion and f.hub.ActiveAuctionAreaOpen)
+  f.close(false);f.advance(.15)
+  assert(result and result[1]==true,event..' did not complete promptly after the panel closed')
+  assert(not f.effectiveOpen() and f.effectiveBid()==nil)
   assert(f.counts.leaves==0 and f.completed()==f.garage,'completion was treated as a rejected auction')
   assert(f.run(f.waitCurrent,.1)==true,'restart lost completion after recapturing counters')
  end
@@ -609,13 +614,13 @@ do
  assert(cleared.run(cleared.check)=='matched')
  cleared.task.delay(.05,function()
   cleared.hub.IndexApprovedSerial=nil;cleared.outline.Enabled=false;cleared.ready(false)
-  cleared.sold()
+  cleared.sold();cleared.close(false)
  end)
  assert(cleared.run(cleared.wait,.2)==true,'cleared index approval triggered post-win rescan')
  local scanning=fixture({index=true})
- scanning.task.delay(.1,function() scanning.sold() end)
+ scanning.task.delay(.1,function() scanning.sold();scanning.close(false) end)
  assert(scanning.run(scanning.check,.2)=='finished','completion during filter scan was missed')
- print('PASS sold/pickup/won events finish within 0.2s despite stale UI or cleared filter approval')
+ print('PASS completion waits for visible countdown to close, then finishes promptly')
 end
 
 do
@@ -623,30 +628,36 @@ do
   local f=fixture({opening=100})
   f[worker]();f.advance(.01)
   assert(f.counts.bids>0,'worker did not start before completion test')
-  f.sold()
+  f.sold();f.close(false)
   local beforeBids,beforePauses=f.counts.bids,f.counts.pauses
   f.advance(.5)
   assert(f.counts.bids==beforeBids and f.counts.pauses==beforePauses,worker..' sent after completion')
   f.stop()
  end
- local nextGarage=object('Model','Fallback')
- local options={opening=100,entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}}
- local next=fixture(options)
- next.sold();assert(next.rawOpen(),'raw GUI should still be visible')
- next.farm();next.advance(.2)
- assert(next.counts.entries==1 and next.records[1].garage==nextGarage,'next garage waited for obsolete UI')
- print('PASS both bid paths stop immediately; next garage entry ignores obsolete bid UI')
+ for _,filters in ipairs({{enabled=false,index=false},{enabled=true,index=false},
+  {enabled=false,index=true},{enabled=true,index=true}}) do
+  local nextGarage=object('Model','Fallback')
+  filters.opening=100;filters.outline=true
+  filters.entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}
+  local next=fixture(filters)
+  if filters.index then assert(next.run(next.check)=='matched') end
+  next.sold();next.farm();next.advance(.3)
+  assert(next.rawOpen() and next.effectiveOpen() and next.counts.entries==0,'farmer left an active bidding/countdown panel')
+  next.close(false);next.advance(.15)
+  assert(next.counts.entries==1 and next.records[1].garage==nextGarage,'farmer did not resume promptly after panel closure')
+ end
+ print('PASS no handoff during countdown for every filter mode; prompt next entry after closure')
 end
 
 do
  local f=fixture({opening=100})
- f.sold()
+ f.sold();f.close(false);assert(f.hub.HasCompletedAuction())
  local nextGarage=object('Model','Fallback')
  assert(f.hub.BeginMinimumBidAuction(nextGarage,1))
  local pending=f.hub.MinimumBidPendingAuction
  f.sold();f.pickup();f.won()
  assert(f.hub.MinimumBidPendingAuction==pending,'duplicate completion erased next pending entry')
- f.toggle(true,nextGarage)
+ f.open();f.toggle(true,nextGarage)
  f.update(100,'Starting',nil,110,nextGarage)
  f.pickup();f.won()
  assert(not f.hub.HasCompletedAuction(),'late secondary completion events closed the next auction')
@@ -659,23 +670,71 @@ do
   and f.hub.CaptureMinimumStartingBid()==100,'late old-garage close cleared new active auction')
  local reused=fixture({opening=100})
  local oldSerial=reused.hub.IndexAuctionSerial
- reused.sold();reused.toggle(true,reused.garage)
+ reused.sold();reused.close(false);assert(reused.hub.HasCompletedAuction())
+ reused.open();reused.toggle(true,reused.garage)
  reused.update(100,'Starting',nil,110,reused.garage)
  reused.hub.CompleteFarmingAuction(reused.garage,oldSerial)
  assert(not reused.hub.HasCompletedAuction() and reused.hub.IndexBidAllowed(),'stale serial completed a reused garage')
  for _,sameGarage in ipairs({false,true}) do
   local queued=fixture({opening=100})
-  queued.sold()
+  queued.sold();queued.close(false);assert(queued.hub.HasCompletedAuction())
   local target=sameGarage and queued.garage or object('Model','Next')
   assert(queued.hub.BeginMinimumBidAuction(target,1))
   queued.update(500,'Starting',nil,550,target)
   local entry=queued.hub.MinimumBidPendingAuction
   if sameGarage then queued.toggle(false) else queued.toggle(false,queued.garage) end
   assert(queued.hub.MinimumBidPendingAuction==entry and entry.amount==500,'old close erased next queued opening')
-  queued.toggle(true,target)
+  queued.open();queued.toggle(true,target)
   assert(queued.hub.CaptureMinimumStartingBid()==500 and queued.hub.IndexBidAllowed(),'queued opening lost after old close')
  end
  print('PASS duplicate/stale completion preserves next attempt and fresh serial allows bidding')
+end
+
+do
+ local f=fixture({opening=100})
+ local npc=object('Model','Auctioneer')
+ for _,args in ipairs({
+  {object('Model','Merchant'),'Sold to TestPlayer','Chat'},
+  {npc,'Sold to TestPlayer','Other'},
+  {npc,'Sold to TestPlayer2','Chat'},
+  {npc,'Sold to NotTestPlayer','Chat'},
+  {npc,'The previous auction was sold to TestPlayer','Chat'},
+  {'Auctioneer','Sold to TestPlayer','Chat'},
+ }) do
+  f.chat(table.unpack(args))
+  assert(not f.hub.PendingAuctionCompletion and not f.hub.HasCompletedAuction(),'unverified sold message completed auction')
+ end
+ f.hub.AuctioneerSoldSerial=20;f.hub.PickupStartSerial=20
+ local result
+ f.task.spawn(function() result=table.pack(f.wait()) end)
+ f.advance(.3)
+ assert(result==nil and f.effectiveOpen() and not f.hub.PendingAuctionCompletion,'stale global counters completed current auction')
+ f.close(false);f.advance(.1)
+ assert(result==nil and not f.hub.HasCompletedAuction(),'stale counters became a completion after panel hid while area stayed active')
+ f.stop()
+ local previous=fixture({opening=100})
+ previous.sold();assert(previous.hub.PendingAuctionCompletion)
+ local other=object('Model','Other')
+ previous.toggle(true,other);previous.update(100,'Starting',nil,110,other)
+ assert(previous.hub.PendingAuctionCompletion==nil,'new serial retained previous pending completion')
+ local waiting
+ previous.task.spawn(function() waiting=table.pack(previous.wait()) end)
+ previous.advance(.2)
+ assert(waiting==nil and not previous.hub.HasCompletedAuction(),'previous sold counter completed the next auction')
+ previous.stop()
+ print('PASS strict sold identity/winner checks and stale counters cannot finish another auction')
+end
+
+do
+ local f=fixture({opening=100})
+ f.toggle(false,f.garage)
+ f.sold()
+ assert(f.hub.PendingAuctionCompletion and not f.hub.HasCompletedAuction() and f.rawOpen(),'close-before-sold lost active auction context')
+ f.advance(.1)
+ assert(not f.hub.HasCompletedAuction(),'close-before-sold masked visible countdown')
+ f.close(false)
+ assert(f.run(f.wait,.2)==true and f.completed()==f.garage,'close-before-sold failed to complete after panel hid')
+ print('PASS area-close before sold retains context while respecting visible countdown')
 end
 '''
 
