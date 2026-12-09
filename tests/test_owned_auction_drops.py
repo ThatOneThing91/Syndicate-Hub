@@ -127,6 +127,11 @@ local function make()
  ThisHubInstance.CheckAuctionFunds=function(price,_,money) return price==nil or money>=price end
  ThisHubInstance.EnsureBidPosition=function() end
  ThisHubInstance.FindFarmableAuction=function() return nil end
+ -- These independent controllers are disabled in the owned-drop fixture.
+ ThisHubInstance.PickupTransitionBlocked=function() return false end
+ ThisHubInstance.HasCompletedAuction=function() return false end
+ ThisHubInstance.BeginMinimumBidAuction=function() end
+ ThisHubInstance.CheckAuctionFilters=function() return 'disabled' end
 '''+scan+refresh+api+'\n'+farm+r'''
  local function add(name,ownerId,parent,state,ownerName,alternate)
   local model=node(name,'Model',parent or garages,{AirdropOwnerUserId=ownerId,AirdropOwnerName=ownerName,AirdropState=state})

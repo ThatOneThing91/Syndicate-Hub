@@ -143,10 +143,11 @@ local function fixture(options)
  local function IsVehicleFull() return false end
  local function StartFarmingVehicleFullMonitor() end
  local PauseWatcherStarted=false
- local counts={bids=0,pauses=0,leaves=0,entries=0,position=0,teleports=0,pickupCancels=0}
+ local counts={bids=0,pauses=0,leaves=0,entries=0,position=0,teleports=0,pickupCancels=0,pendingPickupCancels=0}
  local notifications={}
  local enterRecords={}
  local pickupPending
+ local pausedUI=options.pausedUI==true
  local pickupBegins={}
  local pickupCaptures={}
  function ThisHubInstance.CapturePickupGarage(g,serial) table.insert(pickupCaptures,{garage=g,serial=serial}) end
@@ -158,6 +159,13 @@ local function fixture(options)
  function ThisHubInstance.PickupBusy() return pickupPending~=nil end
  function ThisHubInstance.PickupOwnsItems() return pickupPending~=nil end
  function ThisHubInstance.CancelWonPickup() pickupPending=nil;ThisHubInstance.PickupPauseStage=nil;counts.pickupCancels+=1 end
+ function ThisHubInstance.CancelPendingWonPickup(g,serial)
+  assert(not pickupPending,'unresolved-result recovery tried to cancel confirmed pickup')
+  assert(g==garage and serial==ThisHubInstance.IndexAuctionSerial,'recovery cancelled another auction')
+  counts.pendingPickupCancels+=1
+  ThisHubInstance.PickupPauseStage=nil
+  return true
+ end
  function ThisHubInstance.RebindWonPickup() return pickupPending~=nil or #pickupCaptures>0 end
  local function GetAuctionContainer() container.Visible=uiOpen;bidButton.Visible=buttonReady;return container end
 '''+auction_ui+r'''
@@ -231,6 +239,9 @@ local function fixture(options)
   else error('unexpected lifecycle toggle '..key) end
  end
 '''+core+completion+events+gate+bid+pause+sold_pickup+won_notification+leave+wait+route+actual_farm_garage+farm+stop_workers+pickup_toggle+farming_toggle+r'''
+ -- Pause visibility is an independent UI observation; exercise the real
+ -- transition gate without recreating the pause-label GUI in this harness.
+ ThisHubInstance.IsPickupAuctionPaused=function() return pausedUI end
  if options.opening~=nil then
   updateEvent.OnClientEvent:Fire(options.opening,'Starting',nil,options.opening+10,garage)
  end
@@ -246,6 +257,7 @@ local function fixture(options)
   completed=function() return FarmingCompletedGarage end,
   close=function(server) uiOpen=false;if server then toggleEvent.OnClientEvent:Fire(false) end end,
   open=function() uiOpen=true end,
+  pausedUI=function(value) pausedUI=value end,
   update=function(...) updateEvent.OnClientEvent:Fire(...) end,
   toggle=function(...) toggleEvent.OnClientEvent:Fire(...) end,
   sold=function() soldEvent.OnClientEvent:Fire(object('Model','Auctioneer'),'Sold to TestPlayer','Chat') end,
@@ -1025,11 +1037,90 @@ do
  local missing=fixture({opening=100,pickupEnabled=true,
   entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}})
  missing.toggle(true,missing.garage);missing.farm();missing.advance(.1);missing.close(true)
- missing.advance(9)
- assert(not missing.state.Farming and missing.counts.entries==0 and #missing.notifications==1,
-  'missing result guessed a loss or waited indefinitely instead of pausing farming')
- assert(missing.counts.teleports==0 and not missing.state.AutoBid)
- print('PASS confirmed filter skip continues and missing result pauses without next-garage movement')
+ missing.advance(10) -- Include the existing selected-tier fallback grace after result expiry.
+ assert(missing.counts.entries==1 and missing.records[1].garage==nextGarage and #missing.pickupBegins==0,
+  'unresolved closed auction permanently prevented the next farming entry')
+ assert(missing.state.AutoBid and missing.state.AutoPickupWonItems and missing.counts.pendingPickupCancels==1,
+  'unresolved-result recovery disabled a toggle or failed to release its unconfirmed capture')
+ assert(missing.hub.PickupHandoff.outcome=='expired','unresolved result was incorrectly reported as a win or loss')
+ print('PASS confirmed filter skip and expired unresolved result both release next-garage farming')
+end
+
+do
+ local nextGarage=object('Model','Fallback')
+ local f=fixture({opening=100,pickupEnabled=true,
+  entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}})
+ f.toggle(true,f.garage);f.farm();f.advance(.1);f.close(true);f.advance(2)
+ assert(f.counts.entries==0,'unresolved result did not receive a replication grace period')
+ f.toggleFarming(false);f.advance(2);f.toggleFarming(true);f.advance(9)
+ assert(f.counts.entries==1 and f.records[1].garage==nextGarage,
+  'Farming OFF then ON remained blocked until Auto Pickup was toggled')
+ assert(f.state.AutoPickupWonItems and f.state.AutoBid and f.counts.pickupCancels==0,
+  'Farming restart disabled pickup or cancelled independent confirmed work')
+ assert(f.counts.pendingPickupCancels==1 and f.hub.PickupHandoff.outcome=='expired',
+  'Farming restart did not retire exactly the stale unconfirmed auction')
+ print('PASS actual Farming OFF/ON recovers a missing result without cycling Auto Pickup')
+end
+
+do
+ local f=fixture({opening=100,pickupEnabled=true})
+ f.toggle(true,f.garage);f.close(true)
+ assert(f.hub.PickupTransitionBlocked(),'unresolved result was released before its grace')
+ f.advance(9)
+ assert(not f.hub.PickupTransitionBlocked() and f.state.Farming and f.state.AutoBid,
+  'expiring unknown result disabled farming or bidding')
+ local handoff=f.hub.PickupHandoff
+ for _=1,4 do
+  f.advance(1)
+  assert(not f.hub.PickupTransitionBlocked() and f.hub.PickupHandoff==handoff,
+   'stale ClosedAuctionContext rearmed an expired handoff')
+ end
+ assert(f.counts.pendingPickupCancels==1 and #f.pickupBegins==0,'expired handoff repeatedly cancelled or invented pickup')
+ f.sold()
+ assert(f.hub.HasCompletedAuction(f.garage) and #f.pickupBegins==1 and f.hub.PickupBusy(),
+  'late proven own win before the next auction was discarded by the expiry sentinel')
+ assert(f.hub.PickupTransitionBlocked(),'late confirmed pickup did not reclaim movement ownership')
+ f.finishPickup()
+ assert(not f.hub.PickupTransitionBlocked(),'completed late pickup did not release farming')
+ print('PASS expired handoff stays retired but accepts a late verified win before the next auction')
+end
+
+do
+ local nextGarage=object('Model','Fallback')
+ local f=fixture({opening=100,pickupEnabled=true,
+  entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}})
+ f.toggle(true,f.garage);f.farm();f.advance(.1);f.close(true);f.advance(7.5)
+ assert(f.counts.entries==0 and f.counts.pendingPickupCancels==0,'grace released a still-pending own-win result')
+ f.sold();f.advance(12)
+ assert(f.counts.entries==0 and #f.pickupBegins==1 and f.hub.PickupBusy(),
+  'confirmed pickup/full-capacity wait was expired like an unknown result')
+ assert(f.state.Farming and f.state.AutoBid and f.counts.pendingPickupCancels==0,
+  'live confirmed pickup was cancelled or toggles changed after the grace deadline')
+ f.finishPickup();f.advance(.3)
+ assert(f.counts.entries==1,'resolved pickup failed to release the next garage')
+ print('PASS late win within grace retains confirmed pickup ownership beyond the unknown-result deadline')
+end
+
+do
+ for _,kind in ipairs({'visible','server-open','paused'}) do
+  local f=fixture({opening=100,pickupEnabled=true})
+  f.toggle(true,f.garage)
+  if kind=='server-open' then f.close(false)
+  elseif kind=='paused' then f.close(true);f.pausedUI(true) end
+  for _=1,12 do f.hub.PickupTransitionBlocked();f.advance(1) end
+  assert(f.counts.pendingPickupCancels==0 and f.hub.PickupHandoff.outcome~='expired',
+   kind..' auction was expired while it still owned the player')
+  assert(f.state.Farming and f.state.AutoBid,'active auction switched farming or bidding off')
+  if kind=='paused' then
+   assert(f.hub.PickupTransitionBlocked(),'visible pause UI failed to hold the next farming transition')
+   f.pausedUI(false)
+   assert(f.hub.PickupTransitionBlocked(),'closing pause UI skipped the delayed-result grace')
+   f.advance(9)
+   assert(not f.hub.PickupTransitionBlocked() and f.counts.pendingPickupCancels==1,
+    'cleared paused UI retained the old handoff indefinitely')
+  end
+ end
+ print('PASS visible auctions, server-open auctions and live pause UI cannot expire as stale results')
 end
 
 do

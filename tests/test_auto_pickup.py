@@ -334,6 +334,95 @@ test('yielding repair cancellation retains one worker and prevents later collect
  release=true;f.advance(.3);assert(#f.actions==0 and #f.repairs==1)
 end)
 
+test('obsolete yielding repair cannot hold the next auction pickup lock',function()
+ local f=fixture();local old,oldPrompt=f.item(GUID1,nil,'Repair',{Broken=true},20)
+ local release=false
+ f.repair(function(guid)
+  assert(guid==GUID1)
+  while not release do f.task.wait(.05) end
+  old.attributes.Broken=false;oldPrompt.ActionText='Collect';return true
+ end)
+ f.capture();f.win();f.advance(.25)
+ assert(#f.repairs==1 and f.hub.PickupBusy())
+ f.hub.IndexAuctionSerial=2
+ assert(not f.hub.PickupBusy() and not f.hub.PickupOwnsItems(),
+  'obsolete suspended request still reserved movement or items')
+ local fresh,prompt=f.item(GUID2,f.otherFloor,'Collect',nil,50)
+ f.hub.CapturePickupGarage(f.otherGarage,2)
+ f.hub.AuctionCompletion={garage=f.otherGarage,serial=2}
+ f.fire(function(p) assert(p==prompt,'obsolete repair worker collected its old item');fresh.Parent=nil end)
+ f.hub.BeginWonPickup(f.otherGarage,2);f.advance(2)
+ assert(#f.actions==1 and not f.hub.PickupBusy() and old.Parent,
+  'new auction waited for an obsolete repair response')
+ local moves=#f.moves
+ release=true;f.advance(1)
+ assert(#f.moves==moves and #f.actions==1 and #f.repairs==1,
+  'obsolete repair completion moved or collected after its auction changed')
+end)
+
+test('restarting pickup while a repair yields cannot send a second repair for the same item',function()
+ local f=fixture();local model,prompt=f.item(GUID1,nil,'Repair',{Broken=true},20)
+ local release=false
+ f.repair(function()
+  while not release do f.task.wait(.05) end
+  model.attributes.Broken=false;prompt.ActionText='Collect';return true
+ end)
+ f.capture();f.win();f.advance(.25);assert(#f.repairs==1)
+ f.state.AutoPickupWonItems=false;f.hub.CancelWonPickup()
+ f.state.AutoPickupWonItems=true;f.begin();f.advance(2.5)
+ assert(#f.repairs==1 and #f.actions==0 and f.hub.PickupBusy(),
+  'same item received overlapping repair requests after pickup restart')
+ f.fire(function(p) assert(p==prompt);model.Parent=nil end)
+ release=true;f.advance(4)
+ assert(#f.repairs==1 and #f.actions==1 and not f.hub.PickupBusy(),
+  'current pickup did not recover when its original repair completed')
+end)
+
+test('manual collection before the first scripted attempt releases a vanished item after grace',function()
+ local f=fixture();local model=f.item(GUID1,nil,'Collect',nil,20)
+ f.capture();model.Parent=nil;f.win();f.advance(2.8)
+ assert(f.hub.PickupBusy() and #f.actions==0,'vanished item skipped the replacement grace')
+ f.advance(1.5)
+ assert(not f.hub.PickupBusy() and #f.actions==0 and #f.moves==0,
+  'manually collected item left an impossible pickup job')
+end)
+
+test('a replacement arriving during vanished-item grace remains pending until actually collected',function()
+ local f=fixture();local preview=f.item(GUID1,nil,nil,nil,20)
+ f.capture();preview.Parent=nil;f.win();f.advance(2.6)
+ assert(f.hub.PickupBusy() and #f.actions==0)
+ local model,prompt=f.item(GUID1,f.carryables,'Collect',nil,45)
+ f.advance(2)
+ assert(#f.actions>0 and f.hub.PickupBusy() and model.Parent,
+  'replacement was lost when the old preview disappearance timer elapsed')
+ f.fire(function(p) assert(p==prompt);model.Parent=nil end);f.advance(2)
+ assert(not f.hub.PickupBusy(),'replacement collection did not release the job')
+end)
+
+test('empty garage uses the actual AuctionZone after the entry marker disappears',function()
+ local f=fixture({farming=false})
+ local zone=f.node('AuctionZone','Part',f.garage);zone.CFrame=CFrame.new(vector(45,0,0))
+ f.capture();f.win();f.advance(7.9)
+ assert(#f.moves>0 and f.root.Position.X==45 and f.hub.PickupBusy(),'live zone did not provide the observation destination')
+ f.advance(1)
+ assert(not f.hub.PickupBusy() and f.hub.FinishedWonPickup,'empty real-zone garage kept pickup locked')
+end)
+
+test('released pending capture clears only matching pause state and cannot rearm without a win',function()
+ local f=fixture();f.item(GUID1,nil,'Collect');f.capture()
+ f.hub.PickupHandoff={garage=f.garage,serial=1,outcome='expired'}
+ f.hub.PickupPauseStage={garage=f.garage,serial=1}
+ f.hub.PickupPauseObservation={garage=f.garage,serial=1}
+ local other={garage=f.otherGarage,serial=2};f.hub.PauseLostFoundVisit=other
+ f.hub.CancelPendingWonPickup(f.garage,1)
+ assert(not f.hub.PickupOwnsItems() and not f.hub.PickupPauseStage and not f.hub.PickupPauseObservation)
+ assert(f.hub.PauseLostFoundVisit==other,'cleanup erased unrelated pause state')
+ f.capture();assert(not f.hub.PickupOwnsItems(),'released auction recaptured item ownership')
+ f.win();assert(f.hub.PickupBusy() and f.hub.PickupOwnsItems(),'late verified win could not reclaim its items')
+ f.hub.CancelPendingWonPickup(f.garage,1)
+ assert(f.hub.PickupBusy() and f.hub.PickupOwnsItems(),'pending cleanup cancelled a confirmed pickup job')
+end)
+
 test('empty replication and unacknowledged collection keep farming blocked',function()
  local f=fixture();f.capture();f.win();f.advance(1)
  assert(f.hub.PickupBusy() and #f.actions==0,'empty first scan treated as completed pickup')
@@ -457,6 +546,44 @@ test('empty won garage is approached so its item contents can replicate',functio
  f.capture();f.advance(.3);assert(#f.moves==0 and not model,'approached empty garage before winning')
  f.fire(function(p) assert(p==prompt);model.Parent=nil end);f.win();f.advance(2.5)
  assert(model and #f.actions==1 and not f.hub.PickupBusy(),'empty garage was never approached to load its contents')
+end)
+
+test('a continuously observed empty won garage eventually releases farming without toggle cycling',function()
+ local f=fixture({entryAt=30})
+ f.capture();f.win();f.advance(7)
+ assert(f.hub.PickupBusy() and #f.actions==0 and #f.moves>0,
+  'empty garage finished before its replication observation period')
+ f.advance(2)
+ assert(not f.hub.PickupBusy() and not f.hub.PickupOwnsItems() and f.hub.FinishedWonPickup,
+  'empty but observed won garage kept farming blocked indefinitely')
+ local moves=#f.moves
+ f.begin();f.advance(2)
+ assert(#f.moves==moves and not f.hub.PickupBusy(),
+  'finished empty garage was restarted by the same completion signal')
+end)
+
+test('empty-garage observation restarts after missing root floor distance or unload hold',function()
+ for _,blocked in ipairs({'root','floor','distance','unload'}) do
+  local f=fixture({entryAt=30});f.capture();f.win();f.advance(6)
+  assert(f.hub.PickupBusy())
+  if blocked=='root' then f.rootAvailable(false)
+  elseif blocked=='floor' then f.floor.Parent=nil
+  elseif blocked=='distance' then
+   rawset(f.root,'_cf',CFrame.new(vector(500,0,0)))
+   f.onMove(function() rawset(f.root,'_cf',CFrame.new(vector(500,0,0))) end)
+  else f.hub.UnloadBusy=true end
+  f.advance(12)
+  assert(f.hub.PickupBusy() and not f.hub.FinishedWonPickup,
+   blocked..' period incorrectly counted toward empty-garage completion')
+  if blocked=='root' then f.rootAvailable(true)
+  elseif blocked=='floor' then f.floor.Parent=f.garage
+  elseif blocked=='distance' then f.onMove(nil)
+  else f.hub.UnloadBusy=false end
+  f.advance(6)
+  assert(f.hub.PickupBusy(),blocked..' did not reset the continuous observation period')
+  f.advance(4)
+  assert(not f.hub.PickupBusy(),blocked..' recovery never released the observed empty garage')
+ end
 end)
 
 test('compound item pieces disappear together without leaving a phantom pending item',function()

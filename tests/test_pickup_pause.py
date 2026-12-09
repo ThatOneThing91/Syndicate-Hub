@@ -531,6 +531,63 @@ test('mismatched serial cannot stage and closed area retains its captured garage
  f.bid(6000,f.other);assert(f.allowed());assert(f.ensure(true))
  assert(f.teleports[1]==f.garage)
 end)
+
+test('released pickup handoffs clear old destinations and cannot requeue from closed context',function()
+ for _,outcome in ipairs({'expired','lost','left'}) do
+  local f=fixture({farming=false,paused=true,activeZone=true,entryRemoved=true})
+  f.open(false);f.startWatcher();f.advance(.1)
+  assert(f.hub.IsPickupPauseStaged() and #f.moves==1)
+  f.hub.ActiveAuctionAreaOpen=false;f.hub.ActiveAuctionAreaGarage=nil
+  f.hub.ClosedAuctionContext={garage=f.garage,serial=1}
+  f.hub.PickupHandoff={garage=f.garage,serial=1,outcome=outcome}
+  -- Returning inside the old zone must not wake its destination retry.
+  f.root.CFrame=frame(f.auctionZone.Position+vector(0,3,0))
+  local moves=#f.moves
+  f.advance(.5)
+  assert(f.hub.PickupPauseStage==nil and not f.hub.HasPauseDestination(),outcome..' retained the old pause')
+  assert(#f.moves==moves,outcome..' repositioned at the abandoned garage')
+  assert(not f.hub.QueuePickupPauseStage(nil,1,true),outcome..' requeued from ClosedAuctionContext')
+  assert(not f.hub.StagePickupPauseOutside(f.garage,1,true),outcome..' directly staged the released auction')
+  f.advance(.5);assert(#f.moves==moves and f.hub.PickupPauseStage==nil)
+ end
+end)
+
+test('released handoffs also retire their Lost Found pause destination',function()
+ for _,outcome in ipairs({'expired','lost','left'}) do
+  local f=fixture({farming=false,enabled=false,lostFound=true,paused=true})
+  f.open(false);f.startWatcher();f.advance(.1)
+  assert(f.hub.IsLostFoundPauseHeld())
+  f.hub.ActiveAuctionAreaOpen=false;f.hub.ActiveAuctionAreaGarage=nil
+  f.hub.ClosedAuctionContext={garage=f.garage,serial=1}
+  f.hub.PickupHandoff={garage=f.garage,serial=1,outcome=outcome}
+  local moves=#f.moves
+  f.advance(.5)
+  assert(f.hub.PauseLostFoundVisit==nil and not f.hub.HasPauseDestination())
+  assert(not f.hub.QueueLostFoundPauseStage(nil,1,true),'released auction requeued a Lost Found visit')
+  assert(#f.moves==moves,'released auction moved back to Lost Found')
+ end
+end)
+
+test('live paused auctions and unrelated released handoffs preserve the current destination',function()
+ local handoffs={
+  function(f) return {garage=f.garage,serial=1} end,
+  function(f) return {garage=f.otherGarage,serial=1,outcome='expired'} end,
+  function(f) return {garage=f.garage,serial=0,outcome='left'} end,
+ }
+ for _,makeHandoff in ipairs(handoffs) do
+  local f=fixture({farming=false,paused=true,activeZone=true})
+  f.hub.PickupHandoff=makeHandoff(f)
+  f.open(false);f.startWatcher();f.advance(.1)
+  assert(f.hub.IsPickupAuctionPaused(),'visible live pause was not detected')
+  assert(f.hub.IsPickupPauseStaged());assertOutsideActualAuctionZone(f)
+  local moves=#f.moves
+  f.state.Farming=true;f.runIds.Farming+=1;f.advance(.4)
+  assert(f.hub.IsPickupPauseStaged() and #f.moves==moves,'restart discarded a live pause')
+  f.pausePanel.Visible=false
+  assert(not f.hub.IsPickupAuctionPaused(),'hidden pause was reported visible')
+ end
+end)
+
 test('folder garages can stage from their actual entry without model bounds',function()
  for _,yaw in ipairs({0,.7}) do
   local f=fixture({garageClass='Folder',yaw=yaw});assert(f.stage());assertOutside(f)
