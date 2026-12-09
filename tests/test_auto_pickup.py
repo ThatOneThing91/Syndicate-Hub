@@ -69,12 +69,15 @@ local function fixture(options)
  end
  local methods={}
  local moves={}
+ local moveHook
  local nodeMeta={__index=function(self,key)
   if key=='Position' then return self._cf and self._cf.Position or vector() end
   if key=='CFrame' then return self._cf end
   return methods[key]
  end,__newindex=function(self,key,value)
-  if key=='CFrame' then rawset(self,'_cf',value);if self.trackMoves then table.insert(moves,value.Position) end
+  if key=='CFrame' then
+   rawset(self,'_cf',value)
+   if self.trackMoves then table.insert(moves,value.Position);if moveHook then moveHook(value.Position) end end
   else rawset(self,key,value) end
  end}
  local function node(name,class,parent,attributes)
@@ -105,13 +108,15 @@ local function fixture(options)
  local workspace=node('Workspace','Workspace')
  local garage=node('Won Garage','Model',workspace)
  local floor=node('Floorspace','Folder',garage)
+ local entry
+ if options.entryAt then entry=node('Entry','Part',garage);entry.CFrame=CFrame.new(vector(options.entryAt,0,0)) end
  local otherGarage=node('Other Garage','Model',workspace)
  local otherFloor=node('Floorspace','Folder',otherGarage)
  local carryables=node('_Carryables','Folder',workspace)
  local root=node('HumanoidRootPart','Part',workspace);root.CFrame=CFrame.new(vector());root.trackMoves=true
  local rootAvailable=true
  local LocalPlayer={Name='TestPlayer',UserId=123}
- local State={Farming=true,AutoPickupWonItems=options.enabled~=false}
+ local State={Farming=options.farming~=false,AutoPickupWonItems=options.enabled~=false}
  local RunIds={Farming=1}
  local HubDestroyed=false
  local ThisHubInstance={IndexAuctionSerial=1}
@@ -129,6 +134,7 @@ local function fixture(options)
   return true
  end
  local function GetRoot() if rootAvailable then return root end end
+ local function GetGarageDestination(target) assert(target==garage);return entry end
  local function TrackConnection(connection) return connection end
  local function Notify(title,message) table.insert(notices,{title=title,message=message}) end
  local function warn(...) table.insert(warnings,table.pack(...)) end
@@ -139,6 +145,7 @@ local function fixture(options)
  local function item(name,parent,action,attributes,at)
   local model=node(name,'Model',parent or floor,attributes)
   local base=node('Base','Part',model);base.CFrame=CFrame.new(vector(at or 0,0,0))
+  model.PrimaryPart=base
   local prompt
   if action then
    prompt=node(action..'Prompt','ProximityPrompt',base)
@@ -158,6 +165,7 @@ local function fixture(options)
   end,
   ack=function(...) pickup.OnClientEvent:Fire(...) end,
   fire=function(fn) fireHook=fn end,repair=function(fn) repairHook=fn end,
+  onMove=function(fn) moveHook=fn end,
   rootAvailable=function(value) rootAvailable=value end,
   destroy=function() HubDestroyed=true end,
  }
@@ -311,6 +319,149 @@ test('current Sell action cannot inherit a stale CollectPrompt name',function()
  local f=fixture();local model,prompt=f.item(GUID1,nil,'Sell');prompt.Name='CollectPrompt'
  f.capture();f.win();f.advance(2)
  assert(#f.actions==0 and #f.repairs==0 and model.Parent and f.hub.PickupBusy(),'stale prompt name caused a sell interaction')
+end)
+
+test('model-parented prompts use the item PrimaryPart for approach',function()
+ local f=fixture();local model,prompt=f.item(GUID1,nil,'Collect',nil,30)
+ prompt.Parent=model;table.insert(model.children,prompt)
+ f.capture();f.fire(function(p) assert(p==prompt);model.Parent=nil end);f.win();f.advance(2)
+ assert(#f.moves>0 and #f.actions==1 and not f.hub.PickupBusy(),'direct Model prompt was never approached and collected')
+end)
+
+test('confirmed won item is approached before its prompt exists or enables',function()
+ for _,mode in ipairs({'missing','disabled'}) do
+  local f=fixture();local model,prompt=f.item(GUID1,nil,mode=='disabled' and 'Collect' or nil,nil,30)
+  if prompt then prompt.Enabled=false end
+  local revealed=false
+  f.onMove(function(at)
+   if (at-model.PrimaryPart.Position).Magnitude<5 and not revealed then
+    revealed=true
+    if not prompt then
+     prompt=f.node('CollectPrompt','ProximityPrompt',model.PrimaryPart)
+     prompt.ActionText='Collect';prompt.MaxActivationDistance=10;prompt.HoldDuration=0
+    end
+    prompt.Enabled=true
+   end
+  end)
+  f.capture();f.advance(.3);assert(#f.moves==0 and #f.actions==0,'approached before winning')
+  f.fire(function(p) assert(p==prompt);model.Parent=nil end);f.win();f.advance(2)
+  assert(revealed and #f.moves>0 and #f.actions==1 and not f.hub.PickupBusy(),mode..' prompt blocked approach')
+ end
+end)
+
+test('won items nested in a Floorspace Folder remain in collection scope',function()
+ local f=fixture();local folder=f.node('WonItems','Folder',f.floor)
+ local model,prompt=f.item(GUID1,folder,'Collect',nil,20)
+ f.capture();f.fire(function(p) assert(p==prompt);model.Parent=nil end);f.win();f.advance(2)
+ assert(#f.actions==1 and not f.hub.PickupBusy(),'nested Floorspace item was missed')
+end)
+
+test('exact UUID carryable replacement needs no Owner but rejects conflicting Owner',function()
+ for _,foreign in ipairs({false,true}) do
+  local f=fixture();local preview=f.item(GUID1,nil,nil,nil,20)
+  f.capture();preview.Parent=nil
+  local clone,prompt=f.item(GUID1,f.carryables,'Collect',foreign and {OwnerUserId=456} or nil,50)
+  f.fire(function(p) assert(not foreign and p==prompt);clone.Parent=nil end);f.win();f.advance(2)
+  if foreign then
+   assert(#f.moves==0 and #f.actions==0 and f.hub.PickupBusy(),'conflicting Owner allowed exact UUID collection')
+  else
+   assert(#f.actions==1 and not f.hub.PickupBusy(),'ownerless exact UUID replacement was missed')
+  end
+ end
+end)
+
+test('pickup toggle works for a confirmed manual win with Farming disabled',function()
+ local f=fixture({farming=false});local model,prompt=f.item(GUID1,nil,'Collect',nil,20)
+ f.capture();f.advance(.3);assert(#f.moves==0 and #f.actions==0)
+ f.fire(function(p) assert(p==prompt);model.Parent=nil end);f.win();f.advance(2)
+ assert(#f.actions==1 and not f.hub.PickupBusy(),'pickup incorrectly required the farming toggle')
+end)
+
+test('enabling after a confirmed manual win starts collection from its saved garage',function()
+ local f=fixture({enabled=false,farming=false});local model,prompt=f.item(GUID1,nil,'Collect',nil,20)
+ f.capture();f.win();f.advance(.3)
+ assert(#f.moves==0 and #f.actions==0 and not f.hub.PickupBusy())
+ f.fire(function(p) assert(p==prompt);model.Parent=nil end)
+ f.state.AutoPickupWonItems=true;f.begin();f.advance(2)
+ assert(#f.actions==1 and not f.hub.PickupBusy(),'saved confirmed win was not collected after enabling')
+end)
+
+test('empty won garage is approached so its item contents can replicate',function()
+ local f=fixture({entryAt=30});local model,prompt
+ f.onMove(function(at)
+  if not model and (at-vector(30,0,0)).Magnitude<5 then model,prompt=f.item(GUID1,nil,'Collect',nil,30) end
+ end)
+ f.capture();f.advance(.3);assert(#f.moves==0 and not model,'approached empty garage before winning')
+ f.fire(function(p) assert(p==prompt);model.Parent=nil end);f.win();f.advance(2.5)
+ assert(model and #f.actions==1 and not f.hub.PickupBusy(),'empty garage was never approached to load its contents')
+end)
+
+test('compound item pieces disappear together without leaving a phantom pending item',function()
+ local f=fixture();local compound=f.node(GUID1,'Model',f.floor)
+ local first,firstPrompt=f.item('PieceA',compound,'Collect',nil,20)
+ local second,secondPrompt=f.item('PieceB',compound,'Collect',nil,21)
+ f.capture();f.fire(function(p)
+  assert(p==firstPrompt or p==secondPrompt);compound.Parent=nil
+ end);f.win();f.advance(2)
+ assert(#f.actions==1 and not f.hub.PickupBusy(),'compound child remained pending after the whole item was collected')
+end)
+
+test('new manual auction replaces obsolete pending pickup after serial or run changes',function()
+ for _,change in ipairs({'serial','run'}) do
+  local f=fixture({farming=false});local old=f.item(GUID1,nil,'Collect',nil,20)
+  f.capture();f.win();f.advance(.3)
+  assert(#f.actions==1 and f.hub.PickupBusy(),'old manual pickup did not start')
+  local fresh,prompt=f.item(GUID2,f.otherFloor,'Collect',nil,50)
+  if change=='serial' then f.hub.IndexAuctionSerial=2 else f.runIds.Farming=2 end
+  local serial=f.hub.IndexAuctionSerial
+  f.hub.CapturePickupGarage(f.otherGarage,serial)
+  f.hub.AuctionCompletion={garage=f.otherGarage,serial=serial}
+  f.fire(function(p) assert(p==prompt,'obsolete worker collected from previous garage');fresh.Parent=nil end)
+  f.hub.BeginWonPickup(f.otherGarage,serial);f.advance(2)
+  assert(old.Parent and #f.actions==2 and not f.hub.PickupBusy(),change..' change left the next manual garage blocked')
+ end
+end)
+
+test('finished pickup cannot restart after toggling off and back on',function()
+ local f=fixture({farming=false});local model=f.item(GUID1,nil,'Collect',nil,20)
+ f.capture();f.fire(function() model.Parent=nil end);f.win();f.advance(2)
+ assert(not f.hub.PickupBusy() and #f.actions==1)
+ local completed=f.hub.FinishedWonPickup
+ assert(completed and completed.garage==f.garage and completed.serial==1)
+ local moves=#f.moves
+ f.state.AutoPickupWonItems=false;f.hub.CancelWonPickup()
+ f.state.AutoPickupWonItems=true;f.begin();f.advance(2)
+ assert(not f.hub.PickupBusy() and #f.actions==1 and #f.moves==moves,'finished auction restarted an empty pickup job')
+end)
+
+test('cancelled pickup remains retryable for the same confirmed auction',function()
+ local f=fixture({farming=false});local model=f.item(GUID1,nil,'Collect',nil,20)
+ f.capture();f.win();f.advance(.05)
+ f.state.AutoPickupWonItems=false;f.hub.CancelWonPickup();f.advance(.3)
+ assert(#f.actions==0 and not f.hub.FinishedWonPickup and not f.hub.PickupBusy())
+ f.fire(function() model.Parent=nil end)
+ f.state.AutoPickupWonItems=true;f.begin();f.advance(2)
+ assert(#f.actions==1 and not f.hub.PickupBusy(),'cancelled job was incorrectly marked finished')
+end)
+
+test('starting Farming rebinds the manual pickup worker during a yielding repair',function()
+ local f=fixture({farming=false});local model,prompt=f.item(GUID1,nil,'Repair',{Broken=true},20)
+ local release=false
+ f.repair(function()
+  while not release do f.task.wait(.05) end
+  model.attributes.Broken=false;prompt.ActionText='Collect';return true
+ end)
+ f.capture();f.win();f.advance(.25)
+ assert(#f.repairs==1 and #f.actions==0 and f.hub.PickupBusy())
+ local stage={garage=f.garage,serial=1,runId=1};f.hub.PickupPauseStage=stage
+ local observation={garage=f.garage,serial=1,runId=1};f.hub.PendingPickupWinObservation=observation
+ f.state.Farming=true;f.runIds.Farming=2
+ assert(f.hub.RebindWonPickup() and stage.runId==2 and observation.runId==2 and f.hub.PickupBusy())
+ f.begin();f.advance(.3)
+ assert(#f.repairs==1 and #f.actions==0,'rebind overlapped the pending repair')
+ f.fire(function(p) assert(p==prompt);model.Parent=nil end)
+ release=true;f.advance(3.5)
+ assert(#f.repairs==1 and #f.actions==1 and not f.hub.PickupBusy(),'manual pickup was lost or restarted during Farming handoff')
 end)
 
 print('PASS '..count..' actual won-item pickup scenarios')

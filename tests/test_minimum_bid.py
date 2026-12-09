@@ -30,7 +30,7 @@ core = block('-- Minimum starting bid:',
              'ThisHubInstance.IndexBidAllowed = function()')
 auction_ui = block('local function AuctionIsOpen()', 'local AuctionEvents = ReplicatedStorage')
 events = block('do\n    local update = AuctionEvents:FindFirstChild("UpdateCurrentWinningBid")',
-               'ThisHubInstance.EnsureBidPosition = function()')
+               'ThisHubInstance.EnsureBidPosition = function(')
 completion = block('-- Confirm each auction once,',
                    'do\n    local update = AuctionEvents:FindFirstChild("UpdateCurrentWinningBid")')
 sold_pickup = block('ThisHubInstance.AuctioneerSoldSerial = 0', 'local function WaitForAuctionFinished(')
@@ -44,6 +44,8 @@ leave = block('ThisHubInstance.IndexSkipUntil = setmetatable', 'local function F
 wait = block('local function WaitForAuctionFinished(', 'local NetWorthRejectedGarages =')
 route = block('ThisHubInstance.FindFarmableAuction = function', 'ThisHubInstance.FormatAuctionOption =')
 farm = block('local function StartFarming(', '\nlocal function GetMyVehicle(')
+pickup_toggle = block('CreateToggle(FarmingPage, "Auto Pickup Won Items", "AutoPickupWonItems",',
+                      '\n\nCreateToggle(')
 
 harness = r'''
 local function typeof(value) return type(value)=='table' and value.ClassName and 'Instance' or type(value) end
@@ -103,7 +105,7 @@ local function fixture(options)
   return table.unpack(result,1,result.n)
  end
  local State={MinimumBidEnabled=options.enabled~=false,MinimumStartingBid=options.minimum or 100,
-  Farming=true,AutoBid=true,PauseAuction=true,AutoCompleteIndex=options.index==true,
+  Farming=options.farming~=false,AutoBid=true,PauseAuction=true,AutoCompleteIndex=options.index==true,
   AutoPickupWonItems=options.pickupEnabled==true,
   SelectedArea='Area A',SelectedAuction='Preferred'}
  local RunIds={Farming=1}
@@ -203,7 +205,13 @@ local function fixture(options)
   State.Farming=false
   return 'finished'
  end
-'''+core+completion+events+gate+bid+pause+sold_pickup+won_notification+leave+wait+route+farm+r'''
+ local FarmingPage={}
+ local pickupToggle
+ local function CreateToggle(page,label,key,callback)
+  assert(page==FarmingPage and label=='Auto Pickup Won Items' and key=='AutoPickupWonItems')
+  pickupToggle=callback
+ end
+'''+core+completion+events+gate+bid+pause+sold_pickup+won_notification+leave+wait+route+farm+pickup_toggle+r'''
  if options.opening~=nil then
   updateEvent.OnClientEvent:Fire(options.opening,'Starting',nil,options.opening+10,garage)
  end
@@ -229,6 +237,7 @@ local function fixture(options)
   runIds=RunIds,
   ready=function(value) buttonReady=value end,
   pickupBegins=pickupBegins,pickupCaptures=pickupCaptures,
+  togglePickup=function(enabled) State.AutoPickupWonItems=enabled;pickupToggle(enabled) end,
   finishPickup=function() pickupPending=nil end,
   stop=function() HubDestroyed=true end,
   now=function() return now end}
@@ -766,6 +775,112 @@ do
  f.finishPickup();f.advance(.2)
  assert(f.counts.entries==1 and f.records[1].garage==nextGarage,'farmer did not continue when pickup finished')
  print('PASS confirmed win pickup blocks the next farming transition until collection completes')
+end
+
+do
+ local f=fixture({opening=100,pickupEnabled=true,farming=false})
+ f.toggle(true,f.garage)
+ assert(#f.pickupCaptures==1,'manual auction was not captured with pickup enabled')
+ f.sold()
+ assert(f.hub.PendingAuctionCompletion and #f.pickupBegins==0,'manual own win began pickup before countdown closed')
+ f.close(false)
+ assert(f.hub.HasCompletedAuction() and #f.pickupBegins==1,'manual own win did not begin pickup')
+ assert(f.pickupBegins[1].garage==f.garage and f.pickupBegins[1].serial==f.hub.IndexAuctionSerial)
+ assert(f.completed()==nil and not f.hub.FarmCompletedInstances[f.garage], 'manual pickup changed farming completion state')
+ assert(f.hub.ActiveAuctionAreaOpen and f.hub.ActiveAuctionAreaGarage==f.garage,'manual pickup cleared the live auction context')
+ assert(f.counts.entries==0 and not f.state.Farming,'manual pickup started farming')
+ f.sold();assert(#f.pickupBegins==1,'duplicate manual winner started another pickup')
+ print('PASS Auto Pickup handles manual own wins without enabling or mutating farming')
+end
+
+do
+ for _,closeFirst in ipairs({false,true}) do
+  local f=fixture({opening=100,pickupEnabled=true,farming=false})
+  assert(f.hub.AuctionCompletionSource=='sold','fixture requires an existing NPCChat remote')
+  if closeFirst then f.close(true) end
+  f.pickup()
+  if not closeFirst then
+   assert(#f.pickupBegins==0 and not f.hub.PendingAuctionCompletion,'PickupStart queued a visible auction completion')
+   f.advance(.2);f.close(true);f.advance(.1)
+  end
+  assert(#f.pickupBegins==1 and f.hub.HasCompletedAuction(),'own PickupStart was ignored because NPCChat existed')
+  assert(f.completed()==nil and f.hub.PickupStartSerial==0,'manual pickup modified farming counters')
+ end
+ print('PASS manual PickupStart works before or after close despite the NPCChat source preference')
+end
+
+do
+ local f=fixture({opening=100,pickupEnabled=true,farming=false})
+ f.pickup();f.advance(.7)
+ assert(not f.hub.PendingPickupWinObservation and not f.hub.PendingAuctionCompletion and #f.pickupBegins==0,
+  'unclosed PickupStart persisted beyond its bounded observation')
+ f.close(true)
+ assert(not f.hub.HasCompletedAuction() and #f.pickupBegins==0,'expired PickupStart completed a later closure')
+ local hidden=fixture({opening=100,pickupEnabled=true,farming=false})
+ hidden.close(false);hidden.pickup();hidden.advance(.7)
+ assert(not hidden.hub.HasCompletedAuction() and #hidden.pickupBegins==0,
+  'hidden pre-countdown panel made a stale PickupStart finish an active auction')
+ for _,invalidate in ipairs({'serial','run','filter','off'}) do
+  local pending=fixture({opening=100,pickupEnabled=true,farming=false})
+  pending.pickup();pending.advance(.1)
+  if invalidate=='serial' then pending.toggle(true,object('Model','Next'))
+  elseif invalidate=='run' then pending.runIds.Farming+=1
+  elseif invalidate=='filter' then pending.hub.AuctionFilterLeavingSerial=pending.hub.IndexAuctionSerial
+  else pending.state.AutoPickupWonItems=false end
+  pending.close(true);pending.advance(.5)
+  assert(#pending.pickupBegins==0 and not pending.hub.PendingAuctionCompletion,
+   'pending PickupStart survived '..invalidate..' invalidation')
+ end
+ print('PASS stale PickupStart expires and cannot cross auction, run, filter-leave or toggle boundaries')
+end
+
+do
+ local f=fixture({opening=100,farming=false})
+ f.sold()
+ assert(f.hub.LastOwnWonAuction and f.hub.LastOwnWonAuction.garage==f.garage,'strict own win was not remembered for late enable')
+ assert(not f.hub.PendingAuctionCompletion and not f.hub.AuctionCompletion and #f.pickupBegins==0,
+  'disabled manual pickup changed auction behavior')
+ assert(f.hub.AuctioneerSoldSerial==0 and f.completed()==nil and f.hub.ActiveAuctionAreaOpen)
+ f.state.AutoPickupWonItems=true
+ assert(not f.hub.EnableWonPickup() and #f.pickupCaptures==1 and #f.pickupBegins==0,
+  'late enable began pickup while the countdown remained visible')
+ f.close(true)
+ assert(f.hub.HasCompletedAuction() and #f.pickupBegins==1,'late enable lost the remembered manual win')
+ local closed=fixture({opening=100,farming=false})
+ closed.sold();closed.close(true);closed.state.AutoPickupWonItems=true
+ assert(closed.hub.EnableWonPickup() and #closed.pickupBegins==1,'late enable missed an already closed manual win')
+ local completed=fixture({opening=100})
+ completed.sold();completed.close(false);assert(completed.hub.HasCompletedAuction())
+ completed.state.Farming=false;completed.state.AutoPickupWonItems=true
+ assert(completed.hub.EnableWonPickup() and #completed.pickupBegins==1,'late enable missed a previously completed won auction')
+ local stale=fixture({opening=100,farming=false})
+ stale.sold();stale.toggle(true,object('Model','Next'));stale.close(true)
+ stale.state.AutoPickupWonItems=true;stale.hub.EnableWonPickup()
+ assert(#stale.pickupBegins==0 and not stale.hub.PendingAuctionCompletion,'late enable reused a prior auction win')
+ print('PASS late enable resumes current recorded wins and ignores prior auction proof')
+end
+
+do
+ local f=fixture({opening=100,pickupEnabled=false})
+ f.close(true);f.pickup()
+ assert(not f.hub.HasCompletedAuction() and not f.hub.PendingAuctionCompletion and not f.hub.PendingPickupWinObservation,
+  'pickup OFF changed the existing completion-source gate')
+ local manual=fixture({opening=100,pickupEnabled=false,farming=false})
+ manual.close(true);manual.pickup();manual.won();manual.advance(1)
+ assert(not manual.hub.AuctionCompletion and #manual.pickupBegins==0 and not manual.hub.LastOwnWonAuction,
+  'disabled manual pickup consumed unrelated completion signals')
+ print('PASS pickup OFF preserves original source selection and manual auction behavior')
+end
+
+do
+ local f=fixture({opening=100,farming=false})
+ f.sold();f.close(true)
+ f.togglePickup(true)
+ assert(#f.pickupBegins==1 and f.hub.PickupBusy(),'actual toggle callback did not start a remembered manual win')
+ f.hub.PendingPickupWinObservation={garage=f.garage,serial=f.hub.IndexAuctionSerial}
+ f.togglePickup(false)
+ assert(not f.hub.PickupBusy() and not f.hub.PendingPickupWinObservation,'actual toggle OFF did not cancel pickup and pending win observation')
+ print('PASS actual Auto Pickup toggle starts a late manual win and cancels active work on OFF')
 end
 '''
 
