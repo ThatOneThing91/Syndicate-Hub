@@ -67,6 +67,18 @@ local function frame(at,yaw)
  return {Position=at,RightVector=vector(math.cos(yaw),0,-math.sin(yaw)),
   UpVector=vector(0,1,0),LookVector=vector(-math.sin(yaw),0,-math.cos(yaw))}
 end
+local function rotatedFrame(at,angles)
+ local ax,ay,az=angles[1],angles[2],angles[3]
+ local function rotate(value)
+  local x,y,z=value.X,value.Y,value.Z
+  y,z=y*math.cos(ax)-z*math.sin(ax),y*math.sin(ax)+z*math.cos(ax)
+  x,z=x*math.cos(ay)+z*math.sin(ay),-x*math.sin(ay)+z*math.cos(ay)
+  x,y=x*math.cos(az)-y*math.sin(az),x*math.sin(az)+y*math.cos(az)
+  return vector(x,y,z)
+ end
+ return {Position=at,RightVector=rotate(vector(1,0,0)),UpVector=rotate(vector(0,1,0)),
+  LookVector=rotate(vector(0,0,-1))}
+end
 local CFrame={new=function(at,toward)
  local result=frame(at)
  if toward then
@@ -132,13 +144,14 @@ local function fixture(options)
  local prompt
  if options.entryContainer then
   prompt=node('PromptPart','Part',entryContainer)
-  prompt.Size=vector(1,.2,1)
+  prompt.Size=options.promptSize or vector(1,.2,1)
   entry=node('ZoneFloor','Part',entryContainer)
  end
  local side=options.mirrored and -1 or 1
  local offset=options.centered and vector() or garage.boxFrame.LookVector*(16*side)
- entry.CFrame=frame(center+offset,yaw);entry.Size=vector(12,.2,8)
- if prompt then prompt.CFrame=entry.CFrame end
+ entry.CFrame=options.rotation and rotatedFrame(center+offset,options.rotation) or frame(center+offset,yaw)
+ entry.Size=options.entrySize or vector(12,.2,8)
+ if prompt then prompt.CFrame=frame(center+offset,yaw) end
  local root=node('HumanoidRootPart','Part',world)
  root.Size=vector(2,2,1);root.CFrame=frame(entry.Position+vector(0,3,0));root.trackMoves=true
  local currentRoot=root
@@ -250,6 +263,75 @@ local function assertOutside(f)
  assert(distance<edge+2.51,'staging moved farther than the requested step outside the zone')
  assert(close(point.Y,3),'staging changed standing height')
 end
+
+-- Independent projected convex hull of all eight world corners. This does
+-- not assume that local X/Z, or the helper's selected axes, span the floor.
+local function projectedBoundaryDistance(part,point)
+ local points={}
+ for _,x in ipairs({-1,1}) do for _,y in ipairs({-1,1}) do for _,z in ipairs({-1,1}) do
+  local corner=part.Position+part.CFrame.RightVector*(part.Size.X*x*.5)
+   +part.CFrame.UpVector*(part.Size.Y*y*.5)+part.CFrame.LookVector*(part.Size.Z*z*.5)
+  table.insert(points,{x=corner.X,z=corner.Z})
+ end end end
+ table.sort(points,function(a,b) if a.x==b.x then return a.z<b.z end;return a.x<b.x end)
+ local function cross(a,b,c) return (b.x-a.x)*(c.z-a.z)-(b.z-a.z)*(c.x-a.x) end
+ local lower,upper={},{}
+ for _,p in ipairs(points) do
+  while #lower>=2 and cross(lower[#lower-1],lower[#lower],p)<=.00000001 do table.remove(lower) end
+  table.insert(lower,p)
+ end
+ for i=#points,1,-1 do
+  local p=points[i]
+  while #upper>=2 and cross(upper[#upper-1],upper[#upper],p)<=.00000001 do table.remove(upper) end
+  table.insert(upper,p)
+ end
+ table.remove(lower);table.remove(upper)
+ for _,p in ipairs(upper) do table.insert(lower,p) end
+ local inside,minDistance=true,math.huge
+ local p={x=point.X,z=point.Z}
+ for i,a in ipairs(lower) do
+  local b=lower[i%#lower+1]
+  if cross(a,b,p)<-.000001 then inside=false end
+  local dx,dz=b.x-a.x,b.z-a.z
+  local lengthSquared=dx*dx+dz*dz
+  local t=lengthSquared>0 and math.clamp(((p.x-a.x)*dx+(p.z-a.z)*dz)/lengthSquared,0,1) or 0
+  local ex,ez=p.x-(a.x+t*dx),p.z-(a.z+t*dz)
+  minDistance=math.min(minDistance,math.sqrt(ex*ex+ez*ez))
+ end
+ return inside,minDistance
+end
+local function assertBeyondProjectedPart(f)
+ local point=f.root.Position
+ for _,value in ipairs({point.X,point.Y,point.Z}) do assert(value==value and math.abs(value)<1000000,'non-finite destination') end
+ local inside,distance=projectedBoundaryDistance(f.entry,point)
+ assert(not inside and distance>=2.49,'destination does not clear the actual projected zone boundary')
+ assert(close(point.Y,3),'rotated zone changed standing height')
+end
+
+test('pitched and rolled flat zones with thin local Z or X move outside their real projected boundary',function()
+ local cases={
+  {rotation={math.pi/2,0,0},entrySize=vector(12,8,.2)},
+  {rotation={-math.pi/2,.4,0},entrySize=vector(12,8,.2)},
+  {rotation={0,0,math.pi/2},entrySize=vector(.2,12,8)},
+  {rotation={0,.6,-math.pi/2},entrySize=vector(.2,12,8)},
+  {rotation={.35,.6,.4},entrySize=vector(12,.2,8)},
+ }
+ for _,options in ipairs(cases) do
+  local f=fixture(options)
+  assert(f.stage(),'legal rotated entry zone never moved: '..tostring(f.hub.PickupPauseStatus))
+  assertBeyondProjectedPart(f);assert(#f.moves==1 and not f.hub.PickupPauseStage.pending)
+ end
+end)
+
+test('entry-container selection measures projected footprint instead of local X times Z',function()
+ for _,shape in ipairs({{rotation={math.pi/2,0,0},entrySize=vector(12,8,.2)},
+  {rotation={0,0,math.pi/2},entrySize=vector(.2,12,8)}}) do
+  shape.entryContainer='Folder';shape.promptSize=vector(4,.2,4)
+  local f=fixture(shape);assert(f.stage())
+  assert(f.hub.PickupPauseStage.zone==f.entry,'tiny prompt won selection over a wide rotated floor')
+  assertBeyondProjectedPart(f)
+ end
+end)
 
 test('rotated and mirrored entrances stage just beyond the actual auction rectangle',function()
  for _,yaw in ipairs({0,math.pi/2,math.pi/4,-math.pi/3}) do
