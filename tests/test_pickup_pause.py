@@ -134,7 +134,7 @@ local function fixture(options)
   return self.boxFrame,self.boxSize
  end
  local world=node('Workspace','Workspace')
- local garage=node('Active auction',options.garageClass or 'Model',world)
+ local garage=node(options.garageName or 'Active auction',options.garageClass or 'Model',world)
  local otherGarage=node('Different auction','Model',world)
  local yaw=options.yaw or 0
  local center=options.center or vector(30,0,50)
@@ -152,6 +152,19 @@ local function fixture(options)
  entry.CFrame=options.rotation and rotatedFrame(center+offset,options.rotation) or frame(center+offset,yaw)
  entry.Size=options.entrySize or vector(12,.2,8)
  if prompt then prompt.CFrame=frame(center+offset,yaw) end
+ local auctionZone
+ if options.activeZone then
+  auctionZone=node('AuctionZone','Part',garage)
+  local at=center+garage.boxFrame.LookVector*10
+  auctionZone.CFrame=options.zoneRotation and rotatedFrame(at,options.zoneRotation) or frame(at,yaw)
+  auctionZone.Size=options.zoneSize or vector(24,.2,28)
+  if options.zoneUnavailable then auctionZone.Parent=nil end
+ end
+ if options.otherZone then
+  local otherZone=node('AuctionZone','Part',otherGarage)
+  otherZone.CFrame=frame(vector(500,0,500));otherZone.Size=vector(50,.2,50)
+ end
+ if options.entryRemoved then entryContainer.Parent=nil end
  local root=node('HumanoidRootPart','Part',world)
  root.Size=vector(2,2,1);root.CFrame=frame(entry.Position+vector(0,3,0));root.trackMoves=true
  local currentRoot=root
@@ -211,7 +224,10 @@ local function fixture(options)
  local function GetGarageEntry(g) return not options.noEntry and g:FindFirstChild('EntrySquare',true) end
  local function GetGarageDestination(g)
   if options.noDestination then return nil end
-  if g==garage then return prompt or entry end
+  if g==garage then
+   if entryContainer.Parent~=garage then return nil end
+   return prompt or entry
+  end
   return g:FindFirstChild('EntrySquare',true)
  end
  local function AuctionIsOpen() return open end
@@ -229,7 +245,7 @@ local function fixture(options)
  ThisHubInstance.IndexBidAllowed=function() return not completed end
 '''+helpers+'\n'+ensure+'\n'+watcher+r'''
  return {hub=ThisHubInstance,state=State,runIds=RunIds,garage=garage,otherGarage=otherGarage,
-  root=root,entry=entry,entryContainer=entryContainer,prompt=prompt,button=button,moves=moves,teleports=teleports,other=other,player=LocalPlayer,options=options,
+  root=root,entry=entry,entryContainer=entryContainer,auctionZone=auctionZone,prompt=prompt,button=button,moves=moves,teleports=teleports,other=other,player=LocalPlayer,options=options,
   stage=function(g,serial) return ThisHubInstance.StagePickupPauseOutside(g or garage,serial or 1) end,
   ensure=function(forBid) return ThisHubInstance.EnsureBidPosition(forBid) end,
   allowed=function() return ThisHubInstance.PickupPauseBidAllowed(GetBidButton()) end,
@@ -307,6 +323,94 @@ local function assertBeyondProjectedPart(f)
  assert(not inside and distance>=2.49,'destination does not clear the actual projected zone boundary')
  assert(close(point.Y,3),'rotated zone changed standing height')
 end
+
+local function assertOutsideActualAuctionZone(f)
+ local point=f.root.Position
+ for _,value in ipairs({point.X,point.Y,point.Z}) do assert(value==value and math.abs(value)<1000000,'non-finite actual-zone destination') end
+ local inside,distance=projectedBoundaryDistance(f.auctionZone,point)
+ assert(not inside and distance>=2.49,'destination did not clear the actual AuctionZone boundary')
+ assert(close(point.Y,3),'actual zone changed standing height')
+end
+
+test('actual AuctionZone stages the paused player after EntrySquare is removed',function()
+ local f=fixture({activeZone=true,entryRemoved=true,farming=false,pauseToggle=false,paused=true})
+ f.open(false);f.startWatcher();f.advance(.1)
+ assert(#f.moves==1,'existing AuctionZone was ignored after EntrySquare disappeared')
+ assert(f.hub.PickupPauseStage.zone==f.auctionZone,'pause used a different part from the verified AuctionZone')
+ assertOutsideActualAuctionZone(f)
+end)
+
+test('actual scripted-pause watcher queues and exits Thanksgiving Garage 4 AuctionZone without EntrySquare',function()
+ for _,farming in ipairs({false,true}) do
+  local f=fixture({garageName='Thanksgiving Garage 4',activeZone=true,entryRemoved=true,farming=farming})
+  f.state.AutoBid=true
+  assert(not f.pausePanel.Visible,'test must exercise the request callback before a visible paused label')
+  f.startWatcher();f.advance(.2)
+  local bids,pauses,lost=f.counts()
+  assert(bids==1 and pauses==1 and lost==0,'scripted pause did not send exactly one bid and one pause')
+  assert(f.hub.PickupPauseStage and f.hub.PickupPauseStage.zone==f.auctionZone)
+  assertOutsideActualAuctionZone(f)
+  local moves=#f.moves;f.advance(.4)
+  bids,pauses,lost=f.counts()
+  assert(bids==1 and pauses==1 and lost==0 and #f.moves==moves,'pause loop repeated or reversed its destination')
+ end
+end)
+
+test('actual manual-pause watcher exits the named AuctionZone with Farming and AutoBid off',function()
+ local f=fixture({garageName='Thanksgiving Garage 4',activeZone=true,entryRemoved=true,
+  farming=false,pauseToggle=false,paused=true,lostFound=true})
+ f.state.AutoBid=false;f.open(false);f.bidding.Visible=false
+ f.startWatcher();f.advance(.4)
+ assertOutsideActualAuctionZone(f)
+ assert(f.hub.PickupPauseStage.zone==f.auctionZone and f.hub.PauseLostFoundVisit==nil)
+ local bids,pauses,lost=f.counts()
+ assert(bids==0 and pauses==0 and lost==0,'manual pause sent auction requests or fought with Lost Found')
+ local moves=#f.moves
+ for _=1,3 do assert(f.ensure()) end
+ f.advance(.2);assert(#f.moves==moves,'manual pause position was undone')
+end)
+
+test('larger AuctionZone takes precedence over a retained smaller EntrySquare',function()
+ local f=fixture({activeZone=true});assert(f.stage())
+ assert(f.hub.PickupPauseStage.zone==f.auctionZone,'small EntrySquare overrode the actual active auction boundary')
+ assertOutsideActualAuctionZone(f)
+end)
+
+test('pitched rolled and tilted actual AuctionZones keep the exit finite and outside',function()
+ local cases={
+  {zoneRotation={math.pi/2,0,0},zoneSize=vector(24,28,.2)},
+  {zoneRotation={0,0,math.pi/2},zoneSize=vector(.2,24,28)},
+  {zoneRotation={.4,.5,.3},zoneSize=vector(24,.2,28)},
+ }
+ for _,options in ipairs(cases) do
+  options.activeZone=true;options.entryRemoved=true
+  local f=fixture(options);assert(f.stage());assertOutsideActualAuctionZone(f)
+ end
+end)
+
+test('confirmed rebid returns to the actual AuctionZone when EntrySquare is absent',function()
+ local f=fixture({activeZone=true,entryRemoved=true,farming=false})
+ assert(f.stage());assertOutsideActualAuctionZone(f)
+ f.bid(6000,f.other);assert(f.allowed());assert(f.ensure(true),'rebid still required the removed entry square')
+ assert(not f.hub.IsPickupPauseStaged())
+ assert((f.root.Position-f.auctionZone.Position).Magnitude<4,'rebid did not return to the active zone center')
+end)
+
+test('Lost Found rebid uses the actual zone without enabling AutoPickup',function()
+ local f=fixture({activeZone=true,entryRemoved=true,enabled=false,lostFound=true,farming=false,pauseToggle=false,paused=true})
+ f.open(false);f.startWatcher();f.advance(.1);assert(f.hub.IsLostFoundPauseHeld())
+ f.open(true);f.bid(6000,f.other);assert(f.allowed());assert(f.ensure(true))
+ assert((f.root.Position-f.auctionZone.Position).Magnitude<4 and f.hub.PickupPauseStage==nil)
+end)
+
+test('a neighboring AuctionZone is never used and a newly streamed own zone is retried',function()
+ local neighbor=fixture({entryRemoved=true,otherZone=true})
+ assert(not neighbor.stage() and #neighbor.moves==0,'used a different garage AuctionZone')
+ local delayed=fixture({activeZone=true,zoneUnavailable=true,entryRemoved=true})
+ assert(not delayed.stage() and #delayed.moves==0)
+ delayed.auctionZone.Parent=delayed.garage
+ assert(delayed.hub.RetryPickupPauseStage());assertOutsideActualAuctionZone(delayed)
+end)
 
 test('pitched and rolled flat zones with thin local Z or X move outside their real projected boundary',function()
  local cases={
