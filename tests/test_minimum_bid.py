@@ -104,6 +104,7 @@ local function fixture(options)
  end
  local State={MinimumBidEnabled=options.enabled~=false,MinimumStartingBid=options.minimum or 100,
   Farming=true,AutoBid=true,PauseAuction=true,AutoCompleteIndex=options.index==true,
+  AutoPickupWonItems=options.pickupEnabled==true,
   SelectedArea='Area A',SelectedAuction='Preferred'}
  local RunIds={Farming=1}
  local HubDestroyed=false
@@ -130,6 +131,18 @@ local function fixture(options)
  local counts={bids=0,pauses=0,leaves=0,entries=0,position=0}
  local notifications={}
  local enterRecords={}
+ local pickupPending
+ local pickupBegins={}
+ local pickupCaptures={}
+ function ThisHubInstance.CapturePickupGarage(g,serial) table.insert(pickupCaptures,{garage=g,serial=serial}) end
+ function ThisHubInstance.BeginWonPickup(g,serial)
+  if State.AutoPickupWonItems then
+   pickupPending={garage=g,serial=serial};table.insert(pickupBegins,pickupPending)
+  end
+ end
+ function ThisHubInstance.PickupBusy() return pickupPending~=nil end
+ function ThisHubInstance.PickupOwnsItems() return pickupPending~=nil end
+ function ThisHubInstance.CancelWonPickup() pickupPending=nil end
  local function GetAuctionContainer() container.Visible=uiOpen;bidButton.Visible=buttonReady;return container end
 '''+auction_ui+r'''
  local function GetGaragePrompt(g) return g.prompt end
@@ -215,6 +228,8 @@ local function fixture(options)
   effectiveOpen=AuctionIsOpen,effectiveBid=GetBidButton,
   runIds=RunIds,
   ready=function(value) buttonReady=value end,
+  pickupBegins=pickupBegins,pickupCaptures=pickupCaptures,
+  finishPickup=function() pickupPending=nil end,
   stop=function() HubDestroyed=true end,
   now=function() return now end}
 end
@@ -735,6 +750,22 @@ do
  f.close(false)
  assert(f.run(f.wait,.2)==true and f.completed()==f.garage,'close-before-sold failed to complete after panel hid')
  print('PASS area-close before sold retains context while respecting visible countdown')
+end
+
+do
+ local nextGarage=object('Model','Fallback')
+ local f=fixture({opening=100,pickupEnabled=true,
+  entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}})
+ f.toggle(true,f.garage)
+ assert(#f.pickupCaptures==1 and f.pickupCaptures[1].garage==f.garage,'active auction was not captured for pickup')
+ f.sold();f.farm();f.advance(.2)
+ assert(#f.pickupBegins==0 and f.counts.entries==0,'pickup began before confirmed auction closure')
+ f.close(false);f.advance(.3)
+ assert(#f.pickupBegins==1 and f.pickupBegins[1].garage==f.garage,'confirmed winner did not begin scoped pickup')
+ assert(f.counts.entries==0,'farmer selected next garage while pickup remained pending')
+ f.finishPickup();f.advance(.2)
+ assert(f.counts.entries==1 and f.records[1].garage==nextGarage,'farmer did not continue when pickup finished')
+ print('PASS confirmed win pickup blocks the next farming transition until collection completes')
 end
 '''
 
