@@ -21,9 +21,11 @@ if mode == '--patch':
         node.targets[0].id: ast.literal_eval(node.value)
         for node in module.body
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
-        and node.targets[0].id in ('HELPERS', 'ENSURE')
+        and node.targets[0].id in ('HELPERS', 'ENSURE', 'WATCHER')
     }
     source = fragments['HELPERS'] + '\n' + fragments['ENSURE'] + 'local function TeleportToBidEntrySquare()\n'
+    if 'WATCHER' in fragments:
+        source += fragments['WATCHER'] + '\nStartPauseAuctionWatcher()\n'
 elif mode == '--decoded':
     source = Path(sys.argv[3]).read_text()
 else:
@@ -92,7 +94,10 @@ local function fixture(options)
   if parent and parent.children then table.insert(parent.children,result) end
   return result
  end
- function methods:IsA(class) return self.ClassName==class or class=='BasePart' and self.ClassName=='Part' end
+ function methods:IsA(class)
+  return self.ClassName==class or class=='BasePart' and self.ClassName=='Part'
+   or class=='GuiObject' and (self.ClassName=='Frame' or self.ClassName=='TextLabel' or self.ClassName=='TextButton')
+ end
  function methods:FindFirstChild(name,recursive)
   for _,child in ipairs(self.children) do if child.Parent==self and child.Name==name then return child end end
   if recursive then for _,child in ipairs(self.children) do
@@ -139,12 +144,18 @@ local function fixture(options)
  local currentRoot=root
  local LocalPlayer=node('LocalUser','Player',world);LocalPlayer.UserId=123
  local other=node('OtherUser','Player',world);other.UserId=456
+ local playerGui=node('PlayerGui','PlayerGui',LocalPlayer)
+ local controller=node('UIControllerGui','ScreenGui',playerGui);controller.Enabled=true
+ local bidding=node('AuctionBiddingContainer','Frame',controller);bidding.Visible=true
+ local pausePanel=node('PauseSibling','Frame',controller);pausePanel.Visible=options.paused==true
+ local pauseLabel=node('PauseHeading','TextLabel',pausePanel);pauseLabel.Visible=true;pauseLabel.Text='AUCTION PAUSED'
  local Players={FindFirstChild=function(_,name)
   if name==LocalPlayer.Name then return LocalPlayer elseif name==other.Name then return other end
  end,GetPlayerByUserId=function(_,id)
   if id==LocalPlayer.UserId then return LocalPlayer elseif id==other.UserId then return other end
  end}
- local State={AutoPickupWonItems=options.enabled~=false,PauseAuction=true,Farming=options.farming~=false}
+ local State={AutoPickupWonItems=options.enabled~=false,PauseAuction=options.pauseToggle~=false,
+  Farming=options.farming~=false,LostFoundUnloader=options.lostFound==true,SelectedArea='Test Area'}
  local RunIds={Farming=1}
  local HubDestroyed=false
  local ThisHubInstance={IndexAuctionSerial=1,ActiveAuctionAreaOpen=true,ActiveAuctionAreaGarage=garage}
@@ -155,6 +166,9 @@ local function fixture(options)
  local button={Visible=true,Active=true,IsA=function(_,class) return class=='GuiButton' end}
  local teleports={}
  local now,jobs=0,{}
+ local os={clock=function() return now end}
+ local notices={}
+ local function Notify(title,message) table.insert(notices,{title=title,message=message}) end
  local task={}
  function task.spawn(fn) table.insert(jobs,{at=now,thread=coroutine.create(fn)}) end
  function task.wait(seconds) return coroutine.yield(seconds or .01) end
@@ -174,7 +188,12 @@ local function fixture(options)
  local bidCount,pauseCount,lostFoundCount=0,0,0
  local BidEvent={FireServer=function() bidCount+=1 end}
  local function FireAuctionPause() pauseCount+=1;return true end
- local function TeleportToSelectedLostFound() lostFoundCount+=1 end
+ local function TeleportToSelectedLostFound()
+  if not State.LostFoundUnloader or options.noLostFound then return false end
+  lostFoundCount+=1
+  currentRoot.CFrame=frame(vector(200,3,200))
+  return true
+ end
  local function GetRoot() return currentRoot end
  local function GetGarageEntry(g) return not options.noEntry and g:FindFirstChild('EntrySquare',true) end
  local function GetGarageDestination(g)
@@ -208,7 +227,8 @@ local function fixture(options)
   complete=function() completed=true end,
   rootAvailable=function(value) currentRoot=value and root or nil end,
   open=function(value) open=value end,
-  advance=advance,startWatcher=StartPauseAuctionWatcher,
+  advance=advance,startWatcher=StartPauseAuctionWatcher,controller=controller,pausePanel=pausePanel,
+  pauseLabel=pauseLabel,bidding=bidding,notices=notices,
   counts=function() return bidCount,pauseCount,lostFoundCount end,
  }
 end
@@ -298,10 +318,9 @@ test('failed return keeps stage and blocks an actual bid',function()
  assert(f.hub.IsPickupPauseStaged() and #f.moves==1 and #f.teleports==0)
 end)
 
-test('serial, run, root, option, pause, destruction and completion invalidate stage',function()
+test('serial, root, option, pause, destruction and completion invalidate stage',function()
  local changes={
   function(f) f.hub.IndexAuctionSerial+=1 end,
-  function(f) f.runIds.Farming+=1 end,
   function(f) f.rootAvailable(false) end,
   function(f) f.state.AutoPickupWonItems=false end,
   function(f) f.state.PauseAuction=false end,
@@ -426,10 +445,145 @@ if fixture().startWatcher then
   waiting.startWatcher();waiting.advance(.12);assert(waiting.hub.PickupPauseStage.pending)
   waiting.complete();waiting.options.noEntry=false;waiting.options.noDestination=false;waiting.advance(.1)
   assert(waiting.hub.PickupPauseStage==nil and #waiting.moves==0,'completed auction retried an obsolete move')
-  local off=fixture({enabled=false});off.state.AutoBid=true
+  local off=fixture({enabled=false,lostFound=true});off.state.AutoBid=true
   off.startWatcher();off.advance(.2)
   local bids,pauses,lost=off.counts()
   assert(bids==1 and pauses==1 and lost==1 and off.hub.PickupPauseStage==nil,'disabled option changed pause behavior')
+ end)
+end
+
+if fixture().startWatcher and fixture().hub.ObservePickupPausedUI then
+ test('visible paused sibling stages manual auction with Farming AutoBid and Pause toggle off',function()
+  local f=fixture({farming=false,pauseToggle=false,paused=true});f.open(false)
+  f.bidding.Visible=false;f.startWatcher();f.advance(.1)
+  assertOutside(f);assert(f.hub.IsPickupPauseStaged() and f.hub.PickupPauseStage.observedPaused)
+  local bids,pauses,lost=f.counts();assert(bids==0 and pauses==0 and lost==0)
+  assert(f.ensure() and #f.moves==1)
+ end)
+
+ test('late pickup enable observes an already paused auction without another bid',function()
+  local f=fixture({enabled=false,farming=false,pauseToggle=false,paused=true})
+  f.open(false);f.startWatcher();f.advance(.1);assert(#f.moves==0)
+  f.state.AutoPickupWonItems=true;f.advance(.1)
+  assertOutside(f);local bids,pauses=f.counts();assert(bids==0 and pauses==0)
+ end)
+
+ test('late pickup enable after the watcher already paused is independently armed by visible UI',function()
+  local f=fixture({enabled=false,farming=false});f.state.AutoBid=true
+  f.startWatcher();f.advance(.12)
+  local bids,pauses,lost=f.counts();assert(bids==1 and pauses==1 and lost==0 and #f.moves==0)
+  f.pausePanel.Visible=true;f.state.AutoPickupWonItems=true;f.advance(.3)
+  assertOutside(f);bids,pauses,lost=f.counts();assert(bids==1 and pauses==1 and lost==0)
+ end)
+
+ test('stale visible pause cannot bind a new auction serial',function()
+  local f=fixture({farming=false,pauseToggle=false,paused=true});f.open(false)
+  f.startWatcher();f.advance(.1);assert(#f.moves==1)
+  f.hub.IndexAuctionSerial=2;f.hub.ActiveAuctionAreaGarage=f.otherGarage;f.advance(.2)
+  assert(#f.moves==1 and not f.hub.IsPickupPauseStaged(),'old visible pause moved at a new auction')
+  f.pausePanel.Visible=false;f.advance(.05);f.pausePanel.Visible=true;f.advance(.3)
+  assert(f.hub.PickupPauseObservation.serial==2 and f.hub.PickupPauseStage.garage==f.otherGarage)
+ end)
+
+ test('hidden pause ancestry and disabled controller do not authorize a move',function()
+  local f=fixture({farming=false,pauseToggle=false,paused=true});f.controller.Enabled=false
+  f.open(false);f.startWatcher();f.advance(.3);assert(#f.moves==0)
+  f.controller.Enabled=true;f.pausePanel.Visible=false;f.advance(.3);assert(#f.moves==0)
+  f.pausePanel.Visible=true;f.advance(.3);assertOutside(f)
+ end)
+
+ test('manual unpause clears observed authorization without a script Pause toggle',function()
+  local f=fixture({farming=false,pauseToggle=false,paused=true});f.open(false)
+  f.startWatcher();f.advance(.1);assert(f.hub.IsPickupPauseStaged())
+  f.pausePanel.Visible=false;f.advance(.04)
+  assert(not f.hub.HasPauseDestination(),'manual unpause retained a stale bid hold')
+ end)
+
+ test('a reset position is retried with bounded cadence and attempts',function()
+  local f=fixture({farming=false,pauseToggle=false,paused=true});f.open(false)
+  f.startWatcher();f.advance(.1);assert(f.hub.PickupPauseStage.moveAttempts==1)
+  f.root.CFrame=frame(f.entry.Position+vector(0,3,0));f.advance(.1)
+  assert(f.hub.PickupPauseStage.moveAttempts==1,'rebound retry did not respect its interval')
+  f.advance(.3);assertOutside(f);assert(f.hub.PickupPauseStage.moveAttempts==2)
+  for _=1,8 do
+   f.root.CFrame=frame(f.entry.Position+vector(0,3,0));f.advance(.4)
+  end
+  assert(f.hub.PickupPauseStage.moveAttempts==5,'rebound retries were not bounded')
+  f.advance(3);assert(#f.notices==1 and f.hub.PickupPauseStatus:find('resetting',1,true))
+ end)
+
+ test('unload ownership holds and later resumes a current paused destination',function()
+  local f=fixture({farming=false,pauseToggle=false,paused=true});f.open(false)
+  local held=true;f.hub.IsWonPickupMovementHeld=function() return held end
+  f.startWatcher();f.advance(.4);assert(#f.moves==0 and f.hub.IsPickupPauseStaged())
+  held=false;f.advance(.1);assertOutside(f)
+  f.hub.UnloadBusy=true;f.root.CFrame=frame(vector(200,3,200));f.advance(.1)
+  local moves=#f.moves;assert(not f.allowed())
+  f.hub.UnloadBusy=false;f.advance(.1);assertOutside(f);assert(#f.moves==moves+1)
+ end)
+
+ test('farming state and run changes leave a current manual pause stage intact',function()
+  local f=fixture({paused=true});f.state.AutoBid=false
+  f.startWatcher();f.advance(.1);assertOutside(f)
+  f.state.Farming=false;f.runIds.Farming+=1;f.advance(.1)
+  assert(f.hub.IsPickupPauseStaged() and #f.moves==1 and f.ensure())
+ end)
+
+ test('Lost Found alone holds its box independently of Farming and AutoBid',function()
+  local f=fixture({enabled=false,lostFound=true,farming=false,pauseToggle=false,paused=true})
+  f.open(false);f.startWatcher();f.advance(.1)
+  local bids,pauses,lost=f.counts();assert(lost==1 and bids==0 and pauses==0)
+  assert(f.root.Position.X==200 and f.hub.IsLostFoundPauseHeld() and f.hub.PickupPauseStage==nil)
+  assert(f.ensure());f.open(true);assert(not f.allowed() and not f.ensure(true))
+  assert(f.root.Position.X==200,'generic bid positioning undid Lost Found pause destination')
+  f.hub.ClearPickupPauseStage();assert(f.hub.IsLostFoundPauseHeld(),'pickup cancellation cleared the LF hold')
+  f.pausePanel.Visible=false;f.advance(.04);assert(not f.hub.HasPauseDestination())
+ end)
+
+ test('both enabled choose outside during the auction and never fight over Lost Found',function()
+  local f=fixture({lostFound=true,farming=false,pauseToggle=false,paused=true});f.open(false)
+  f.startWatcher();f.advance(.4);assertOutside(f)
+  local _,_,lost=f.counts();assert(lost==0 and f.hub.PauseLostFoundVisit==nil)
+ end)
+
+ test('switching a Lost Found hold to pickup creates its own outside record',function()
+  local f=fixture({enabled=false,lostFound=true,farming=false,paused=true})
+  f.startWatcher();f.advance(.1);local previous=f.hub.PauseLostFoundVisit;assert(previous and previous.kind=='lostfound')
+  f.state.AutoPickupWonItems=true
+  local outside=f.hub.QueuePickupPauseStage(f.garage,1,true)
+  assert(outside and outside~=previous and outside.kind=='outside','pickup borrowed the LF record')
+  f.advance(.1);assertOutside(f);assert(f.hub.PauseLostFoundVisit==nil)
+ end)
+
+ test('missing paused-auction context reports its reason once and recovers when available',function()
+  local f=fixture({farming=false,pauseToggle=false,paused=true});f.open(false)
+  f.hub.ActiveAuctionAreaOpen=false;f.hub.ActiveAuctionAreaGarage=nil
+  f.startWatcher();f.advance(5.4)
+  assert(#f.moves==0 and #f.notices==1 and f.hub.PickupPauseStatus:find('location',1,true))
+  f.advance(1);assert(#f.notices==1)
+  f.hub.ActiveAuctionAreaOpen=true;f.hub.ActiveAuctionAreaGarage=f.garage;f.advance(.1)
+  assertOutside(f)
+ end)
+
+ test('observed old pause does not rearm during a confirmed rebid before own acknowledgement',function()
+  local f=fixture({farming=false,pauseToggle=false,paused=true});f.open(false)
+  f.startWatcher();f.advance(.1);assertOutside(f)
+  f.open(true);f.bid(6000,f.other);assert(f.allowed());assert(f.ensure(true))
+  local moves=#f.moves;assert(not f.hub.HasPauseDestination())
+  f.advance(.1)
+  assert(#f.moves==moves and not f.hub.HasPauseDestination(),'stale pause label rearmed before the rebid registered')
+  f.bid(6500,f.player);f.advance(.1)
+  assertOutside(f);assert(#f.moves==moves+1 and f.hub.IsPickupPauseStaged())
+ end)
+
+ test('recoverable observer errors do not kill the watcher',function()
+  local f=fixture({farming=false,pauseToggle=false,paused=true});f.open(false)
+  local observe=f.hub.ObservePickupPausedUI;local failed=false
+  f.hub.ObservePickupPausedUI=function()
+   if not failed then failed=true;error('temporary UI read failure') end
+   return observe()
+  end
+  f.startWatcher();f.advance(.1);assert(failed);assertOutside(f)
  end)
 end
 

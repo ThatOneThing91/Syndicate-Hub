@@ -48,6 +48,9 @@ actual_farm_garage = block('local function FarmGarage(', '\nlocal function Start
     'local function FarmGarage(', 'local function ActualFarmGarage(', 1)
 pickup_toggle = block('CreateToggle(FarmingPage, "Auto Pickup Won Items", "AutoPickupWonItems",',
                       '\n\nCreateToggle(')
+farming_start = source.index('\n\nCreateToggle(', source.index('CreateToggle(FarmingPage, "Auto Pickup Won Items",'))
+farming_toggle = source[farming_start:source.index('local function SetupTestsRuleBuilder()', farming_start)]
+stop_workers = block('ThisHubInstance.StopFarmingWorkers = function', '-- The game can reject an item')
 
 harness = r'''
 local function typeof(value) return type(value)=='table' and value.ClassName and 'Instance' or type(value) end
@@ -83,6 +86,7 @@ local function fixture(options)
   table.insert(jobs,job);return job
  end
  task.spawn=spawn;task.defer=spawn
+ function task.cancel(thread) for i=#jobs,1,-1 do if jobs[i]==thread or jobs[i].thread==thread then table.remove(jobs,i) end end end
  function task.wait(seconds) return coroutine.yield(seconds or .01) end
  function task.delay(seconds,fn,...) local job=spawn(fn,...);job.at=now+seconds;return job end
  local function advance(seconds,done)
@@ -131,8 +135,15 @@ local function fixture(options)
  local FarmingBidGarage=garage
  local FarmingWaitingGarage=garage
  local FarmingBidRunId=1
+ local FarmingVehicleMonitorSerial=0
+ local FarmingPausedForFullVehicle=false
+ local NetWorthRejectedGarages={}
+ local FarmingPreferredAuction
+ local ToggleObjects={}
+ local function IsVehicleFull() return false end
+ local function StartFarmingVehicleFullMonitor() end
  local PauseWatcherStarted=false
- local counts={bids=0,pauses=0,leaves=0,entries=0,position=0,teleports=0}
+ local counts={bids=0,pauses=0,leaves=0,entries=0,position=0,teleports=0,pickupCancels=0}
  local notifications={}
  local enterRecords={}
  local pickupPending
@@ -146,7 +157,8 @@ local function fixture(options)
  end
  function ThisHubInstance.PickupBusy() return pickupPending~=nil end
  function ThisHubInstance.PickupOwnsItems() return pickupPending~=nil end
- function ThisHubInstance.CancelWonPickup() pickupPending=nil end
+ function ThisHubInstance.CancelWonPickup() pickupPending=nil;ThisHubInstance.PickupPauseStage=nil;counts.pickupCancels+=1 end
+ function ThisHubInstance.RebindWonPickup() return pickupPending~=nil or #pickupCaptures>0 end
  local function GetAuctionContainer() container.Visible=uiOpen;bidButton.Visible=buttonReady;return container end
 '''+auction_ui+r'''
  local function GetGaragePrompt(g) return g.prompt end
@@ -211,12 +223,14 @@ local function fixture(options)
   return 'finished'
  end
  local FarmingPage={}
- local pickupToggle
+ local pickupToggle,farmingToggle
  local function CreateToggle(page,label,key,callback)
-  assert(page==FarmingPage and label=='Auto Pickup Won Items' and key=='AutoPickupWonItems')
-  pickupToggle=callback
+  assert(page==FarmingPage)
+  if key=='AutoPickupWonItems' then pickupToggle=callback
+  elseif key=='Farming' then farmingToggle=callback
+  else error('unexpected lifecycle toggle '..key) end
  end
-'''+core+completion+events+gate+bid+pause+sold_pickup+won_notification+leave+wait+route+actual_farm_garage+farm+pickup_toggle+r'''
+'''+core+completion+events+gate+bid+pause+sold_pickup+won_notification+leave+wait+route+actual_farm_garage+farm+stop_workers+pickup_toggle+farming_toggle+r'''
  if options.opening~=nil then
   updateEvent.OnClientEvent:Fire(options.opening,'Starting',nil,options.opening+10,garage)
  end
@@ -245,8 +259,63 @@ local function fixture(options)
   pickupBegins=pickupBegins,pickupCaptures=pickupCaptures,
   togglePickup=function(enabled) State.AutoPickupWonItems=enabled;pickupToggle(enabled) end,
   finishPickup=function() ThisHubInstance.FinishedWonPickup=pickupPending;pickupPending=nil end,
+  pendingPickup=function() return pickupPending end,
+  toggleFarming=function(enabled) State.Farming=enabled;farmingToggle(enabled) end,
+  stopFarmingWorkers=function(preserve) ThisHubInstance.StopFarmingWorkers(preserve) end,
+  farmTargets=function() return FarmingCurrentGarage,FarmingBidGarage,FarmingWaitingGarage end,
   stop=function() HubDestroyed=true end,
   now=function() return now end}
+end
+
+do
+ local f=fixture({opening=100,pickupEnabled=true})
+ f.hub.CapturePickupGarage(f.garage,1)
+ local staged={garage=f.garage,serial=1}
+ f.hub.PickupPauseStage=staged
+ f.toggleFarming(false)
+ assert(not f.state.Farming and f.runIds.Farming==2,'Farming toggle did not stop farming')
+ assert(f.counts.pickupCancels==0 and f.hub.PickupPauseStage==staged,'stopping Farming erased independent auction tracking')
+ local current,bidding,waiting=f.farmTargets()
+ assert(current==nil and bidding==nil and waiting==nil,'stopping Farming retained entry workers')
+ assert(f.hub.ActiveAuctionAreaGarage==f.garage,'stopping Farming forgot the server-provided garage')
+ f.sold();f.close(true)
+ assert(f.hub.HasCompletedAuction(f.garage) and #f.pickupBegins==1,'auction won after Farming OFF was not handed to pickup')
+ local pending=f.pendingPickup()
+ f.toggleFarming(true)
+ assert(f.pendingPickup()==pending and f.counts.pickupCancels==0,'starting Farming erased the won garage')
+ f.toggleFarming(false)
+ assert(f.pendingPickup()==pending and f.counts.pickupCancels==0 and f.hub.PickupBusy(),'stopping Farming while collecting erased the job')
+ f.stop()
+ print('PASS actual Farming toggle preserves the same auction and pickup through OFF and ON changes')
+end
+
+do
+ local f=fixture({opening=100,pickupEnabled=true})
+ f.pickup(37500,6)
+ assert(f.hub.PendingPickupWinObservation and #f.pickupBegins==0,'expected pending pickup-start confirmation')
+ f.toggleFarming(false)
+ f.close(true);f.advance(.15)
+ assert(f.hub.HasCompletedAuction(f.garage) and #f.pickupBegins==1,'farm run change cancelled the pending pickup-start result')
+ assert(f.pickupBegins[1].garage==f.garage and not f.state.Farming,'pending observation selected a different garage or restarted farming')
+ f.stop()
+ print('PASS pending pickup-start confirmation survives disabling Farming before panel closure')
+end
+
+do
+ local f=fixture({opening=100,pickupEnabled=true})
+ f.close(true);f.sold();assert(f.hub.HasCompletedAuction())
+ local pending=f.pendingPickup()
+ for _,preserve in ipairs({false,true}) do
+  f.runIds.Farming+=1
+  f.stopFarmingWorkers(preserve)
+  assert(f.pendingPickup()==pending and f.counts.pickupCancels==0,'generic farming stop cancelled independently enabled pickup')
+ end
+ f.stop();f.stopFarmingWorkers(true)
+ assert(not f.hub.PickupBusy() and f.counts.pickupCancels==1,'hub destruction failed to cancel pickup')
+ local off=fixture({opening=100,pickupEnabled=false})
+ off.stopFarmingWorkers(true)
+ assert(off.counts.pickupCancels==1 and not off.hub.PickupBusy(),'disabled pickup retained a background job')
+ print('PASS stopping farming workers preserves pickup except its own OFF state or hub destruction')
 end
 
 do
@@ -826,18 +895,17 @@ do
  hidden.close(false);hidden.pickup();hidden.advance(.7)
  assert(not hidden.hub.HasCompletedAuction() and #hidden.pickupBegins==0,
   'hidden pre-countdown panel made a stale PickupStart finish an active auction')
- for _,invalidate in ipairs({'serial','run','filter','off'}) do
+ for _,invalidate in ipairs({'serial','filter','off'}) do
   local pending=fixture({opening=100,pickupEnabled=true,farming=false})
   pending.pickup();pending.advance(.1)
   if invalidate=='serial' then pending.toggle(true,object('Model','Next'))
-  elseif invalidate=='run' then pending.runIds.Farming+=1
   elseif invalidate=='filter' then pending.hub.AuctionFilterLeavingSerial=pending.hub.IndexAuctionSerial
   else pending.state.AutoPickupWonItems=false end
   pending.close(true);pending.advance(.5)
   assert(#pending.pickupBegins==0 and not pending.hub.PendingAuctionCompletion,
    'pending PickupStart survived '..invalidate..' invalidation')
  end
- print('PASS stale PickupStart expires and cannot cross auction, run, filter-leave or toggle boundaries')
+ print('PASS stale PickupStart expires and cannot cross auction, filter-leave or pickup toggle boundaries')
 end
 
 do

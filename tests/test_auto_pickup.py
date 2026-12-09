@@ -23,6 +23,10 @@ else:
 begin = source.index('-- Auto pickup won items:')
 end = source.index('-- End auto pickup won items.', begin)
 core = source[begin:end]
+full_notice = ''
+if '-- The game can reject an item before numeric capacity is exactly reached.' in source:
+    at = source.index('-- The game can reject an item before numeric capacity is exactly reached.')
+    full_notice = source[at:source.index('local function StartFarmingVehicleFullMonitor(', at)]
 lost_found_helpers = ''
 if 'local function TeleportToSelectedLostFound(' in source:
     lost_found_helpers = '\n'.join((
@@ -124,7 +128,9 @@ local function fixture(options)
  local carryables=node('_Carryables','Folder',workspace)
  local root=node('HumanoidRootPart','Part',workspace);root.CFrame=CFrame.new(vector());root.trackMoves=true
  local rootAvailable=true
- local LocalPlayer={Name='TestPlayer',UserId=123}
+ local LocalPlayer={Name='TestPlayer',UserId=123,attributes={}}
+ function LocalPlayer:GetAttribute(key) return self.attributes[key] end
+ function LocalPlayer:GetAttributes() return table.clone(self.attributes) end
  local State={Farming=options.farming~=false,AutoPickupWonItems=options.enabled~=false,
   LostFoundUnloader=options.lostFound==true,SelectedArea=options.area or 'Industrial'}
  local RunIds={Farming=1}
@@ -138,6 +144,32 @@ local function fixture(options)
  local events=node('Events','Folder',ReplicatedStorage)
  local shop=node('WrenchShop','Folder',events)
  local repair=node('RepairWonItem','RemoteFunction',shop)
+ local inventory=node('Inventory','Folder',events)
+ local readInventory=node('GetPlayerInventory','RemoteFunction',inventory)
+ local inventoryChanged=node('InventoryStateChanged','RemoteEvent',inventory);inventoryChanged.OnClientEvent=signal()
+ local ui=node('UI','Folder',events)
+ local notifyEvent=node('Notify','RemoteEvent',ui);notifyEvent.OnClientEvent=signal()
+ local vehicles=node('Vehicles','Folder',events)
+ local readVehicle=node('GetVehicleItems','RemoteFunction',vehicles)
+ local vehicle=node('Vehicle','Model',workspace,{VehicleGUID='vehicle-guid'})
+ if options.vehicle then LocalPlayer.attributes.EquippedVehicle='vehicle-guid' end
+ local inventoryData,vehicleData=options.inventory or {},options.vehicleInventory or {}
+ local inventoryHook,vehicleHook
+ local capacityCalls,capacityPauses=0,0
+ function readInventory:InvokeServer()
+  capacityCalls+=1
+  if inventoryHook then return inventoryHook() end
+  return inventoryData
+ end
+ function readVehicle:InvokeServer(guid)
+  assert(guid=='vehicle-guid');capacityCalls+=1
+  if vehicleHook then return vehicleHook() end
+  return vehicleData
+ end
+ ThisHubInstance.GetWonPickupVehicle=function() return options.vehicle and vehicle or nil end
+ local function PauseFarmingForFullVehicle()
+  capacityPauses+=1;State.Farming=false
+ end
  function repair:InvokeServer(guid)
   table.insert(repairs,{guid=guid,at=now})
   if repairHook then return repairHook(guid) end
@@ -171,7 +203,7 @@ local function fixture(options)
   root.CFrame=CFrame.new(vector(200,0,0));visit.moved=true;visit.finishedAt=now
   return true
  end
-'''+core+r'''
+'''+core+full_notice+r'''
  if options.realLostFound then
 '''+lost_found_helpers+r'''
  end
@@ -188,6 +220,15 @@ local function fixture(options)
   fire=function(fn) fireHook=fn end,repair=function(fn) repairHook=fn end,
   onMove=function(fn) moveHook=fn end,
   rootAvailable=function(value) rootAvailable=value end,
+  notify=function(...) notifyEvent.OnClientEvent:Fire(...) end,
+  inventory=function(value) inventoryData=value end,
+  vehicleInventory=function(value) vehicleData=value end,
+  inventoryChanged=function() inventoryChanged.OnClientEvent:Fire() end,
+  inventoryRead=function(fn) inventoryHook=fn end,
+  vehicleRead=function(fn) vehicleHook=fn end,
+  capacityCalls=function() return capacityCalls end,
+  capacityPauses=function() return capacityPauses end,
+  player=LocalPlayer,vehicle=vehicle,
   destroy=function() HubDestroyed=true end,
  }
 end
@@ -265,13 +306,12 @@ test('catalog IDs and conflicting UUIDs never reach the repair remote',function(
 end)
 
 test('owner changes and cancelled movement yield prevent stale interactions',function()
- for _,mode in ipairs({'owner','off','run','serial','destroy','root'}) do
+ for _,mode in ipairs({'owner','off','serial','destroy','root'}) do
   local f=fixture();local model=f.item(GUID1,nil,'Collect',{OwnerUserId=123})
   f.capture();f.win()
   f.task.delay(.05,function()
    if mode=='owner' then model.attributes.OwnerUserId=456
    elseif mode=='off' then f.state.AutoPickupWonItems=false;f.hub.CancelWonPickup()
-   elseif mode=='run' then f.runIds.Farming=2
    elseif mode=='serial' then f.hub.IndexAuctionSerial=2
    elseif mode=='root' then f.rootAvailable(false)
    else f.destroy() end
@@ -315,14 +355,16 @@ test('delayed unbound acknowledgement for an earlier item cannot finish current 
  assert(not f.hub.PickupBusy())
 end)
 
-test('disabled action prompt remains pending; removal must settle before finishing',function()
+test('disabled or missing action prompt stays pending until the item model is removed',function()
  local f=fixture();local model,prompt=f.item(GUID1,nil,'Collect')
  f.capture();f.fire(function() prompt.Enabled=false end);f.win();f.advance(3)
  assert(#f.actions==1 and model.Parent and f.hub.PickupBusy(),'disabled prompt incorrectly proved collection complete')
  prompt.Parent=nil;f.advance(.7)
- assert(f.hub.PickupBusy(),'missing prompt finished before its settle interval')
+ assert(f.hub.PickupBusy(),'missing prompt incorrectly proved collection')
  f.advance(2)
- assert(not f.hub.PickupBusy(),'settled collected model never released farming')
+ assert(f.hub.PickupBusy(),'missing prompt timeout incorrectly completed a live item')
+ model.Parent=nil;f.advance(1.2)
+ assert(not f.hub.PickupBusy(),'removed collected model never released farming')
 end)
 
 test('favorite/sell/auction prompts never fire and disabled collect waits',function()
@@ -427,13 +469,13 @@ test('compound item pieces disappear together without leaving a phantom pending 
  assert(#f.actions==1 and not f.hub.PickupBusy(),'compound child remained pending after the whole item was collected')
 end)
 
-test('new manual auction replaces obsolete pending pickup after serial or run changes',function()
- for _,change in ipairs({'serial','run'}) do
+test('new manual auction replaces obsolete pending pickup after a serial change',function()
+ for _,change in ipairs({'serial'}) do
   local f=fixture({farming=false});local old=f.item(GUID1,nil,'Collect',nil,20)
   f.capture();f.win();f.advance(.3)
   assert(#f.actions==1 and f.hub.PickupBusy(),'old manual pickup did not start')
   local fresh,prompt=f.item(GUID2,f.otherFloor,'Collect',nil,50)
-  if change=='serial' then f.hub.IndexAuctionSerial=2 else f.runIds.Farming=2 end
+  f.hub.IndexAuctionSerial=2
   local serial=f.hub.IndexAuctionSerial
   f.hub.CapturePickupGarage(f.otherGarage,serial)
   f.hub.AuctionCompletion={garage=f.otherGarage,serial=serial}
@@ -477,7 +519,7 @@ test('starting Farming rebinds the manual pickup worker during a yielding repair
  local stage={garage=f.garage,serial=1,runId=1};f.hub.PickupPauseStage=stage
  local observation={garage=f.garage,serial=1,runId=1};f.hub.PendingPickupWinObservation=observation
  f.state.Farming=true;f.runIds.Farming=2
- assert(f.hub.RebindWonPickup() and stage.runId==2 and observation.runId==2 and f.hub.PickupBusy())
+ assert(f.hub.RebindWonPickup() and f.hub.PickupBusy())
  f.begin();f.advance(.3)
  assert(#f.repairs==1 and #f.actions==0,'rebind overlapped the pending repair')
  f.fire(function(p) assert(p==prompt);model.Parent=nil end)
@@ -614,6 +656,152 @@ test('real Lost Found unavailable box times out and disabled unloader never move
  f.advance(2.3);assert(result==false and #f.moves==0 and #f.notices==1,'missing box failed to release the helper')
  local off=fixture({realLostFound=true,farming=false});lostBox(off,'Farmyard',60,'part')
  assert(off.hub.VisitPickupLostFound(off.garage,'Farmyard',function() return true end)==false and #off.moves==0)
+end)
+
+test('full player inventory suspends pickup without losing items and resumes after a verified quick sell',function()
+ for _,hide in ipairs({'disabled','missing'}) do
+  local f=fixture({farming=false,inventory={[GUID2]={ItemId=2},['33333333-3333-3333-3333-333333333333']={ItemId=3}}})
+  local model,prompt=f.item(GUID1,nil,'Collect',nil,20)
+  local parent=prompt.Parent
+  f.fire(function()
+   f.notify({message='Your inventory is full!'})
+   if hide=='disabled' then prompt.Enabled=false else prompt.Parent=nil end
+  end)
+  f.capture();f.win();f.advance(3)
+  local moves=#f.moves
+  assert(#f.actions==1 and f.hub.PickupBusy() and not f.hub.FinishedWonPickup,
+   hide..' prompt after full rejection erased the pending item')
+  assert(f.state.AutoPickupWonItems and f.capacityPauses()==0,'player inventory was misrouted as a full vehicle')
+  f.advance(2);assert(#f.actions==1 and #f.moves==moves,'full inventory spammed prompts or movement')
+  f.inventory({[GUID2]={ItemId=2}});f.inventoryChanged()
+  prompt.Parent=parent;prompt.Enabled=true
+  f.fire(function(p) assert(p==prompt);model.Parent=nil end)
+  f.advance(3)
+  assert(#f.actions==2 and not f.hub.PickupBusy() and f.hub.FinishedWonPickup,
+   'pickup did not resume automatically after inventory count decreased')
+ end
+end)
+
+test('below-max rejection never retries unchanged capacity and failed snapshots cannot unlock it',function()
+ local f=fixture({inventory={Items={{GUID=GUID2},{ItemId=3}},Capacity=10}})
+ local model,prompt=f.item(GUID1,nil,'Collect',nil,20)
+ f.fire(function() f.notify('Inventory is too heavy') end)
+ f.capture();f.win();f.advance(2)
+ assert(#f.actions==1 and f.state.Farming,'full backpack incorrectly stopped unrelated farming state')
+ for _,failure in ipairs({{ok=false},{success=false},{Success=false}}) do
+  f.inventory(failure);f.inventoryChanged();f.advance(1.2)
+  assert(#f.actions==1 and f.hub.PickupBusy(),'failed capacity response unlocked collection')
+ end
+ f.inventory({Items={{GUID=GUID2},{ItemId=3}},Capacity=10});f.inventoryChanged();f.advance(1.2)
+ assert(#f.actions==1,'same below-max snapshot retried the rejected item')
+ f.inventory({{GUID=GUID2}});f.inventoryChanged()
+ f.fire(function(p) assert(p==prompt);model.Parent=nil end);f.advance(3)
+ assert(#f.actions==2 and not f.hub.PickupBusy(),'plain-array count reduction did not resume pickup')
+end)
+
+test('full vehicle is distinct from backpack space and only explicit vehicle rejection suspends collection',function()
+ local open=fixture({vehicle=true,farming=false,inventory={}})
+ open.vehicle.attributes.CargoWeight=100;open.vehicle.attributes.CargoWeightLimit=100
+ local model=open.item(GUID1,nil,'Collect',nil,20)
+ open.fire(function() model.Parent=nil end);open.capture();open.win();open.advance(2)
+ assert(#open.actions==1 and not open.hub.PickupBusy(),'full truck prevented pickup into an available backpack')
+ local f=fixture({vehicle=true,inventory={},vehicleInventory={Items={{GUID=GUID2}},Capacity=10}})
+ f.vehicle.attributes.CargoWeight=90;f.vehicle.attributes.CargoWeightLimit=100
+ local item,prompt=f.item(GUID1,nil,'Collect',nil,20)
+ f.fire(function() f.notify('Vehicle inventory is full') end)
+ f.capture();f.win();f.advance(2)
+ assert(#f.actions==1 and f.capacityPauses()==1 and not f.state.Farming and f.hub.PickupBusy())
+ f.inventory({});f.inventoryChanged();f.advance(1.2)
+ assert(#f.actions==1,'backpack snapshot cleared a vehicle rejection')
+ f.vehicle.attributes.CargoWeight=0;f.vehicleInventory({});f.inventoryChanged()
+ f.fire(function(p) assert(p==prompt);item.Parent=nil end);f.advance(3)
+ assert(#f.actions==2 and not f.hub.PickupBusy() and not f.state.Farming,
+  'vehicle unloading did not resume only pickup automatically')
+end)
+
+test('manual unload retains movement ownership through pad arrival and seat release',function()
+ local f=fixture({vehicle=true,farming=false})
+ local model=f.item(GUID1,nil,'Collect',nil,20)
+ f.hub.UnloadBusy=true;f.capture();f.win();f.advance(1)
+ assert(#f.moves==0 and #f.actions==0 and f.hub.PickupBusy(),'pickup moved during the unload trip')
+ local seat=f.node('Seat','VehicleSeat',f.vehicle)
+ local humanoid={SeatPart=seat,Sit=true}
+ f.vehicle.attributes.CargoWeight=20
+ f.hub.PickupUnloadHold={vehicle=f.vehicle,seat=seat,humanoid=humanoid,root=f.root}
+ f.hub.UnloadBusy=false;f.advance(1)
+ assert(#f.moves==0 and humanoid.Sit,'pad arrival released pickup before unloading')
+ f.vehicle.attributes.CargoWeight=nil;f.advance(1)
+ assert(#f.moves==0 and f.hub.IsWonPickupMovementHeld(),'unknown cargo weight released pickup')
+ f.vehicle.attributes.CargoWeight=0;f.advance(.3)
+ assert(not humanoid.Sit and #f.moves==0,'empty cargo moved the seated player before seat release')
+ humanoid.SeatPart=nil;f.fire(function() model.Parent=nil end);f.advance(2)
+ assert(#f.actions==1 and not f.hub.PickupBusy() and not f.hub.PickupUnloadHold)
+end)
+
+test('farming generation changes do not cancel an independent collect or yielding repair',function()
+ local f=fixture({farming=false});local model=f.item(GUID1,nil,'Collect',nil,20)
+ f.capture();f.win();f.task.delay(.05,function() f.runIds.Farming+=1;f.state.Farming=false end)
+ f.fire(function() model.Parent=nil end);f.advance(2)
+ assert(#f.actions==1 and not f.hub.PickupBusy(),'farming generation interrupted collect')
+end)
+
+test('successful inventory notifications never create a false capacity hold',function()
+ local f=fixture();local model=f.item(GUID1,nil,'Collect',nil,20)
+ f.capture();f.notify('Item successfully added to inventory')
+ f.fire(function() model.Parent=nil end);f.win();f.advance(2)
+ assert(#f.actions==1 and not f.hub.PickupBusy() and f.state.Farming and f.capacityPauses()==0,
+  'successfully was mistaken for full by pickup or farming')
+end)
+
+test('a fresh full flag updates the rejection baseline and later explicit space resumes unchanged counts',function()
+ local f=fixture({inventory={Items={{GUID=GUID2}},Capacity=10}})
+ local model=f.item(GUID1,nil,'Collect',nil,20)
+ f.fire(function() f.notify('Inventory full') end)
+ f.capture();f.win();f.advance(.5)
+ assert(#f.actions==1 and f.hub.PickupBusy())
+ f.player.attributes.InventoryFull=true;f.inventoryChanged();f.advance(1.2)
+ assert(#f.actions==1,'fresh full flag retried collection')
+ f.player.attributes.InventoryFull=false;f.inventoryChanged()
+ f.fire(function() model.Parent=nil end);f.advance(3)
+ assert(#f.actions==2 and not f.hub.PickupBusy(),'confirmed full-to-space transition kept the old non-full baseline')
+end)
+
+test('capacity query yields revalidate item presence and ownership before movement',function()
+ for _,change in ipairs({'removed','owner'}) do
+  local f=fixture();local model=f.item(GUID1,nil,'Collect',{OwnerUserId=123},20)
+  f.inventoryRead(function() f.task.wait(.2);return {} end)
+  f.capture();f.win()
+  f.task.delay(.05,function()
+   if change=='removed' then model.Parent=nil else model.attributes.OwnerUserId=456 end
+  end)
+  f.advance(1)
+  assert(#f.moves==0 and #f.actions==0 and #f.repairs==0,
+   change..' item was approached or interacted with after a yielding capacity query')
+ end
+end)
+
+test('pre-attempt snapshot detects inventory freed before the first blocked poll',function()
+ local f=fixture({inventory={{GUID=GUID2},{ItemId=3}}})
+ local model=f.item(GUID1,nil,'Collect',nil,20)
+ f.fire(function()
+  if #f.actions==1 then
+   f.notify('Inventory full');f.inventory({{GUID=GUID2}});f.inventoryChanged()
+  else model.Parent=nil end
+ end)
+ f.capture();f.win();f.advance(3)
+ assert(#f.actions==2 and not f.hub.PickupBusy() and f.state.AutoPickupWonItems,
+  'fast inventory reduction was missed before the first full-state poll')
+end)
+
+test('initial capacity errors can hydrate a valid full baseline and recover later',function()
+ local f=fixture({inventory={ok=false}});local model=f.item(GUID1,nil,'Collect',nil,20)
+ f.fire(function() f.notify('Inventory full') end)
+ f.capture();f.win();f.advance(2)
+ assert(#f.actions==1 and f.hub.PickupBusy())
+ f.inventory({{GUID=GUID2},{ItemId=3}});f.inventoryChanged();f.advance(1.2)
+ assert(#f.actions==1,'newly valid full baseline was mistaken for newly freed space')
+ f.inventory({{GUID=GUID2}});f.inventoryChanged();f.fire(function() model.Parent=nil end);f.advance(3)
+ assert(#f.actions==2 and not f.hub.PickupBusy(),'error-first baseline prevented later verified recovery')
 end)
 '''
 harness += "\nprint('PASS '..count..' actual won-item pickup scenarios')\n"
