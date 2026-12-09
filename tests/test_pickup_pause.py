@@ -47,6 +47,18 @@ if 'local function StartPauseAuctionWatcher()\n' in source:
     end = source.index('\nStartPauseAuctionWatcher()', start)
     watcher = source[start:end]
 
+# Register the real backend callbacks so late enables exercise their worker
+# lifecycle wiring, rather than merely changing a mock state field.
+toggle_registrations = ''
+pause_title = ''.join('\\%03d' % ord(char) for char in 'Pause Auction')
+toggle_start = re.search(r'(?m)^CreateToggle\(\s*FarmingPage,\s*"' + re.escape(pause_title) + r'"\s*,', source)
+pickup_start = source.find('CreateToggle(FarmingPage, "Auto Pickup Won Items", "AutoPickupWonItems",')
+if toggle_start and pickup_start >= 0:
+    toggle_end = source.index('\nend)', pickup_start) + len('\nend)')
+    toggle_registrations = source[toggle_start.start():toggle_end]
+if mode != '--patch' and not toggle_registrations:
+    raise ValueError('Could not extract the actual pause, Lost & Found, and pickup toggle callbacks')
+
 harness = r'''
 local vectorMeta={}
 local function vector(x,y,z) return setmetatable({X=x or 0,Y=y or 0,Z=z or 0},vectorMeta) end
@@ -93,6 +105,7 @@ local function fixture(options)
  options=options or {}
  local methods={}
  local moves={}
+ local uiScans,uiLookups=0,0
  local nodeMeta={__index=function(self,key)
   if key=='Position' then return self._cf and self._cf.Position or vector() end
   if key=='CFrame' then return self._cf end
@@ -111,6 +124,8 @@ local function fixture(options)
    or class=='GuiObject' and (self.ClassName=='Frame' or self.ClassName=='TextLabel' or self.ClassName=='TextButton')
  end
  function methods:FindFirstChild(name,recursive)
+  if (self.ClassName=='Player' and name=='PlayerGui')
+   or (self.ClassName=='PlayerGui' and name=='UIControllerGui') then uiLookups+=1 end
   for _,child in ipairs(self.children) do if child.Parent==self and child.Name==name then return child end end
   if recursive then for _,child in ipairs(self.children) do
    if child.Parent==self then local found=child:FindFirstChild(name,true);if found then return found end end
@@ -123,6 +138,7 @@ local function fixture(options)
   end end
  end
  function methods:GetDescendants()
+  if self.Name=='UIControllerGui' then uiScans+=1 end
   local result={}
   for _,child in ipairs(self.children) do if child.Parent==self then
    table.insert(result,child);for _,descendant in ipairs(child:GetDescendants()) do table.insert(result,descendant) end
@@ -182,7 +198,7 @@ local function fixture(options)
  end}
  local State={AutoPickupWonItems=options.enabled~=false,PauseAuction=options.pauseToggle~=false,
   Farming=options.farming~=false,LostFoundUnloader=options.lostFound==true,SelectedArea='Test Area'}
- local RunIds={Farming=1}
+ local RunIds={Farming=1,LostFound=0}
  local HubDestroyed=false
  local ThisHubInstance={IndexAuctionSerial=1,ActiveAuctionAreaOpen=true,ActiveAuctionAreaGarage=garage}
  local FarmingBidGarage=garage
@@ -192,11 +208,15 @@ local function fixture(options)
  local button={Visible=true,Active=true,IsA=function(_,class) return class=='GuiButton' end}
  local teleports={}
  local now,jobs=0,{}
+ local spawned,resumes,maxQueued,auctionReads=0,0,0,0
  local os={clock=function() return now end}
  local notices={}
  local function Notify(title,message) table.insert(notices,{title=title,message=message}) end
  local task={}
- function task.spawn(fn) table.insert(jobs,{at=now,thread=coroutine.create(fn)}) end
+ function task.spawn(fn)
+  spawned+=1;table.insert(jobs,{at=now,thread=coroutine.create(fn)})
+  maxQueued=math.max(maxQueued,#jobs)
+ end
  function task.wait(seconds) return coroutine.yield(seconds or .01) end
  local function advance(seconds)
   local untilAt=now+seconds;local steps=0
@@ -204,6 +224,7 @@ local function fixture(options)
    table.sort(jobs,function(a,b) return a.at<b.at end)
    local job=jobs[1];if not job or job.at>untilAt then break end
    table.remove(jobs,1);now=job.at
+   resumes+=1
    local ok,delay=coroutine.resume(job.thread);assert(ok,delay)
    if coroutine.status(job.thread)~='dead' then job.at=now+(delay or .01);table.insert(jobs,job) end
    steps+=1;assert(steps<10000,'pause watcher did not yield')
@@ -230,7 +251,7 @@ local function fixture(options)
   end
   return g:FindFirstChild('EntrySquare',true)
  end
- local function AuctionIsOpen() return open end
+ local function AuctionIsOpen() auctionReads+=1;return open end
  local function GetBidButton() return open and button.Visible and button.Active and button or nil end
  local function TeleportToGarage(g)
   if options.returnFailure then return false end
@@ -243,7 +264,17 @@ local function fixture(options)
  local function TeleportToBidEntrySquare() return TeleportToGarage(FarmingBidGarage) end
  ThisHubInstance.HasCompletedAuction=function(g) return completed and (g==nil or g==garage) end
  ThisHubInstance.IndexBidAllowed=function() return not completed end
-'''+helpers+'\n'+ensure+'\n'+watcher+r'''
+ local callbacks={}
+ local FarmingPage={}
+ local function CreateToggle(_,title,key,callback) callbacks[key]=callback end
+ local lostFoundStarts,pickupEnables,pickupCancels=0,0,0
+ local function StartLostFoundUnloader() lostFoundStarts+=1 end
+ ThisHubInstance.EnableWonPickup=function() pickupEnables+=1 end
+ ThisHubInstance.CancelWonPickup=function()
+  pickupCancels+=1
+  if ThisHubInstance.ClearPickupPauseStage then ThisHubInstance.ClearPickupPauseStage() end
+ end
+'''+helpers+'\n'+ensure+'\n'+watcher+'\n'+toggle_registrations+r'''
  return {hub=ThisHubInstance,state=State,runIds=RunIds,garage=garage,otherGarage=otherGarage,
   root=root,entry=entry,entryContainer=entryContainer,auctionZone=auctionZone,prompt=prompt,button=button,moves=moves,teleports=teleports,other=other,player=LocalPlayer,options=options,
   stage=function(g,serial) return ThisHubInstance.StagePickupPauseOutside(g or garage,serial or 1) end,
@@ -259,6 +290,14 @@ local function fixture(options)
   advance=advance,startWatcher=StartPauseAuctionWatcher,controller=controller,pausePanel=pausePanel,
   pauseLabel=pauseLabel,bidding=bidding,notices=notices,
   counts=function() return bidCount,pauseCount,lostFoundCount end,
+  hasToggle=function(key) return callbacks[key]~=nil end,
+  toggle=function(key,value)
+   assert(callbacks[key],'missing actual toggle callback: '..key)
+   State[key]=value;callbacks[key](value)
+  end,
+  metrics=function() return {scans=uiScans,lookups=uiLookups,spawned=spawned,resumes=resumes,
+   queued=#jobs,maxQueued=maxQueued,auctionReads=auctionReads,running=PauseWatcherStarted,
+   lostFoundStarts=lostFoundStarts,pickupEnables=pickupEnables,pickupCancels=pickupCancels} end,
  }
 end
 local count=0
@@ -707,7 +746,9 @@ if fixture().startWatcher and fixture().hub.ObservePickupPausedUI then
  test('late pickup enable observes an already paused auction without another bid',function()
   local f=fixture({enabled=false,farming=false,pauseToggle=false,paused=true})
   f.open(false);f.startWatcher();f.advance(.1);assert(#f.moves==0)
-  f.state.AutoPickupWonItems=true;f.advance(.1)
+  if f.hasToggle('AutoPickupWonItems') then f.toggle('AutoPickupWonItems',true)
+  else f.state.AutoPickupWonItems=true;f.startWatcher() end
+  f.advance(.1)
   assertOutside(f);local bids,pauses=f.counts();assert(bids==0 and pauses==0)
  end)
 
@@ -715,7 +756,10 @@ if fixture().startWatcher and fixture().hub.ObservePickupPausedUI then
   local f=fixture({enabled=false,farming=false});f.state.AutoBid=true
   f.startWatcher();f.advance(.12)
   local bids,pauses,lost=f.counts();assert(bids==1 and pauses==1 and lost==0 and #f.moves==0)
-  f.pausePanel.Visible=true;f.state.AutoPickupWonItems=true;f.advance(.3)
+  f.pausePanel.Visible=true
+  if f.hasToggle('AutoPickupWonItems') then f.toggle('AutoPickupWonItems',true)
+  else f.state.AutoPickupWonItems=true;f.startWatcher() end
+  f.advance(.3)
   assertOutside(f);bids,pauses,lost=f.counts();assert(bids==1 and pauses==1 and lost==0)
  end)
 
@@ -830,6 +874,119 @@ if fixture().startWatcher and fixture().hub.ObservePickupPausedUI then
  end)
 end
 
+if fixture().hasToggle('AutoPickupWonItems') then
+ test('all-off startup launches no pause worker and performs no game UI reads',function()
+  local f=fixture({enabled=false,farming=false,pauseToggle=false,paused=true})
+  for _=1,25 do f.startWatcher();f.advance(2) end
+  local m=f.metrics()
+  assert(m.spawned==0 and m.queued==0 and m.resumes==0 and not m.running,
+   'disabled startup created a background pause worker')
+  assert(m.scans==0 and m.lookups==0 and m.auctionReads==0,
+   'disabled startup inspected the game interface')
+  assert(#f.moves==0)
+ end)
+
+ test('disabled direct pause observers do not scan and retire stale authorization',function()
+  local f=fixture({enabled=false,farming=false,pauseToggle=false,paused=true})
+  f.hub.PickupPauseObservation={visible=true,serial=1,garage=f.garage}
+  f.hub.PickupPauseRebidSuppression={serial=1,garage=f.garage}
+  f.hub.PickupPauseStage={serial=1,garage=f.garage}
+  f.hub.PauseLostFoundVisit={serial=1,garage=f.garage}
+  for _=1,40 do
+   assert(not f.hub.ObservePickupPausedUI())
+   assert(not f.hub.IsPickupAuctionPaused())
+   f.advance(.3)
+  end
+  local m=f.metrics()
+  assert(m.scans==0 and m.lookups==0 and m.spawned==0,'disabled observer inspected UI')
+  assert(not f.hub.PickupPauseObservation and not f.hub.PickupPauseRebidSuppression
+   and not f.hub.PickupPauseStage and not f.hub.PauseLostFoundVisit,
+   'disabled observer retained stale pause authorization')
+ end)
+
+ test('actual Pause Auction callback preserves bidding without pickup UI scans',function()
+  for _,autoBid in ipairs({false,true}) do
+   local f=fixture({enabled=false,farming=false,pauseToggle=false,paused=true})
+   f.state.AutoBid=autoBid;f.startWatcher()
+   f.toggle('PauseAuction',true);f.advance(.6)
+   local m=f.metrics();local bids,pauses,lost=f.counts()
+   assert(m.spawned==1 and m.queued==1 and m.running,'pause callback did not start exactly one worker')
+   assert(m.scans==0 and m.lookups==0,'Pause Auction alone scanned for pickup UI')
+   assert(bids==(autoBid and 1 or 0) and pauses==(autoBid and 1 or 0) and lost==0,
+    'the pause-only idle gate changed active bid/pause behavior')
+   f.toggle('PauseAuction',false);f.advance(.1);m=f.metrics()
+   assert(m.queued==0 and not m.running and m.scans==0,'pause-only worker did not stop')
+  end
+ end)
+
+ test('actual late-enable callbacks start manual pickup and Lost Found independently of Farming',function()
+  for _,key in ipairs({'AutoPickupWonItems','LostFoundUnloader'}) do
+   local f=fixture({enabled=false,farming=false,pauseToggle=false,paused=true})
+   f.open(false);f.bidding.Visible=false;f.startWatcher();f.advance(1)
+   assert(f.metrics().spawned==0)
+   f.toggle(key,true);f.advance(.1)
+   local m=f.metrics();local bids,pauses,lost=f.counts()
+   assert(m.spawned==1 and m.queued==1 and m.scans>0,'late enable did not wake pause detection')
+   assert(bids==0 and pauses==0 and not f.state.Farming and not f.state.AutoBid)
+   if key=='AutoPickupWonItems' then
+    assertOutside(f);assert(f.hub.IsPickupPauseStaged() and m.pickupEnables==1 and lost==0)
+   else
+    assert(f.root.Position.X==200 and f.hub.IsLostFoundPauseHeld() and m.lostFoundStarts==1 and lost==1)
+   end
+  end
+ end)
+
+ test('disabling all related toggles stops the worker and clears captured pause state',function()
+  local f=fixture({enabled=false,farming=false,pauseToggle=false,paused=true})
+  f.open(false)
+  for _,key in ipairs({'PauseAuction','LostFoundUnloader','AutoPickupWonItems'}) do f.toggle(key,true) end
+  f.advance(.1);assert(f.hub.PickupPauseObservation and f.hub.IsPickupPauseStaged())
+  f.hub.PickupPauseRebidSuppression={serial=1,garage=f.garage}
+  for _,key in ipairs({'AutoPickupWonItems','LostFoundUnloader','PauseAuction'}) do f.toggle(key,false) end
+  local before=f.metrics();f.advance(.1);local stopped=f.metrics()
+  assert(stopped.spawned==1 and stopped.queued==0 and not stopped.running,'last disabled feature kept the worker alive')
+  assert(stopped.scans==before.scans and stopped.lookups==before.lookups,'worker scanned during retirement')
+  assert(not f.hub.PickupPauseObservation and not f.hub.PickupPauseRebidSuppression
+   and not f.hub.PickupPauseStage and not f.hub.PauseLostFoundVisit,'worker left stale pause state')
+  f.advance(30);local after=f.metrics()
+  assert(after.resumes==stopped.resumes and after.scans==stopped.scans and after.auctionReads==stopped.auctionReads,
+   'retired worker kept polling')
+ end)
+
+ test('rapid toggle cycles reuse one live worker and restart once after retirement',function()
+  for _,key in ipairs({'PauseAuction','AutoPickupWonItems','LostFoundUnloader'}) do
+   local f=fixture({enabled=false,farming=false,pauseToggle=false,paused=false})
+   f.open(false);f.toggle(key,true);f.advance(.01)
+   for _=1,20 do
+    f.toggle(key,false);f.toggle(key,true);f.startWatcher();f.advance(.001)
+   end
+   local m=f.metrics()
+   assert(m.spawned==1 and m.queued==1 and m.maxQueued==1 and m.running,
+    'rapid off/on stacked pause workers for '..key)
+   f.toggle(key,false);f.advance(.1);assert(f.metrics().queued==0 and not f.metrics().running)
+   f.toggle(key,true);f.advance(.1);m=f.metrics()
+   assert(m.spawned==2 and m.queued==1 and m.maxQueued==1 and m.running,
+    'retired worker could not restart cleanly for '..key)
+   f.toggle(key,false);f.advance(.1);assert(f.metrics().queued==0)
+  end
+ end)
+
+ test('destroyed hubs stop scanning and cannot restart through any real callback',function()
+  local f=fixture({enabled=false,farming=false,pauseToggle=false,paused=true})
+  f.open(false);f.toggle('AutoPickupWonItems',true);f.advance(.1)
+  assert(f.hub.PickupPauseObservation and f.hub.PickupPauseStage)
+  f.destroy();local before=f.metrics();f.advance(.1)
+  for _,key in ipairs({'PauseAuction','AutoPickupWonItems','LostFoundUnloader'}) do f.toggle(key,true) end
+  for _=1,20 do
+   f.startWatcher();assert(not f.hub.ObservePickupPausedUI());assert(not f.hub.IsPickupAuctionPaused());f.advance(.3)
+  end
+  local m=f.metrics()
+  assert(m.spawned==before.spawned and m.queued==0 and not m.running,'destroyed hub restarted its pause worker')
+  assert(m.scans==before.scans and m.lookups==before.lookups,'destroyed hub continued inspecting UI')
+  assert(not f.hub.PickupPauseObservation and not f.hub.PickupPauseStage and not f.hub.PauseLostFoundVisit)
+ end)
+end
+
 print('PASS '..count..' pickup pause runtime tests')
 '''
 
@@ -844,3 +1001,4 @@ try:
         raise SystemExit(result.returncode)
 finally:
     path.unlink()
+
