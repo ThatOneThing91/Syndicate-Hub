@@ -124,7 +124,7 @@ local function make(options)
   GradingMinimumValueEnabled=options.minimumEnabled==true,GradingMinimumValue=options.minimum or 0,
   AutoOpenGradedSafes=options.prioritySafes==true}
  local HubDestroyed=false
- local ThisHubInstance={State=State,TestsExtraPage={}}
+ local ThisHubInstance={State=State,TestsExtraPage={},InventoryRevision=0}
 '''+amount_parser+minimum_setter+safe_metadata+r'''
  function ThisHubInstance.Destroy() HubDestroyed=true end
  local backendButtons={}
@@ -258,7 +258,8 @@ local function make(options)
  local controller
  if not options.delayBackend then controller=installBackend() end
  return {
-  add=function(record) table.insert(records,record) end,
+  add=function(record) table.insert(records,record);ThisHubInstance.InventoryRevision+=1 end,
+  addSilent=function(record) table.insert(records,record) end,
   enable=function(value) assert(controller,'backend not installed');return controller:SetEnabled(value) end,
   include=function(value) assert(controller,'backend not installed');return controller:SetIncludeTruckItems(value) end,
   uiInclude=function(value) return toggleSetters['Include Truck Items'](value) end,
@@ -686,6 +687,26 @@ test('safe opening preference alone never enables auto grading',function()
  local e=make()
  e.add(entry('safe','Inventory',nil,'201'));e.prioritySafes(true);e.runFor(3)
  assert(not e.controller():GetEnabled() and #e.calls.starts==0 and e.calls.inventory==0)
+end)
+test('empty grading checks once per pass then waits for new inventory',function()
+ local e=make({unlocked=3});e.enable(true);e.runFor(9)
+ assert(e.calls.inventory==1 and e.calls.state==1,'empty slots repeatedly queried the same eligible inventory')
+ e.add(entry('new-item','Inventory'));e.untilDone(function() return #e.calls.starts==1 end,1)
+end)
+test('missed inventory event still recovers on grading fallback',function()
+ local e=make();e.enable(true);e.runFor(2);e.addSilent(entry('missed-event','Inventory'))
+ e.untilDone(function() return #e.calls.starts==1 end,10)
+end)
+test('grading uses occupied timer deadlines without early claim requests',function()
+ local e=make();e.occupy(1,'timer-item',7);e.enable(true);e.runFor(6.9)
+ assert(e.calls.state<=2 and #e.calls.claim==0 and #e.calls.reveal==0)
+ e.untilDone(function() return #e.calls.claim==1 end,2)
+end)
+test('grading read errors retry instead of masquerading as empty inventory',function()
+ local e=make();e.inventoryFailure(true);e.enable(true);e.runFor(3)
+ assert(e.calls.inventory>=2 and #e.calls.starts==0)
+ e.inventoryFailure(false);e.add(entry('recovered','Inventory'))
+ e.untilDone(function() return #e.calls.starts==1 end,1)
 end)
 assert(#failures==0,table.concat(failures,'\n'))
 print('PASS '..count..' actual grading source, value, lifecycle, UI and preset scenarios')

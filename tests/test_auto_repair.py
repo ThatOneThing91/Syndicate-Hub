@@ -110,7 +110,7 @@ local function make()
  local HubDestroyed=false
  local State={AutoRepair=false}
  local RunIds={Repair=0}
- local ThisHubInstance={IsFishingRodForRepair=function(item)
+ local ThisHubInstance={InventoryRevision=0,IsFishingRodForRepair=function(item)
   while filterHold do task.wait(.01) end
   return item.rod==true
  end}
@@ -124,7 +124,7 @@ local function make()
   calls=calls,warnings=warnings,pump=pump,runFor=runFor,untilDone=untilDone,
   enable=function(value) State.AutoRepair=value;callback(value) end,
   destroy=function() HubDestroyed=true;State.AutoRepair=false;RunIds.Repair+=1 end,
-  setInventory=function(value) inventory=copy(value) end,
+  setInventory=function(value) inventory=copy(value);ThisHubInstance.InventoryRevision+=1 end,
   setShape=function(value) shape=value end,
   setReadHold=function(value) readHold=value end,
   setRepairHold=function(value) repairHold=value end,
@@ -171,7 +171,7 @@ test('transport error backs off but does not permanently blacklist the item',fun
  e.setThrow(false);e.untilDone(function() return #e.calls.repair==2 end,3)
  e.runFor(3);assert(#e.calls.repair==2 and #e.warnings==1)
 end)
-test('inventory failure and empty stock poll at one second without request spin',function()
+test('inventory failures retain bounded retries without request spin',function()
  local e=make();e.setReadError(true);e.enable(true);e.runFor(3.2)
  assert(#e.calls.read>=3 and #e.calls.read<=4 and #e.calls.repair==0 and #e.warnings==1)
  e.setReadError(false);e.setInventory({a=broken()});e.untilDone(function() return #e.calls.repair==1 end,1.2)
@@ -245,6 +245,11 @@ test('malformed inventory does not trigger repairs or a busy loop',function()
  local e=make();e.setInventory({a=broken()});e.setShape('invalid');e.enable(true);e.runFor(2.2)
  assert(#e.calls.repair==0 and #e.calls.read<=3)
  e.setShape('Inventory');e.untilDone(function() return #e.calls.repair==1 end,1.2)
+end)
+test('unchanged empty repair inventory waits ten seconds and additions wake immediately',function()
+ local e=make();e.enable(true);e.runFor(9);assert(#e.calls.read==1)
+ e.setInventory({a=broken()});e.untilDone(function() return #e.calls.repair==1 end,.5)
+ e.runFor(1);local reads=#e.calls.read;e.runFor(8);assert(#e.calls.read==reads)
 end)
 print('Passed '..tests..' auto repair tests')
 '''

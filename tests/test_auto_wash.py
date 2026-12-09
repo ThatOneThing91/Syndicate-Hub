@@ -144,6 +144,11 @@ local function make(options)
   end
   remotes[name]=remote
  end
+ local resolvedListeners={}
+ remotes.CleaningResolved={IsA=function(_,kind) return kind=='RemoteEvent' end,
+  OnClientEvent={Connect=function(_,fn)
+   table.insert(resolvedListeners,fn);return {Disconnect=function() end}
+  end}}
  local registered=table.clone(remotes)
  if options.missingRemote then remotes[options.missingRemote]=nil end
  local wash={WaitForChild=function(_,name) return assert(remotes[name],'unsupported Wash remote: '..tostring(name)) end,
@@ -152,12 +157,14 @@ local function make(options)
   FindFirstChild=function(_,name) return name=='Wash' and wash or nil end}
  local ReplicatedStorage={WaitForChild=function(_,name) assert(name=='Events');return events end,
   FindFirstChild=function(_,name) return name=='Events' and events or nil end}
+ local ThisHubInstance={InventoryRevision=0}
  local State={AutoWash=false}
  local RunIds={Wash=0}
  local HubDestroyed=false
  local ShopPage={}
  local callback
  local warnings={}
+ local function TrackConnection(c) return c end
  local function warn(...) table.insert(warnings,table.concat({...},' ')) end
  local function CreateToggle(_,name,key,fn)
   assert(name=='Auto Wash' and key=='AutoWash' and callback==nil,'unexpected toggle')
@@ -167,7 +174,8 @@ local function make(options)
  return {
   enable=function(value) State.AutoWash=value;assert(callback,'Auto Wash toggle missing');callback(value) end,
   enabled=function() return State.AutoWash end,
-  add=function(item) table.insert(items,copy(item)) end,
+  resolved=function() for _,fn in ipairs(resolvedListeners) do fn() end end,
+  add=function(item) table.insert(items,copy(item));ThisHubInstance.InventoryRevision+=1 end,
   slot=function(index,value)
    truth[index]=copy(value);state.slots[index]=copy(value)
   end,
@@ -406,6 +414,41 @@ end)
 test('a false string-key slot is malformed occupied state rather than an empty slot',function()
  local e=make({unlockedCount=1});e.state.slots['1']=false;e.add(item('must-wait'));e.enable(true);e.runFor(2)
  noMutations(e);assert(#e.calls.items==0,'false string-key slot was replaced by an invented empty numeric slot')
+end)
+test('empty washer sleeps for ten seconds and wakes on new inventory',function()
+ local e=make({unlockedCount=1});e.enable(true);e.runFor(9)
+ assert(#e.calls.state==1 and #e.calls.items==1,'empty washer still polls every half second')
+ local arrived=e.now();e.add(item('new-item'))
+ e.untilDone(function() return #e.calls.start==1 and e.calls.flight==0 end,1)
+ assert(e.calls.start[1].at-arrived<.75,'inventory event did not wake idle washer promptly')
+end)
+test('missed inventory signals recover through a bounded fallback',function()
+ local e=make({unlockedCount=1});e.enable(true);e.runFor(1)
+ e.itemsResponse({items={item('missed-event')}})
+ e.untilDone(function() return #e.calls.start==1 end,10)
+ assert(#e.calls.items==2,'missed-event fallback generated extra idle inventory reads')
+end)
+test('busy timers sleep toward expiry without delaying collection',function()
+ local e=make({unlockedCount=1});local due=e.serverNow()+8
+ e.slot(1,{guid='timed',StartTime=e.serverNow(),Duration=8,Washed=false});e.enable(true)
+ e.runFor(4.9);assert(#e.calls.state==1 and #e.calls.collect==0,'unfinished slot polled every half second')
+ e.runFor(2.9);assert(#e.calls.state==2 and #e.calls.collect==0,'slot collected before its deadline')
+ e.untilDone(function() return #e.calls.collect==1 end,1)
+ assert(e.calls.collect[1].at+100000>=due and e.calls.collect[1].at+100000-due<.5,'timer polling missed its deadline')
+ assert(#e.calls.items==0,'full timed washer requested eligibility')
+end)
+test('idle washer stops and restarts cleanly during its long wait',function()
+ local e=make({unlockedCount=1});e.enable(true);e.runFor(1);e.enable(false);e.runFor(15)
+ assert(#e.calls.state==1 and #e.calls.items==1,'disabled idle worker kept reading')
+ e.enable(true);e.runFor(1);assert(#e.calls.state==2 and #e.calls.items==2,'re-enabled washer did not resume')
+ e.close();e.runFor(15);assert(#e.calls.state==2 and #e.calls.items==2)
+end)
+test('completion event wakes a slot before its previous timer deadline',function()
+ local e=make({unlockedCount=1});e.slot(1,{guid='early',StartTime=e.serverNow(),Duration=100,Washed=false})
+ e.enable(true);e.runFor(1);assert(#e.calls.state==1)
+ local resolvedAt=e.now();e.slot(1,{guid='early',Washed=true});e.resolved()
+ e.untilDone(function() return #e.calls.claim==1 end,1)
+ assert(e.calls.claim[1].at-resolvedAt<.75 and #e.calls.collect==0,'completion event failed to wake the waiting washer')
 end)
 assert(#failures==0,table.concat(failures,'\n'))
 print('PASS '..tests..' actual Auto Wash worker scenarios')
