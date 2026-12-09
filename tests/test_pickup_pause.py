@@ -39,6 +39,11 @@ helpers = source[start:end]
 start = source.index('ThisHubInstance.EnsureBidPosition = function(')
 end = source.index('local function TeleportToBidEntrySquare()', start)
 ensure = source[start:end]
+watcher = ''
+if 'local function StartPauseAuctionWatcher()\n' in source:
+    start = source.index('local function StartPauseAuctionWatcher()\n')
+    end = source.index('\nStartPauseAuctionWatcher()', start)
+    watcher = source[start:end]
 
 harness = r'''
 local vectorMeta={}
@@ -100,20 +105,35 @@ local function fixture(options)
    if child.Parent==self then local found=child:FindFirstChildWhichIsA(class,true);if found then return found end end
   end end
  end
+ function methods:GetDescendants()
+  local result={}
+  for _,child in ipairs(self.children) do if child.Parent==self then
+   table.insert(result,child);for _,descendant in ipairs(child:GetDescendants()) do table.insert(result,descendant) end
+  end end
+  return result
+ end
  function methods:GetBoundingBox()
   if options.badBounds then error('bounds unavailable') end
   return self.boxFrame,self.boxSize
  end
  local world=node('Workspace','Workspace')
- local garage=node('Active auction','Model',world)
+ local garage=node('Active auction',options.garageClass or 'Model',world)
  local otherGarage=node('Different auction','Model',world)
  local yaw=options.yaw or 0
  local center=options.center or vector(30,0,50)
- garage.boxFrame=frame(center,yaw);garage.boxSize=vector(20,10,40)
- local entry=node('EntrySquare','Part',garage)
+ garage.boxFrame=frame(center,yaw);garage.boxSize=options.giantBounds and vector(2000,1000,2000) or vector(20,10,40)
+ local entryContainer=node('EntrySquare',options.entryContainer or 'Part',garage)
+ local entry=entryContainer
+ local prompt
+ if options.entryContainer then
+  prompt=node('PromptPart','Part',entryContainer)
+  prompt.Size=vector(1,.2,1)
+  entry=node('ZoneFloor','Part',entryContainer)
+ end
  local side=options.mirrored and -1 or 1
  local offset=options.centered and vector() or garage.boxFrame.LookVector*(16*side)
  entry.CFrame=frame(center+offset,yaw);entry.Size=vector(12,.2,8)
+ if prompt then prompt.CFrame=entry.CFrame end
  local root=node('HumanoidRootPart','Part',world)
  root.Size=vector(2,2,1);root.CFrame=frame(entry.Position+vector(0,3,0));root.trackMoves=true
  local currentRoot=root
@@ -132,11 +152,36 @@ local function fixture(options)
  local FarmingCurrentGarage=garage
  local open=true
  local completed=false
- local button={Visible=true,Active=true}
+ local button={Visible=true,Active=true,IsA=function(_,class) return class=='GuiButton' end}
  local teleports={}
+ local now,jobs=0,{}
+ local task={}
+ function task.spawn(fn) table.insert(jobs,{at=now,thread=coroutine.create(fn)}) end
+ function task.wait(seconds) return coroutine.yield(seconds or .01) end
+ local function advance(seconds)
+  local untilAt=now+seconds;local steps=0
+  while true do
+   table.sort(jobs,function(a,b) return a.at<b.at end)
+   local job=jobs[1];if not job or job.at>untilAt then break end
+   table.remove(jobs,1);now=job.at
+   local ok,delay=coroutine.resume(job.thread);assert(ok,delay)
+   if coroutine.status(job.thread)~='dead' then job.at=now+(delay or .01);table.insert(jobs,job) end
+   steps+=1;assert(steps<10000,'pause watcher did not yield')
+  end
+  now=untilAt
+ end
+ local PauseWatcherStarted=false
+ local bidCount,pauseCount,lostFoundCount=0,0,0
+ local BidEvent={FireServer=function() bidCount+=1 end}
+ local function FireAuctionPause() pauseCount+=1;return true end
+ local function TeleportToSelectedLostFound() lostFoundCount+=1 end
  local function GetRoot() return currentRoot end
  local function GetGarageEntry(g) return not options.noEntry and g:FindFirstChild('EntrySquare',true) end
- local function GetGarageDestination(g) return not options.noDestination and g:FindFirstChild('EntrySquare',true) end
+ local function GetGarageDestination(g)
+  if options.noDestination then return nil end
+  if g==garage then return prompt or entry end
+  return g:FindFirstChild('EntrySquare',true)
+ end
  local function AuctionIsOpen() return open end
  local function GetBidButton() return open and button.Visible and button.Active and button or nil end
  local function TeleportToGarage(g)
@@ -147,10 +192,12 @@ local function fixture(options)
   currentRoot.CFrame=frame(destination.Position+vector(0,3,0))
   return true
  end
+ local function TeleportToBidEntrySquare() return TeleportToGarage(FarmingBidGarage) end
  ThisHubInstance.HasCompletedAuction=function(g) return completed and (g==nil or g==garage) end
-'''+helpers+'\n'+ensure+r'''
+ ThisHubInstance.IndexBidAllowed=function() return not completed end
+'''+helpers+'\n'+ensure+'\n'+watcher+r'''
  return {hub=ThisHubInstance,state=State,runIds=RunIds,garage=garage,otherGarage=otherGarage,
-  root=root,entry=entry,button=button,moves=moves,teleports=teleports,other=other,player=LocalPlayer,
+  root=root,entry=entry,entryContainer=entryContainer,prompt=prompt,button=button,moves=moves,teleports=teleports,other=other,player=LocalPlayer,options=options,
   stage=function(g,serial) return ThisHubInstance.StagePickupPauseOutside(g or garage,serial or 1) end,
   ensure=function(forBid) return ThisHubInstance.EnsureBidPosition(forBid) end,
   allowed=function() return ThisHubInstance.PickupPauseBidAllowed(GetBidButton()) end,
@@ -161,6 +208,8 @@ local function fixture(options)
   complete=function() completed=true end,
   rootAvailable=function(value) currentRoot=value and root or nil end,
   open=function(value) open=value end,
+  advance=advance,startWatcher=StartPauseAuctionWatcher,
+  counts=function() return bidCount,pauseCount,lostFoundCount end,
  }
 end
 local count=0
@@ -175,14 +224,14 @@ local function assertOutside(f)
  local outward=vector(f.entry.Position.X-f.garage.boxFrame.Position.X,0,f.entry.Position.Z-f.garage.boxFrame.Position.Z)
  if outward.Magnitude<.05 then outward=f.entry.CFrame.LookVector end
  outward=outward.Unit
- assert((point-f.garage.boxFrame.Position):Dot(outward)>radius(f.garage.boxFrame,f.garage.boxSize,outward)+2.9,
-  'staging point is inside/touching the garage bounds')
- assert((point-f.entry.Position):Dot(outward)>radius(f.entry.CFrame,f.entry.Size,outward)+2.9,
-  'staging point is inside/touching the auction square')
+ local distance=(point-f.entry.Position):Dot(outward)
+ local edge=radius(f.entry.CFrame,f.entry.Size,outward)
+ assert(distance>edge+2.49,'staging point is inside/touching the auction square')
+ assert(distance<edge+2.51,'staging moved farther than the requested step outside the zone')
  assert(close(point.Y,3),'staging changed standing height')
 end
 
-test('rotated and mirrored entrances stage beyond auction and garage bounds',function()
+test('rotated and mirrored entrances stage just beyond the actual auction rectangle',function()
  for _,yaw in ipairs({0,math.pi/2,math.pi/4,-math.pi/3}) do
   for _,mirrored in ipairs({false,true}) do
    local f=fixture({yaw=yaw,mirrored=mirrored})
@@ -193,12 +242,9 @@ test('rotated and mirrored entrances stage beyond auction and garage bounds',fun
  local centered=fixture({centered=true,yaw=.7});assert(centered.stage());assertOutside(centered)
 end)
 
-test('disabled option and unavailable geometry do not teleport',function()
- for _,options in ipairs({{enabled=false},{noEntry=true,noDestination=true},{badBounds=true}}) do
-  local f=fixture(options);assert(not f.stage());assert(#f.moves==0 and not f.hub.IsPickupPauseStaged())
- end
- local f=fixture();f.rootAvailable(false);assert(not f.stage() and #f.moves==0)
- f=fixture();f.state.PauseAuction=false;assert(not f.stage() and #f.moves==0)
+test('disabled pickup and disabled pause never stage or teleport',function()
+ local f=fixture({enabled=false});assert(not f.stage());assert(#f.moves==0 and not f.hub.IsPickupPauseStaged())
+ f=fixture();f.state.PauseAuction=false;assert(not f.stage() and #f.moves==0 and not f.hub.IsPickupPauseStaged())
 end)
 
 test('manual auction stages with farming off and generic positioning preserves it',function()
@@ -210,12 +256,16 @@ test('manual auction stages with farming off and generic positioning preserves i
  assert(not off.ensure(true));assert(#off.moves==0 and #off.teleports==0)
 end)
 
-test('stale active button is held until a new inactive-to-active opportunity',function()
+test('active and transient inactive-to-active buttons cannot undo a pause stage',function()
  local f=fixture();assert(f.stage())
  for _=1,5 do assert(not f.allowed());assert(f.ensure());assert(not f.ensure(true)) end
  assert(#f.moves==1 and #f.teleports==0)
- f.button.Active=false;assert(not f.allowed())
- f.button.Active=true;assert(f.allowed());assert(f.ensure(true))
+ for _=1,3 do
+  f.button.Active=false;assert(not f.allowed())
+  f.button.Active=true;assert(not f.allowed());assert(not f.ensure(true))
+ end
+ assert(#f.moves==1 and #f.teleports==0,'pause button transition returned to the auction')
+ f.bid(6000,f.other);assert(f.allowed());assert(f.ensure(true))
  assert(#f.teleports==1 and f.teleports[1]==f.garage and not f.hub.IsPickupPauseStaged())
  assert((f.root.Position-f.entry.Position).Magnitude<4)
 end)
@@ -276,6 +326,113 @@ test('mismatched serial cannot stage and closed area retains its captured garage
  f.bid(6000,f.other);assert(f.allowed());assert(f.ensure(true))
  assert(f.teleports[1]==f.garage)
 end)
+test('folder garages can stage from their actual entry without model bounds',function()
+ for _,yaw in ipairs({0,.7}) do
+  local f=fixture({garageClass='Folder',yaw=yaw});assert(f.stage());assertOutside(f)
+ end
+end)
+
+test('failed model bounds do not block an available auction rectangle',function()
+ local f=fixture({badBounds=true,yaw=.6});assert(f.stage());assertOutside(f)
+ assert(not f.hub.PickupPauseStage.pending and #f.moves==1)
+end)
+
+test('folder and model entries use zone extent instead of tiny prompt anchor',function()
+ for _,class in ipairs({'Folder','Model'}) do
+  local f=fixture({entryContainer=class,yaw=.4})
+  assert(f.prompt and f.prompt.Size.X==1)
+  assert(f.stage());assertOutside(f)
+  assert((f.root.Position-f.entry.Position).Magnitude>6,'stopped inside the large zone beside tiny prompt')
+ end
+end)
+
+test('large garage bounds do not send the player far from the entry',function()
+ local f=fixture({giantBounds=true});assert(f.stage());assertOutside(f)
+ assert((f.root.Position-f.entry.Position).Magnitude<8,'full garage extent selected as destination')
+end)
+
+test('missing root remains pending and retries its move without returning to bid',function()
+ local f=fixture({farming=false});f.rootAvailable(false)
+ assert(not f.stage());assert(f.hub.IsPickupPauseStaged() and f.hub.PickupPauseStage.pending)
+ assert(f.ensure() and not f.ensure(true));assert(not f.allowed())
+ assert(not f.hub.RetryPickupPauseStage());assert(#f.moves==0)
+ f.rootAvailable(true);assert(f.hub.RetryPickupPauseStage());assertOutside(f)
+ assert(not f.hub.PickupPauseStage.pending and not f.allowed())
+ for _=1,5 do assert(f.hub.RetryPickupPauseStage()) end
+ assert(#f.moves==1 and #f.teleports==0,'successful retry moved again')
+end)
+
+test('streaming entry geometry is retried while generic and actual bidding stay held',function()
+ local f=fixture({noEntry=true,noDestination=true})
+ assert(not f.stage());assert(f.hub.IsPickupPauseStaged() and f.hub.PickupPauseStage.pending)
+ for _=1,4 do
+  assert(not f.hub.RetryPickupPauseStage());assert(f.ensure());assert(not f.ensure(true));assert(not f.allowed())
+ end
+ assert(#f.moves==0 and #f.teleports==0)
+ f.options.noEntry=false;f.options.noDestination=false
+ assert(f.hub.RetryPickupPauseStage());assertOutside(f)
+ assert(#f.moves==1 and not f.hub.PickupPauseStage.pending)
+end)
+
+test('missing garage context waits for this serial and rejects obsolete requests',function()
+ local f=fixture()
+ f.hub.ActiveAuctionAreaOpen=false;f.hub.ActiveAuctionAreaGarage=nil
+ assert(not f.hub.StagePickupPauseOutside(nil,1))
+ assert(f.hub.IsPickupPauseStaged() and f.hub.PickupPauseStage.pending)
+ assert(not f.hub.RetryPickupPauseStage() and #f.moves==0)
+ f.hub.ActiveAuctionAreaOpen=true;f.hub.ActiveAuctionAreaGarage=f.garage
+ assert(f.hub.RetryPickupPauseStage());assertOutside(f)
+ assert(not f.hub.StagePickupPauseOutside(f.otherGarage,2) and #f.moves==1)
+ local stale=fixture({noEntry=true,noDestination=true});assert(not stale.stage())
+ stale.hub.IndexAuctionSerial=2
+ stale.options.noEntry=false;stale.options.noDestination=false
+ assert(not stale.hub.RetryPickupPauseStage() and #stale.moves==0 and stale.hub.PickupPauseStage==nil)
+end)
+
+test('a newer own winning bid cancels an outbid while stale own acknowledgement does not',function()
+ local f=fixture();f.bid(5000,f.player);assert(f.stage())
+ f.bid(6000,f.other);assert(f.allowed())
+ f.bid(5500,f.player);assert(f.allowed(),'old acknowledgement masked a newer rival bid')
+ f.bid(6500,f.player);assert(not f.allowed(),'current own winning bid did not hold the stage')
+ assert(not f.ensure(true) and #f.moves==1)
+ f.bid(6000,f.other);assert(not f.allowed(),'stale rival bid released the stage again')
+end)
+
+test('completion and explicit cancellation clear pending retries without later movement',function()
+ for _,finish in ipairs({function(f) f.complete() end,function(f) f.hub.ClearPickupPauseStage() end,
+  function(f) f.state.AutoPickupWonItems=false end}) do
+  local f=fixture({noEntry=true,noDestination=true});assert(not f.stage())
+  finish(f);f.options.noEntry=false;f.options.noDestination=false
+  assert(not f.hub.RetryPickupPauseStage() and #f.moves==0 and f.hub.PickupPauseStage==nil)
+ end
+end)
+
+if fixture().startWatcher then
+ test('actual pause watcher retries only the pending move and never resends bid or pause',function()
+  local f=fixture({farming=false,noEntry=true,noDestination=true});f.state.AutoBid=true
+  f.startWatcher();f.advance(.12)
+  local bids,pauses,lost=f.counts()
+  assert(bids==1 and pauses==1 and lost==0,'watcher did not issue exactly one initial bid/pause')
+  assert(f.hub.IsPickupPauseStaged() and f.hub.PickupPauseStage.pending and #f.moves==0)
+  f.button.Active=false;f.advance(.04);f.button.Active=true;f.advance(.04)
+  f.options.noEntry=false;f.options.noDestination=false;f.advance(.08)
+  assertOutside(f);assert(#f.moves==1 and not f.hub.PickupPauseStage.pending)
+  f.advance(.4);bids,pauses,lost=f.counts()
+  assert(bids==1 and pauses==1 and lost==0 and #f.moves==1,'retry rebid, repaused or undid staging')
+ end)
+
+ test('actual watcher clears pending on win and retains the disabled-option Lost Found path',function()
+  local waiting=fixture({farming=false,noEntry=true,noDestination=true});waiting.state.AutoBid=true
+  waiting.startWatcher();waiting.advance(.12);assert(waiting.hub.PickupPauseStage.pending)
+  waiting.complete();waiting.options.noEntry=false;waiting.options.noDestination=false;waiting.advance(.1)
+  assert(waiting.hub.PickupPauseStage==nil and #waiting.moves==0,'completed auction retried an obsolete move')
+  local off=fixture({enabled=false});off.state.AutoBid=true
+  off.startWatcher();off.advance(.2)
+  local bids,pauses,lost=off.counts()
+  assert(bids==1 and pauses==1 and lost==1 and off.hub.PickupPauseStage==nil,'disabled option changed pause behavior')
+ end)
+end
+
 print('PASS '..count..' pickup pause runtime tests')
 '''
 

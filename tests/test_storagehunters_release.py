@@ -1,5 +1,6 @@
 """Compile the protected build and exercise area isolation and bowling timing.
 Run: python tests/test_storagehunters_release.py /path/to/luau /path/to/luau-compile
+Preview: append --decoded /path/to/source.lua to validate an unpackaged candidate.
 Decoded source stays in a temporary directory.
 """
 import base64
@@ -14,6 +15,9 @@ wrapper = (ROOT / 'StorageHunters').read_text()
 raw = base64.b64decode(''.join(re.findall(r'^"([A-Za-z0-9+/=]+)"', wrapper, re.M)))
 key = b'SYNDICATE40'
 source = bytes((b-key[i % len(key)]-(i+1) % 251) % 256 for i, b in enumerate(raw)).decode()
+if len(sys.argv) > 3:
+    assert sys.argv[3] == '--decoded' and len(sys.argv) == 5
+    source = Path(sys.argv[4]).read_text()
 
 
 def block(start, end):
@@ -33,8 +37,9 @@ local State={}
 local FarmingPreferredAuction
 local AreaDropdown
 local AuctionDropdown={SetOptions=function() end,Set=function() end}
-'''+areas+block('local AreaNames = {','\n                                                                \n               ')+refresh+api+r'''
+'''+areas+block('local AreaNames = {','\n                                                                \n               ')+refresh+api+'\n'+block('local fallbackAreas=', '\nlocal areas=')+r'''
 local expected={
+ ['Christmas']={},
  ['Thanksgiving']={"Gobbler's Drop",'Thanksgiving Garage 1','Thanksgiving Garage 2','Thanksgiving Garage 3','Thanksgiving Garage 4'},
  ['Military Base']={'Enforced Barrack','Barrack','Military Tent','Camo Airdrop','Bunker Garage'},
  ['The Mines']={'Mine Bunker','Ore Hopper Depot',"Prospector's Shack",'Twin Drill Rig'},
@@ -48,6 +53,15 @@ local expected={
  ['Cargo Ship']={'Cargo Container','Luxury Cargo Container','Steel Cargo Container','Wooden Cargo Container'},
  ['Cargo Train']={'Train Container 1','Train Container 2','Train Container 3','Train Container 4'},
 }
+for day=1,25 do expected.Christmas[day]='Advent Garage '..day end
+local expectedOrder={'Christmas','Thanksgiving','Military Base','The Mines','Back Alley','Business Bay','Farmyard','Junk Yard','Lucky Beach','Power Plant','Shipyard','Cargo Ship','Cargo Train'}
+local actualAreas=ThisHubInstance.GetFarmAreas()
+assert(#actualAreas==#expectedOrder and #fallbackAreas==#expectedOrder)
+for i,name in ipairs(expectedOrder) do
+ assert(actualAreas[i]==name and fallbackAreas[i]==name,'backend/UI area order: '..name)
+end
+actualAreas[1]='Foreign area'
+assert(ThisHubInstance.GetFarmAreas()[1]=='Christmas','area options must be copied')
 local count=0
 for from, fromList in pairs(expected) do
  for to, toList in pairs(expected) do
@@ -70,8 +84,68 @@ assert(ThisHubInstance.SetFarmAuction('Bunker Garage'))
 assert(ThisHubInstance.SetFarmArea('Thanksgiving'))
 assert(ThisHubInstance.SetFarmArea('Military Base'))
 assert(State.SelectedAuction=='Bunker Garage')
+assert(ThisHubInstance.SetFarmArea('Christmas'))
+for day=1,25 do
+ assert(ThisHubInstance.SetFarmAuction('Advent Garage '..day))
+ assert(State.SelectedAuction=='Advent Garage '..day and FarmingPreferredAuction==State.SelectedAuction)
+end
+for _,name in ipairs({'Advent Garage 0','Advent Garage 26','Advent Garage 09','Thanksgiving Garage 1','Bunker Garage'}) do
+ assert(not ThisHubInstance.SetFarmAuction(name),'foreign/nonexistent Christmas garage: '..name)
+end
+assert(ThisHubInstance.SetFarmAuction('Advent Garage 9'))
+assert(ThisHubInstance.SetFarmArea('Thanksgiving'))
+assert(ThisHubInstance.SetFarmArea('Christmas'))
+assert(State.SelectedAuction=='Advent Garage 9','Christmas selection must survive area changes')
 assert(not ThisHubInstance.SetFarmArea('Unknown'))
-print('PASS area transitions: '..count..'; saved selections and copied options')
+print('PASS area transitions: '..count..'; 25 exact Advent garages, backend/UI order, saved selections and copied options')
+'''
+
+christmas_routing_test = r'''
+local now=10
+local os={clock=function() return now end}
+local task={wait=function() end}
+local ThisHubInstance={IndexSkipUntil={},MinimumBidSkipUntil={}}
+local State={SelectedArea='Christmas',SelectedAuction='Advent Garage 9',Farming=true,AutoCompleteIndex=false,MinimumBidEnabled=false}
+local ninth={Name='Advent Garage 9',available=true,price=9}
+local last={Name='Advent Garage 25',available=true,price=25}
+local foreign={Name='Thanksgiving Garage 4',available=true,price=999999}
+local invalid={Name='Advent Garage 26',available=true,price=999999}
+local garageFolder={GetChildren=function() return {foreign,last,invalid,ninth} end}
+local christmas={GetDescendants=function() return {ninth,last,foreign,invalid} end}
+local worldAreas={FindFirstChild=function(_,name) if name=='Christmas' then return christmas end end}
+local workspace={FindFirstChild=function(_,name) if name=='Areas' then return worldAreas end end}
+local function GetGaragesFolder() return garageFolder end
+local function GetPlayerMoney() return 1000000 end
+local function GetGaragePrice(garage) return garage.price,'cash' end
+local function WasNetWorthRejected() return false end
+ThisHubInstance.GetPlayerAuctionNetWorth=function() return 1000000 end
+ThisHubInstance.IsOwnAuctionDrop=function() return true end
+ThisHubInstance.IsFarmGarageAvailable=function(garage) return garage.available end
+ThisHubInstance.GetGarageAuctionNetWorth=function() return nil end
+ThisHubInstance.CheckAuctionFunds=function(price,kind,cash) return price<=cash end
+'''+block('local AreaAuctions = {', '\n                                                                                      \nThisHubInstance.GetAllowedAreaAuctions')+block('ThisHubInstance.GetAuctionDropName = function(', '\nlocal function GetGarageByNameForArea(')+block('ThisHubInstance.AuctionPriceHistory = {}', '\nThisHubInstance.FormatAuctionOption = function(')+r'''
+local snapshot=ThisHubInstance.ScanFarmAuctions('Christmas',true)
+assert(#snapshot.entries==2,'Christmas scan must ignore foreign names and deduplicate instances')
+for day=1,25 do assert(snapshot.byName['Advent Garage '..day],'missing Advent day '..day) end
+assert(not snapshot.byName[foreign.Name] and not snapshot.byName[invalid.Name])
+local name,garage=ThisHubInstance.FindFarmableAuction('Christmas')
+assert(name=='Advent Garage 9' and garage==ninth,'selected Advent garage must outrank higher-priced alternatives')
+State.SelectedAuction='Advent Garage 25'
+name,garage=ThisHubInstance.FindFarmableAuction('Christmas')
+assert(name=='Advent Garage 25' and garage==last,'changing Advent priority must select its actual instance')
+last.available=false
+assert(ThisHubInstance.FindFarmableAuction('Christmas')==nil,'missing selected garage must respect fallback grace')
+now+=.81
+name,garage=ThisHubInstance.FindFarmableAuction('Christmas')
+assert(name=='Advent Garage 9' and garage==ninth,'fallback must stay within Christmas')
+State.AutoCompleteIndex=true
+ThisHubInstance.IndexSkipUntil[ninth]=now+5
+assert(ThisHubInstance.FindFarmableAuction('Christmas')==nil,'index skip must apply to Advent garages')
+State.AutoCompleteIndex=false
+State.MinimumBidEnabled=true
+ThisHubInstance.MinimumBidSkipUntil[ninth]=now+5
+assert(ThisHubInstance.FindFarmableAuction('Christmas')==nil,'minimum-bid skip must apply to Advent garages')
+print('PASS Christmas scan isolation, all 25 names, selected priority, fallback and existing filter skips')
 '''
 
 bowling = block('local bowlingCorrection', 'local function captureBowlingPacket')
@@ -193,7 +267,7 @@ with tempfile.TemporaryDirectory() as temp:
         path.write_text(content)
         subprocess.run([sys.argv[2], '--null', str(path)], check=True)
     print('PASS compiled protected wrapper, UI, key gate and backend', flush=True)
-    for name, content in [('areas.luau', area_test), ('bowling.luau', bowling_test), ('sampler.luau', sampler_test)]:
+    for name, content in [('areas.luau', area_test), ('christmas-routing.luau', christmas_routing_test), ('bowling.luau', bowling_test), ('sampler.luau', sampler_test)]:
         path = temp/name
         path.write_text(content)
         subprocess.run([sys.argv[1], str(path)], check=True)

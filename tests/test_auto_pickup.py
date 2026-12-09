@@ -23,6 +23,13 @@ else:
 begin = source.index('-- Auto pickup won items:')
 end = source.index('-- End auto pickup won items.', begin)
 core = source[begin:end]
+lost_found_helpers = ''
+if 'local function TeleportToSelectedLostFound(' in source:
+    lost_found_helpers = '\n'.join((
+        source[source.index('local AreaAuctions = {'):source.index('-- Area membership is explicit.')],
+        source[source.index('ThisHubInstance.GetAuctionDropName = function'):source.index('local function GetGarageByNameForArea(')],
+        source[source.index('local function TeleportToSelectedLostFound('):source.index('local function FireAuctionPause(')],
+    ))
 
 harness = r'''
 local vectorMeta={}
@@ -31,7 +38,9 @@ function vectorMeta.__add(a,b) return vector(a.X+b.X,a.Y+b.Y,a.Z+b.Z) end
 function vectorMeta.__sub(a,b) return vector(a.X-b.X,a.Y-b.Y,a.Z-b.Z) end
 function vectorMeta.__index(a,key) if key=='Magnitude' then return math.sqrt(a.X*a.X+a.Y*a.Y+a.Z*a.Z) end end
 local Vector3={new=vector}
-local CFrame={new=function(at) return {Position=at} end}
+local frameMeta={}
+function frameMeta.__add(frame,offset) return setmetatable({Position=frame.Position+offset},frameMeta) end
+local CFrame={new=function(at) return setmetatable({Position=at},frameMeta) end}
 local function typeof(value) return type(value)=='table' and value.ClassName and 'Instance' or type(value) end
 local function signal()
  local result={listeners={}}
@@ -116,11 +125,12 @@ local function fixture(options)
  local root=node('HumanoidRootPart','Part',workspace);root.CFrame=CFrame.new(vector());root.trackMoves=true
  local rootAvailable=true
  local LocalPlayer={Name='TestPlayer',UserId=123}
- local State={Farming=options.farming~=false,AutoPickupWonItems=options.enabled~=false}
+ local State={Farming=options.farming~=false,AutoPickupWonItems=options.enabled~=false,
+  LostFoundUnloader=options.lostFound==true,SelectedArea=options.area or 'Industrial'}
  local RunIds={Farming=1}
  local HubDestroyed=false
  local ThisHubInstance={IndexAuctionSerial=1}
- local actions,repairs,notices,warnings={},{},{},{}
+ local actions,repairs,notices,warnings,visits={},{},{},{},{}
  local fireHook,repairHook
  local pickup=node('AuctionPickupItem','RemoteEvent');pickup.OnClientEvent=signal()
  local AuctionEvents={FindFirstChild=function(_,name) if name=='AuctionPickupItem' then return pickup end end}
@@ -153,10 +163,21 @@ local function fixture(options)
   end
   return model,prompt
  end
+ ThisHubInstance.GetPickupAuctionArea=function() return State.SelectedArea end
+ ThisHubInstance.VisitPickupLostFound=function(garage,area,activeFn)
+  local visit={garage=garage,area=area,at=now};table.insert(visits,visit)
+  task.wait(.6)
+  if not activeFn() then visit.cancelled=true;return false end
+  root.CFrame=CFrame.new(vector(200,0,0));visit.moved=true;visit.finishedAt=now
+  return true
+ end
 '''+core+r'''
+ if options.realLostFound then
+'''+lost_found_helpers+r'''
+ end
  return {hub=ThisHubInstance,state=State,runIds=RunIds,garage=garage,floor=floor,otherGarage=otherGarage,
-  otherFloor=otherFloor,carryables=carryables,root=root,actions=actions,repairs=repairs,moves=moves,
-  notices=notices,warnings=warnings,node=node,item=item,advance=advance,task=task,
+  world=workspace,otherFloor=otherFloor,carryables=carryables,root=root,actions=actions,repairs=repairs,moves=moves,
+  notices=notices,warnings=warnings,visits=visits,node=node,item=item,advance=advance,task=task,
   capture=function() ThisHubInstance.CapturePickupGarage(garage,ThisHubInstance.IndexAuctionSerial) end,
   begin=function(g) ThisHubInstance.BeginWonPickup(g or garage,ThisHubInstance.IndexAuctionSerial) end,
   win=function()
@@ -464,8 +485,138 @@ test('starting Farming rebinds the manual pickup worker during a yielding repair
  assert(#f.repairs==1 and #f.actions==1 and not f.hub.PickupBusy(),'manual pickup was lost or restarted during Farming handoff')
 end)
 
-print('PASS '..count..' actual won-item pickup scenarios')
+test('Lost Found visit starts after every item is collected and holds farming through arrival',function()
+ local f=fixture({lostFound=true,area='Industrial'})
+ local first,firstPrompt=f.item(GUID1,nil,'Collect',nil,20)
+ local second,secondPrompt=f.item(GUID2,nil,'Collect',nil,30)
+ local allowSecond=false
+ f.capture();f.state.SelectedArea='Downtown'
+ f.fire(function(p)
+  if p==firstPrompt then first.Parent=nil
+  else assert(p==secondPrompt);if allowSecond then second.Parent=nil end end
+ end)
+ f.win();f.advance(2)
+ assert(first.Parent==nil and second.Parent and #f.visits==0 and f.hub.PickupBusy(),'visited Lost Found before the last item was collected')
+ allowSecond=true
+ for _=1,100 do if #f.visits>0 then break end;f.advance(.05) end
+ assert(#f.visits==1 and second.Parent==nil and f.hub.PickupBusy(),'did not hold pickup ownership through the post-collection visit')
+ assert(f.visits[1].garage==f.garage and f.visits[1].area=='Industrial','visit used newly selected area rather than the captured auction area')
+ f.advance(.3);assert(f.hub.PickupBusy() and not f.visits[1].moved,'farmer released before the visit finished')
+ f.advance(.5);assert(f.visits[1].moved and not f.hub.PickupBusy(),'post-collection visit did not release farmer after arrival')
+ local moves=#f.moves
+ f.state.AutoPickupWonItems=false;f.hub.CancelWonPickup()
+ f.state.AutoPickupWonItems=true;f.begin();f.advance(1)
+ assert(#f.visits==1 and #f.moves==moves and not f.hub.PickupBusy(),'finished auction revisited Lost Found after toggle cycle')
+end)
+
+test('Lost Found disabled adds no visit after collection',function()
+ local f=fixture();local model=f.item(GUID1,nil,'Collect',nil,20)
+ f.capture();f.fire(function() model.Parent=nil end);f.win();f.advance(3)
+ assert(#f.actions==1 and #f.visits==0 and not f.hub.PickupBusy(),'disabled Lost Found caused an extra trip')
+end)
+
+test('cancelling a yielding Lost Found visit prevents residual teleport and restart',function()
+ local f=fixture({lostFound=true});local model=f.item(GUID1,nil,'Collect',nil,20)
+ f.capture();f.fire(function() model.Parent=nil end);f.win()
+ for _=1,100 do if #f.visits>0 then break end;f.advance(.05) end
+ assert(#f.visits==1 and f.hub.PickupBusy())
+ local moves=#f.moves
+ f.state.AutoPickupWonItems=false;f.hub.CancelWonPickup();f.advance(.8)
+ assert(f.visits[1].cancelled and not f.visits[1].moved and #f.moves==moves and not f.hub.PickupBusy(),'cancelled visit teleported later')
+ f.state.AutoPickupWonItems=true;f.begin();f.advance(1)
+ assert(#f.visits==1 and #f.moves==moves and not f.hub.PickupBusy(),'collected auction restarted after cancelled Lost Found visit')
+end)
+
 '''
+if lost_found_helpers:
+    harness += r'''
+local function areaContainer(f,area)
+ if area=='Cargo Ship' or area=='Cargo Train' then
+  local name=area=='Cargo Ship' and 'CargoShip' or 'CargoTrainStop'
+  return f.world:FindFirstChild(name) or f.node(name,'Model',f.world)
+ end
+ local areas=f.world:FindFirstChild('Areas') or f.node('Areas','Folder',f.world)
+ return areas:FindFirstChild(area) or f.node(area,'Folder',areas)
+end
+local function lostBox(f,area,x,shape)
+ local parent=areaContainer(f,area)
+ if area=='Military Base' then parent=f.node('Interior','Folder',parent) end
+ local box=f.node('Lost and Found Box',shape=='part' and 'Part' or 'Model',parent)
+ local part=box
+ if shape~='part' then part=f.node('Destination','Part',box) end
+ part.CFrame=CFrame.new(vector(x,0,0))
+ if shape=='primary' then box.PrimaryPart=part end
+ if shape=='prompt' then f.node('LostFoundPrompt','ProximityPrompt',part) end
+ return box,part
+end
+
+test('real Lost Found teleport maps normal, military, ship and nearest train boxes in manual mode',function()
+ for _,case in ipairs({{'Farmyard','prompt'},{'Military Base','part'},{'Cargo Ship','primary'},{'Cargo Train','part'}}) do
+  local area,shape=case[1],case[2]
+  local f=fixture({realLostFound=true,lostFound=true,farming=false,area='Back Alley'})
+  lostBox(f,area,20,shape)
+  if area=='Cargo Train' then lostBox(f,area,80,'primary') end
+  local result
+  f.task.spawn(function() result=f.hub.VisitPickupLostFound(f.garage,area,function() return true end) end)
+  f.advance(.3)
+  assert(#f.moves==1 and f.root.Position.X==20 and f.root.Position.Y==3,area..' used the wrong box destination')
+  assert(result==nil,'actual visit returned before arrival settle')
+  f.advance(.4);assert(result==true and #f.moves==1)
+ end
+end)
+
+test('real area resolver captures garage ancestry and resolves detached auction names',function()
+ for _,area in ipairs({'Farmyard','Military Base','Cargo Ship','Cargo Train'}) do
+  local f=fixture({realLostFound=true,area='Back Alley'})
+  local parent=areaContainer(f,area);f.garage.Parent=parent;table.insert(parent.children,f.garage)
+  assert(f.hub.GetPickupAuctionArea(f.garage)==area,area..' ancestry was not resolved')
+ end
+ local f=fixture({realLostFound=true,area='Back Alley'})
+ for _,case in ipairs({{'Barn Garage','Farmyard'},{'Camo Drop 3','Military Base'},{'Gobbler Drop 2','Thanksgiving'}}) do
+  f.garage.Name=case[1];assert(f.hub.GetPickupAuctionArea(f.garage)==case[2],'auction-name fallback selected the wrong area')
+ end
+end)
+
+test('real post-collection helper keeps manual pickup busy and uses captured auction area',function()
+ local f=fixture({realLostFound=true,lostFound=true,farming=false,area='Farmyard'})
+ local parent=areaContainer(f,'Farmyard');f.garage.Parent=parent;table.insert(parent.children,f.garage)
+ lostBox(f,'Farmyard',90,'prompt');lostBox(f,'Back Alley',200,'part')
+ local model=f.item(GUID1,nil,'Collect',nil,20)
+ f.capture();f.state.SelectedArea='Back Alley'
+ f.fire(function() model.Parent=nil end);f.win()
+ for _=1,100 do if f.root.Position.X==90 then break end;f.advance(.05) end
+ assert(model.Parent==nil and f.root.Position.X==90 and f.hub.PickupBusy(),'actual helper did not retain the pickup lock at the captured-area box')
+ f.advance(.3);assert(f.hub.PickupBusy())
+ f.advance(.4);assert(not f.hub.PickupBusy() and f.root.Position.X==90)
+end)
+
+test('real Lost Found retries replication but cancels before a delayed box can cause teleport',function()
+ local ready=fixture({realLostFound=true,lostFound=true,farming=false})
+ local result
+ ready.task.spawn(function() result=ready.hub.VisitPickupLostFound(ready.garage,'Farmyard',function() return true end) end)
+ ready.advance(.2);assert(#ready.moves==0 and result==nil)
+ lostBox(ready,'Farmyard',60,'part');ready.advance(.2)
+ assert(#ready.moves==1 and ready.root.Position.X==60 and result==nil)
+ ready.advance(.6);assert(result==true)
+ for _,mode in ipairs({'cancel','off','destroy'}) do
+  local f=fixture({realLostFound=true,lostFound=true,farming=false});local active=true;local stopped
+  f.task.spawn(function() stopped=f.hub.VisitPickupLostFound(f.garage,'Farmyard',function() return active end) end)
+  f.advance(.2)
+  if mode=='cancel' then active=false elseif mode=='off' then f.state.LostFoundUnloader=false else f.destroy() end
+  lostBox(f,'Farmyard',60,'part');f.advance(2.5)
+  assert(stopped==false and #f.moves==0,mode..' permitted a residual Lost Found teleport')
+ end
+end)
+
+test('real Lost Found unavailable box times out and disabled unloader never moves',function()
+ local f=fixture({realLostFound=true,lostFound=true,farming=false});local result
+ f.task.spawn(function() result=f.hub.VisitPickupLostFound(f.garage,'Farmyard',function() return true end) end)
+ f.advance(2.3);assert(result==false and #f.moves==0 and #f.notices==1,'missing box failed to release the helper')
+ local off=fixture({realLostFound=true,farming=false});lostBox(off,'Farmyard',60,'part')
+ assert(off.hub.VisitPickupLostFound(off.garage,'Farmyard',function() return true end)==false and #off.moves==0)
+end)
+'''
+harness += "\nprint('PASS '..count..' actual won-item pickup scenarios')\n"
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / 'auto_pickup.luau'
     path.write_text(harness)

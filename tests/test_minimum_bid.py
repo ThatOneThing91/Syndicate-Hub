@@ -44,6 +44,8 @@ leave = block('ThisHubInstance.IndexSkipUntil = setmetatable', 'local function F
 wait = block('local function WaitForAuctionFinished(', 'local NetWorthRejectedGarages =')
 route = block('ThisHubInstance.FindFarmableAuction = function', 'ThisHubInstance.FormatAuctionOption =')
 farm = block('local function StartFarming(', '\nlocal function GetMyVehicle(')
+actual_farm_garage = block('local function FarmGarage(', '\nlocal function StartFarming(').replace(
+    'local function FarmGarage(', 'local function ActualFarmGarage(', 1)
 pickup_toggle = block('CreateToggle(FarmingPage, "Auto Pickup Won Items", "AutoPickupWonItems",',
                       '\n\nCreateToggle(')
 
@@ -130,7 +132,7 @@ local function fixture(options)
  local FarmingWaitingGarage=garage
  local FarmingBidRunId=1
  local PauseWatcherStarted=false
- local counts={bids=0,pauses=0,leaves=0,entries=0,position=0}
+ local counts={bids=0,pauses=0,leaves=0,entries=0,position=0,teleports=0}
  local notifications={}
  local enterRecords={}
  local pickupPending
@@ -161,6 +163,9 @@ local function fixture(options)
  function ThisHubInstance.SetToggle(key,value) State[key]=value end
  function ThisHubInstance.SetAutoBid(value) State.AutoBid=value end
  function ThisHubInstance.IsFarmGarageAvailable(g) return not ThisHubInstance.FarmCompletedInstances[g] end
+ function ThisHubInstance.IsOwnAuctionDrop() return true end
+ local function CanAffordGarage() return true end
+ local function TeleportToGarage() counts.teleports+=1;return false end
  function ThisHubInstance.ScanFarmAuctions(area)
   assert(area==State.SelectedArea,'farmer escaped selected area')
   return {entries=options.entries or {}}
@@ -211,13 +216,14 @@ local function fixture(options)
   assert(page==FarmingPage and label=='Auto Pickup Won Items' and key=='AutoPickupWonItems')
   pickupToggle=callback
  end
-'''+core+completion+events+gate+bid+pause+sold_pickup+won_notification+leave+wait+route+farm+pickup_toggle+r'''
+'''+core+completion+events+gate+bid+pause+sold_pickup+won_notification+leave+wait+route+actual_farm_garage+farm+pickup_toggle+r'''
  if options.opening~=nil then
   updateEvent.OnClientEvent:Fire(options.opening,'Starting',nil,options.opening+10,garage)
  end
  return {state=State,hub=ThisHubInstance,garage=garage,outline=outline,container=container,button=bidButton,
   counts=counts,notifications=notifications,records=enterRecords,advance=advance,run=run,task=task,
   bid=StartAutoBidLoop,pause=StartPauseAuctionWatcher,farm=function() StartFarming(1) end,
+  actualEntry=function(g) return ActualFarmGarage(State.SelectedAuction,State.SelectedArea,1,g) end,
   check=function() return ThisHubInstance.CheckAuctionFilters(garage,1) end,
   checkMinimum=function() return ThisHubInstance.CheckMinimumBidAuction(garage,1) end,
   checkIndex=function() return ThisHubInstance.CheckIndexAuction(garage,1) end,
@@ -238,7 +244,7 @@ local function fixture(options)
   ready=function(value) buttonReady=value end,
   pickupBegins=pickupBegins,pickupCaptures=pickupCaptures,
   togglePickup=function(enabled) State.AutoPickupWonItems=enabled;pickupToggle(enabled) end,
-  finishPickup=function() pickupPending=nil end,
+  finishPickup=function() ThisHubInstance.FinishedWonPickup=pickupPending;pickupPending=nil end,
   stop=function() HubDestroyed=true end,
   now=function() return now end}
 end
@@ -881,6 +887,117 @@ do
  f.togglePickup(false)
  assert(not f.hub.PickupBusy() and not f.hub.PendingPickupWinObservation,'actual toggle OFF did not cancel pickup and pending win observation')
  print('PASS actual Auto Pickup toggle starts a late manual win and cancels active work on OFF')
+end
+
+do
+ for _,winnerEvent in ipairs({'sold','pickup'}) do
+  local nextGarage=object('Model','Fallback')
+  local f=fixture({opening=100,pickupEnabled=true,
+   entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}})
+  f.toggle(true,f.garage);f.farm();f.advance(.1);f.close(true)
+  f.advance(2)
+  assert(f.counts.entries==0 and #f.pickupBegins==0 and f.state.Farming,
+   'panel closure entered the next garage before delayed '..winnerEvent)
+  assert(f.actualEntry(nextGarage)=='pickup_pending' and f.counts.teleports==0,
+   'real FarmGarage teleported while the previous result was unresolved')
+  f[winnerEvent]();f.advance(.3)
+  assert(#f.pickupBegins==1 and f.counts.entries==0,'delayed own win did not retain the handoff for collection')
+  assert(f.actualEntry(nextGarage)=='pickup_pending' and f.counts.teleports==0,
+   'real FarmGarage teleported during collection')
+  f.hub.FinishedWonPickup={garage=f.garage,serial=f.hub.IndexAuctionSerial}
+  f.advance(.3)
+  assert(f.counts.entries==0 and f.actualEntry(nextGarage)=='pickup_pending',
+   'finished item record released farming while the pickup worker still owned its follow-up visit')
+  f.finishPickup();f.advance(.3)
+  assert(f.counts.entries==1 and f.records[1].garage==nextGarage,'collection completion did not release next-garage farming')
+ end
+ print('PASS delayed own-win signals hold both farm selection and real entry teleport until pickup finishes')
+end
+
+do
+ local nextGarage=object('Model','Fallback')
+ local f=fixture({opening=100,pickupEnabled=true,
+  entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}})
+ f.toggle(true,f.garage);f.farm();f.advance(.1);f.close(true)
+ f.garage.Parent=nil;f.advance(1)
+ assert(f.counts.entries==0 and f.actualEntry(nextGarage)=='pickup_pending' and f.counts.teleports==0,
+  'garage removal was treated as a loss before the delayed own-win result')
+ f.sold();f.advance(.2)
+ assert(#f.pickupBegins==1 and f.counts.entries==0,'removed garage lost its delayed own-win handoff')
+ f.finishPickup();f.advance(.3)
+ assert(f.counts.entries==1,'completed removed-garage pickup did not release farming')
+ print('PASS garage removal cannot release a pending win while captured items may still exist')
+end
+
+do
+ local nextGarage=object('Model','Fallback')
+ local f=fixture({opening=100,pickupEnabled=true,
+  entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}})
+ f.toggle(true,f.garage);f.farm();f.advance(.1)
+ f.chat(object('Model','Auctioneer'),'Sold to OtherPlayer','Chat')
+ f.advance(.2)
+ assert(f.counts.entries==0 and f.rawOpen(),'other winner made farming leave a still-visible countdown')
+ f.close(true);f.advance(1.3)
+ assert(f.counts.entries==1 and #f.pickupBegins==0,'confirmed loss did not release farming')
+ local direct=fixture({opening=100,pickupEnabled=true})
+ direct.toggle(true,direct.garage);direct.close(true)
+ direct.chat(object('Model','Auctioneer'),'Sold to OtherPlayer','Chat')
+ assert(direct.actualEntry(nextGarage)=='start_failed' and direct.counts.teleports==1,
+  'real FarmGarage remained blocked after a proven loss')
+ print('PASS strict other-winner loss releases the handoff only after the countdown closes')
+end
+
+do
+ local nextGarage=object('Model','Fallback')
+ local f=fixture({opening=99,pickupEnabled=true,
+  entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}})
+ f.toggle(true,f.garage);f.farm();f.advance(2)
+ assert(f.counts.leaves==1 and f.counts.entries==1 and #f.pickupBegins==0,
+  'minimum-bid skip was stranded by the pickup result guard')
+ local missing=fixture({opening=100,pickupEnabled=true,
+  entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}})
+ missing.toggle(true,missing.garage);missing.farm();missing.advance(.1);missing.close(true)
+ missing.advance(9)
+ assert(not missing.state.Farming and missing.counts.entries==0 and #missing.notifications==1,
+  'missing result guessed a loss or waited indefinitely instead of pausing farming')
+ assert(missing.counts.teleports==0 and not missing.state.AutoBid)
+ print('PASS confirmed filter skip continues and missing result pauses without next-garage movement')
+end
+
+do
+ local nextGarage=object('Model','Fallback')
+ local f=fixture({opening=100,pickupEnabled=false,
+  entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}})
+ f.farm();f.advance(.1);f.close(true);f.advance(1.3)
+ assert(f.counts.entries==1,'pickup OFF changed the legacy closed-auction handoff')
+ local off=fixture({opening=100,pickupEnabled=true,
+  entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}})
+ off.toggle(true,off.garage);off.farm();off.advance(.1);off.close(true);off.advance(.3)
+ assert(off.counts.entries==0)
+ off.togglePickup(false);off.advance(1.3)
+ assert(off.counts.entries==1 and not off.hub.PickupHandoff,'toggle OFF did not release an unresolved handoff')
+ print('PASS disabled pickup retains the original handoff and disabling releases a pending result')
+end
+
+do
+ local nextGarage=object('Model','Fallback')
+ local f=fixture({opening=100,pickupEnabled=true})
+ f.toggle(true,f.garage);f.sold();f.close(false)
+ assert(f.hub.HasCompletedAuction() and #f.pickupBegins==1 and f.hub.PickupBusy())
+ local serial=f.hub.IndexAuctionSerial
+ f.state.Farming=false;f.hub.CancelWonPickup()
+ assert(not f.hub.PickupBusy(),'fixture did not cancel the first pickup job')
+ f.state.Farming=true
+ assert(f.actualEntry(nextGarage)=='pickup_pending' and f.counts.teleports==0,
+  'resuming farming escaped the uncollected won garage')
+ assert(#f.pickupBegins==2 and f.pickupBegins[2].garage==f.garage and f.pickupBegins[2].serial==serial,
+  'resuming farming did not recreate exactly the cancelled garage pickup')
+ assert(f.actualEntry(nextGarage)=='pickup_pending' and #f.pickupBegins==2,
+  'repeated farm transition checks duplicated the resumed pickup job')
+ f.finishPickup()
+ assert(f.actualEntry(nextGarage)=='start_failed' and f.counts.teleports==1 and #f.pickupBegins==2,
+  'finished pickup was restarted or continued blocking the next garage')
+ print('PASS farming restart resumes a cancelled won-garage pickup once and never restarts finished pickup')
 end
 '''
 
