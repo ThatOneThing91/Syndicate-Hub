@@ -101,27 +101,90 @@ local CFrame={new=function(at,toward)
 end}
 local function typeof(value) return type(value)=='table' and value.ClassName and 'Instance' or type(value) end
 local function close(a,b) return math.abs(a-b)<.00001 end
+local function signal()
+ local listeners={}
+ local result={}
+ function result:Connect(callback)
+  local connection={Connected=true}
+  listeners[connection]=callback
+  function connection:Disconnect() self.Connected=false;listeners[self]=nil end
+  return connection
+ end
+ function result:Fire(...)
+  local pending={}
+  for connection,callback in pairs(listeners) do pending[#pending+1]={connection,callback} end
+  for _,entry in ipairs(pending) do if entry[1].Connected then entry[2](...) end end
+ end
+ function result:Count()
+  local count=0;for _ in pairs(listeners) do count+=1 end;return count
+ end
+ return result
+end
 local function fixture(options)
  options=options or {}
  local methods={}
  local moves={}
+ local nodes={}
  local uiScans,uiLookups=0,0
  local nodeMeta={__index=function(self,key)
   if key=='Position' then return self._cf and self._cf.Position or vector() end
   if key=='CFrame' then return self._cf end
+  if key=='Text' then return rawget(self,'_text') end
   return methods[key]
  end,__newindex=function(self,key,value)
   if key=='CFrame' then rawset(self,'_cf',value);if self.trackMoves then table.insert(moves,value.Position) end
+  elseif key=='Text' then
+   local previous=rawget(self,'_text');rawset(self,'_text',value)
+   local changed=self.propertySignals.Text
+   if previous~=value and changed then changed:Fire() end
   else rawset(self,key,value) end
  end}
  local function node(name,class,parent)
-  local result=setmetatable({Name=name,ClassName=class,Parent=parent,children={}},nodeMeta)
+  local result=setmetatable({Name=name,ClassName=class,Parent=parent,children={},propertySignals={},
+   DescendantAdded=signal(),DescendantRemoving=signal()},nodeMeta)
+  nodes[#nodes+1]=result
   if parent and parent.children then table.insert(parent.children,result) end
+  local cursor=parent
+  while cursor do cursor.DescendantAdded:Fire(result);cursor=cursor.Parent end
   return result
+ end
+ local function reparent(object,parent)
+  local members={object}
+  local function visit(container)
+   for _,child in ipairs(container.children) do if child.Parent==container then
+    members[#members+1]=child;visit(child)
+   end end
+  end
+  visit(object)
+  local cursor=object.Parent
+  while cursor do
+   for _,member in ipairs(members) do cursor.DescendantRemoving:Fire(member) end
+   cursor=cursor.Parent
+  end
+  object.Parent=parent
+  if parent and not table.find(parent.children,object) then table.insert(parent.children,object) end
+  cursor=parent
+  while cursor do
+   for _,member in ipairs(members) do cursor.DescendantAdded:Fire(member) end
+   cursor=cursor.Parent
+  end
+ end
+ local function uiConnections()
+  local count=0
+  for _,object in ipairs(nodes) do
+   count+=object.DescendantAdded:Count()+object.DescendantRemoving:Count()
+   for _,changed in pairs(object.propertySignals) do count+=changed:Count() end
+  end
+  return count
+ end
+ function methods:GetPropertyChangedSignal(property)
+  if not self.propertySignals[property] then self.propertySignals[property]=signal() end
+  return self.propertySignals[property]
  end
  function methods:IsA(class)
   return self.ClassName==class or class=='BasePart' and self.ClassName=='Part'
-   or class=='GuiObject' and (self.ClassName=='Frame' or self.ClassName=='TextLabel' or self.ClassName=='TextButton')
+   or class=='GuiObject' and (self.ClassName=='Frame' or self.ClassName=='TextLabel'
+    or self.ClassName=='TextButton' or self.ClassName=='TextBox')
  end
  function methods:FindFirstChild(name,recursive)
   if (self.ClassName=='Player' and name=='PlayerGui')
@@ -288,6 +351,7 @@ local function fixture(options)
   rootAvailable=function(value) currentRoot=value and root or nil end,
   open=function(value) open=value end,
   advance=advance,startWatcher=StartPauseAuctionWatcher,controller=controller,pausePanel=pausePanel,
+  newNode=node,reparent=reparent,playerGui=playerGui,
   pauseLabel=pauseLabel,bidding=bidding,notices=notices,
   counts=function() return bidCount,pauseCount,lostFoundCount end,
   hasToggle=function(key) return callbacks[key]~=nil end,
@@ -297,7 +361,8 @@ local function fixture(options)
   end,
   metrics=function() return {scans=uiScans,lookups=uiLookups,spawned=spawned,resumes=resumes,
    queued=#jobs,maxQueued=maxQueued,auctionReads=auctionReads,running=PauseWatcherStarted,
-   lostFoundStarts=lostFoundStarts,pickupEnables=pickupEnables,pickupCancels=pickupCancels} end,
+   lostFoundStarts=lostFoundStarts,pickupEnables=pickupEnables,pickupCancels=pickupCancels,
+   uiConnections=uiConnections()} end,
  }
 end
 local count=0
@@ -986,6 +1051,101 @@ if fixture().hasToggle('AutoPickupWonItems') then
   assert(not f.hub.PickupPauseObservation and not f.hub.PickupPauseStage and not f.hub.PauseLostFoundVisit)
  end)
 end
+
+test('a cached hidden pause heading eliminates repeated full GUI scans',function()
+ local f=fixture({farming=false,pauseToggle=false,paused=false});f.open(false)
+ for index=1,1000 do
+  local label=f.newNode('Unrelated'..index,'TextLabel',f.controller)
+  label.Text='Coins: '..index;label.Visible=true
+ end
+ f.startWatcher();f.advance(.1)
+ local first=f.metrics()
+ assert(first.scans==1 and first.uiConnections==1003,'initial pause index did not bind exactly once')
+ f.advance(8)
+ local later=f.metrics()
+ assert(later.scans==1,'hidden pause heading caused repeated GUI enumeration')
+ assert(later.uiConnections==first.uiConnections,'idle observer accumulated listeners')
+ assert(#f.moves==0 and not f.hub.IsPickupAuctionPaused())
+ f.pausePanel.Visible=true;f.advance(.04)
+ assertOutside(f);assert(f.hub.IsPickupPauseStaged())
+ assert(f.metrics().scans==1,'revealing a cached heading caused another full scan')
+end)
+
+test('text events detect a manual pause in an existing heading without rescanning',function()
+ local f=fixture({farming=false,pauseToggle=false,paused=true});f.open(false)
+ f.pauseLabel.Text='Waiting for auction'
+ f.startWatcher();f.advance(.1)
+ assert(f.metrics().scans==1 and #f.moves==0)
+ f.pauseLabel.Text='<b>  Auction   Paused </b>';f.advance(.04)
+ assertOutside(f);assert(f.hub.IsPickupPauseStaged())
+ f.pauseLabel.Text='Auction resuming';f.advance(.04)
+ assert(not f.hub.HasPauseDestination() and not f.hub.IsPickupAuctionPaused())
+ assert(f.metrics().scans==1,'changing heading text re-enumerated the GUI')
+end)
+
+test('late parented text and reparented subtrees update the pause index immediately',function()
+ local f=fixture({farming=false,pauseToggle=false,paused=false});f.open(false)
+ f.reparent(f.pausePanel,nil);f.startWatcher();f.advance(.1)
+ assert(f.metrics().scans==1 and f.metrics().uiConnections==2)
+ local panel=f.newNode('LaterPause','Frame',f.controller);panel.Visible=true
+ local label=f.newNode('LateTitle','TextButton',panel);label.Visible=true
+ -- A real UI can assign Text after Parent, after DescendantAdded has fired.
+ label.Text='AUCTION PAUSED';f.advance(.04)
+ assertOutside(f);assert(f.hub.HasPauseDestination() and f.metrics().scans==1)
+ f.reparent(panel,nil);f.advance(.04)
+ assert(not f.hub.HasPauseDestination() and f.metrics().uiConnections==2)
+ assert(label:GetPropertyChangedSignal('Text'):Count()==0,'removed subtree retained a text connection')
+ f.reparent(panel,f.controller);f.advance(.04)
+ assert(f.hub.HasPauseDestination() and f.metrics().scans==1)
+ assert(f.metrics().uiConnections==3,'reparenting duplicated a text connection')
+end)
+
+test('replacement game controllers retire old listeners and index the new GUI once',function()
+ local f=fixture({farming=false,pauseToggle=false,paused=false});f.open(false)
+ f.startWatcher();f.advance(.1);assert(f.metrics().scans==1)
+ local old=f.controller
+ f.reparent(old,nil)
+ local controller=f.newNode('UIControllerGui','ScreenGui',f.playerGui);controller.Enabled=true
+ local panel=f.newNode('NewPauseSibling','Frame',controller);panel.Visible=true
+ local label=f.newNode('NewHeading','TextBox',panel);label.Visible=true;label.Text='AUCTION PAUSED'
+ f.advance(.04)
+ assertOutside(f);assert(f.hub.HasPauseDestination() and f.metrics().scans==2)
+ assert(old.DescendantAdded:Count()==0 and old.DescendantRemoving:Count()==0)
+ assert(f.pauseLabel:GetPropertyChangedSignal('Text'):Count()==0,'old controller still owns a text listener')
+ assert(f.metrics().uiConnections==3,'replacement left listeners attached to the old GUI')
+ controller.Enabled=false;f.advance(.04)
+ assert(not f.hub.HasPauseDestination() and f.metrics().scans==2)
+ controller.Enabled=true;f.advance(.04);assert(f.hub.HasPauseDestination())
+end)
+
+test('missing game GUI and disabled consumers leave no pause index listeners',function()
+ local f=fixture({farming=false,pauseToggle=false,paused=false});f.open(false)
+ f.startWatcher();f.advance(.1);assert(f.metrics().uiConnections==3)
+ f.reparent(f.controller,nil);f.advance(.04)
+ assert(f.metrics().uiConnections==0 and f.metrics().scans==1)
+ f.reparent(f.controller,f.playerGui);f.advance(.04)
+ assert(f.metrics().uiConnections==3 and f.metrics().scans==2)
+ f.toggle('AutoPickupWonItems',false);f.advance(.04)
+ assert(f.metrics().uiConnections==0 and f.metrics().scans==2)
+ for _=1,5 do
+  f.toggle('AutoPickupWonItems',true);f.advance(.04)
+  assert(f.metrics().uiConnections==3,'reenabling stacked pause listeners')
+  f.toggle('AutoPickupWonItems',false);f.advance(.04)
+  assert(f.metrics().uiConnections==0,'disabled pause observer retained listeners')
+ end
+ f.toggle('AutoPickupWonItems',true);f.advance(.04)
+ f.destroy();f.advance(.04)
+ assert(f.metrics().uiConnections==0,'destroyed pause observer retained listeners')
+end)
+
+test('explicit pause observer teardown releases listeners without waiting for a worker',function()
+ local f=fixture({farming=false,pauseToggle=false,paused=false})
+ assert(not f.hub.IsPickupAuctionPaused() and f.metrics().uiConnections==3)
+ f.hub.StopPickupPauseObserver()
+ assert(f.metrics().uiConnections==0)
+ f.hub.StopPickupPauseObserver()
+ assert(f.metrics().uiConnections==0,'repeated teardown must be idempotent')
+end)
 
 print('PASS '..count..' pickup pause runtime tests')
 '''
