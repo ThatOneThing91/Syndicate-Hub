@@ -4,7 +4,7 @@ python tests/test_phone_performance_ui.py /path/to/luau [protected-build]
 python tests/test_phone_performance_ui.py /path/to/luau --decoded /path/to/source.lua
 
 Roblox objects and scheduling are mocked; the mode controls, animation gate,
-preview cleanup, layout, grading scheduler and Thanksgiving demand worker
+preview cleanup, layout, grading scheduler and page navigation
 are extracted from the candidate rather than reimplemented in the tests.
 """
 import base64
@@ -42,8 +42,9 @@ captions = block(" local function refreshFilterCaptions()", "\n local function n
 layout = block(" layoutFilter=function(width)", "\n table.insert(resizeHooks,layoutFilter)")
 preview_due = block(" local reading=false\n local inventoryReadAt, inventoryReadRevision", "\n local function readInventorySnapshot")
 grading = block("  local lastGradingDisplayAt=", "\n end\n\n if isQuickSell then\n  section(target,'QUICK SELL HELPERS')")
-legacy_demand = block("    ThisHubInstance.NeedsThanksgivingTarget = function()", "\n    local function CopyList")
-thanksgiving = block(" local function thanksgivingTargetNeeded()", "\n section(event,'PARADE FLOAT')")
+navigation = block("local function choose(name)", "\nlocal function section(p,text)")
+page_calls = re.findall(r"^\s*local \w+=page\('[^']*','[^']*'\)", source, re.M)
+page_calls = "\n".join(re.sub(r"^\s*local \w+=", "", call) for call in page_calls)
 
 signal_mock = r'''
 local function signal()
@@ -311,48 +312,49 @@ gui.Parent=nil;tick(8);assert(coroutine.status(worker)=='dead')
 print('PASS grading control remains synchronized while cosmetic snapshots are gated')
 '''
 
-harnesses["thanksgiving-demand"] = r'''
-local ThisHubInstance={}
-local QuickSell={AutoInventory=false,AutoRate=false}
-local Gui={Enabled=false}
-local Main={Visible=true}
-local TestsPage={Visible=true}
-''' + legacy_demand + r'''
-assert(not ThisHubInstance.NeedsThanksgivingTarget())
-Gui.Enabled=true;assert(ThisHubInstance.NeedsThanksgivingTarget())
-TestsPage.Visible=false;assert(not ThisHubInstance.NeedsThanksgivingTarget())
-for _,key in ipairs({'AutoInventory','AutoRate','Selling'}) do
- QuickSell[key]=true;assert(ThisHubInstance.NeedsThanksgivingTarget());QuickSell[key]=false
+harnesses["page-navigation"] = signal_mock + dimension_mock + r'''
+local tabs,rows={},{}
+local nav,body={},{}
+local accent,muted='purple','gray'
+local title,search={},{}
+local active='Account'
+local navCollapsed=false
+local UDim={new=function(scale,offset) return {Scale=scale,Offset=offset} end}
+local Enum={TextXAlignment={Left='Left'},AutomaticSize={Y='Y'},SortOrder={LayoutOrder='LayoutOrder'}}
+local function make(_,props,host)
+ local object=table.clone(props)
+ object.Parent=host
+ for _,name in ipairs({'MouseEnter','MouseLeave','SelectionGained','SelectionLost','Activated'}) do
+  object[name]=signal()
+ end
+ return object
 end
-local Backend=ThisHubInstance
-local event={Visible=false}
-local root={Visible=false}
-local gui={Parent=true,Enabled=true}
-local autoFeed=false
-local now=0
-local os={clock=function() return now end}
-local worker
-local task={spawn=function(fn) worker=coroutine.create(fn) end,wait=coroutine.yield}
-local reads=0
-local function refreshThanksgivingTarget() reads+=1 end
-''' + thanksgiving + r'''
-local function tick(at)
- now=at;local ok,delay=coroutine.resume(worker);assert(ok,delay);return delay
+local function button(host,text,props) local result=make('TextButton',props,host);result.Text=text;return result end
+local function label(host,text,props) local result=make('TextLabel',props,host);result.Text=text;return result end
+local function frame(host,props) return make('Frame',props,host) end
+local function tint(object,property) object[property]=accent;return object end
+local function connect(event,callback) return event:Connect(callback) end
+local function drawNavIcon() return {} end
+local function paintTab(tab,selected) tab.selected=selected end
+local function revealTab(tab) tab.revealed=true end
+''' + navigation + "\n" + page_calls + r'''
+local expected={'Account','Farming','Shop','Plot','Quick Sell','Grading','Misc.','Carnival','Testing','Appearance','Settings'}
+assert(not tabs.Event and #expected==tabOrder,'retired page must not leave a navigation entry')
+for index,name in ipairs(expected) do
+ local tab=tabs[name]
+ assert(tab and tab.button.LayoutOrder==index,'remaining page order: '..name)
+ if index>1 then assert(tab.button.NextSelectionUp==tabs[expected[index-1]].button,'previous-page link: '..name) end
+ if index<#expected then assert(tab.button.NextSelectionDown==tabs[expected[index+1]].button,'next-page link: '..name) end
+ tab.button.Activated:Fire()
+ assert(active==name and title.Text==name and search.Text=='','activation must select '..name)
+ for candidate,entry in pairs(tabs) do
+  assert(entry.page.Visible==(candidate==name) and entry.selected==(candidate==name),'single visible page after '..name)
+ end
+ tab.button.SelectionGained:Fire()
+ assert(tab.revealed,'controller focus must reveal '..name)
 end
-for i=0,10 do assert(tick(i)==1) end
-assert(reads==0,'OFF and minimized must not poll inventory for Thanksgiving')
-root.Visible=true;event.Visible=true;tick(11);assert(reads==1)
-tick(18);assert(reads==1);tick(19);assert(reads==2,'visible refresh cadence must remain bounded')
-root.Visible=false;tick(20);assert(reads==2)
-autoFeed=true;tick(21);assert(reads==3,'auto feed must retain background refresh')
-autoFeed=false;tick(22)
-QuickSell.AutoRate=true;tick(23);assert(reads==4,'legacy active Quick Sell must retain target protection')
-QuickSell.AutoRate=false;tick(24)
-Backend.NeedsThanksgivingTarget=function() error('Backend unavailable') end
-assert(not thanksgivingTargetNeeded(),'a missing backend demand read must fail closed')
-tick(25);assert(reads==4)
-gui.Parent=nil;tick(26);assert(coroutine.status(worker)=='dead')
-print('PASS idle Thanksgiving request suppression and visible/feed/legacy-sell demand')
+assert(tabs['Misc.'].button.NextSelectionDown==tabs.Carnival.button,'controller navigation must cross the removed page')
+print('PASS remaining page activation and controller navigation across the retired Event page')
 '''
 
 with tempfile.TemporaryDirectory(prefix="syndicate_performance_ui_") as temp:

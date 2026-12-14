@@ -741,9 +741,21 @@ test('real area resolver captures garage ancestry and resolves detached auction 
   assert(f.hub.GetPickupAuctionArea(f.garage)==area,area..' ancestry was not resolved')
  end
  local f=fixture({realLostFound=true,area='Back Alley'})
- for _,case in ipairs({{'Barn Garage','Farmyard'},{'Camo Drop 3','Military Base'},{'Gobbler Drop 2','Thanksgiving'}}) do
+ for _,case in ipairs({{'Barn Garage','Farmyard'},{'Camo Drop 3','Military Base'}}) do
   f.garage.Name=case[1];assert(f.hub.GetPickupAuctionArea(f.garage)==case[2],'auction-name fallback selected the wrong area')
  end
+end)
+
+test('retired Thanksgiving names retain the existing unknown-area fallback',function()
+ local f=fixture({realLostFound=true,area='Back Alley'})
+ for _,name in ipairs({"Gobbler's Drop",'Gobbler Drop 2','Thanksgiving Garage 4'}) do
+  f.garage.Name=name
+  assert(f.hub.GetPickupAuctionArea(f.garage)=='Back Alley','retired name resolved to a removed farming area')
+ end
+ f.garage.Parent=areaContainer(f,'Thanksgiving')
+ assert(f.hub.GetPickupAuctionArea(f.garage)=='Back Alley','retired ancestry resolved to a removed farming area')
+ f.state.SelectedArea='Farmyard'
+ assert(f.hub.GetPickupAuctionArea(f.garage)=='Farmyard','unknown-area fallback stopped following the selection')
 end)
 
 test('real post-collection helper keeps manual pickup busy and uses captured auction area',function()

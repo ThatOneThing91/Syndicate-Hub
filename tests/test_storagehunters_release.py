@@ -40,7 +40,6 @@ local AuctionDropdown={SetOptions=function() end,Set=function() end}
 '''+areas+block('local AreaNames = {','\n                                                                \n               ')+refresh+api+'\n'+block('local fallbackAreas=', '\nlocal areas=')+r'''
 local expected={
  ['Christmas']={},
- ['Thanksgiving']={"Gobbler's Drop",'Thanksgiving Garage 1','Thanksgiving Garage 2','Thanksgiving Garage 3','Thanksgiving Garage 4'},
  ['Military Base']={'Enforced Barrack','Barrack','Military Tent','Camo Airdrop','Bunker Garage'},
  ['The Mines']={'Mine Bunker','Ore Hopper Depot',"Prospector's Shack",'Twin Drill Rig'},
  ['Back Alley']={'Camo Shop Front','Shop Front'},
@@ -54,7 +53,7 @@ local expected={
  ['Cargo Train']={'Train Container 1','Train Container 2','Train Container 3','Train Container 4'},
 }
 for day=1,25 do expected.Christmas[day]='Advent Garage '..day end
-local expectedOrder={'Christmas','Thanksgiving','Military Base','The Mines','Back Alley','Business Bay','Farmyard','Junk Yard','Lucky Beach','Power Plant','Shipyard','Cargo Ship','Cargo Train'}
+local expectedOrder={'Christmas','Military Base','The Mines','Back Alley','Business Bay','Farmyard','Junk Yard','Lucky Beach','Power Plant','Shipyard','Cargo Ship','Cargo Train'}
 local actualAreas=ThisHubInstance.GetFarmAreas()
 assert(#actualAreas==#expectedOrder and #fallbackAreas==#expectedOrder)
 for i,name in ipairs(expectedOrder) do
@@ -81,7 +80,7 @@ for from, fromList in pairs(expected) do
 end
 assert(ThisHubInstance.SetFarmArea('Military Base'))
 assert(ThisHubInstance.SetFarmAuction('Bunker Garage'))
-assert(ThisHubInstance.SetFarmArea('Thanksgiving'))
+assert(ThisHubInstance.SetFarmArea('The Mines'))
 assert(ThisHubInstance.SetFarmArea('Military Base'))
 assert(State.SelectedAuction=='Bunker Garage')
 assert(ThisHubInstance.SetFarmArea('Christmas'))
@@ -93,11 +92,23 @@ for _,name in ipairs({'Advent Garage 0','Advent Garage 26','Advent Garage 09','T
  assert(not ThisHubInstance.SetFarmAuction(name),'foreign/nonexistent Christmas garage: '..name)
 end
 assert(ThisHubInstance.SetFarmAuction('Advent Garage 9'))
-assert(ThisHubInstance.SetFarmArea('Thanksgiving'))
+assert(ThisHubInstance.SetFarmArea('Military Base'))
 assert(ThisHubInstance.SetFarmArea('Christmas'))
 assert(State.SelectedAuction=='Advent Garage 9','Christmas selection must survive area changes')
+assert(not ThisHubInstance.SetFarmArea('Thanksgiving'))
+assert(State.SelectedArea=='Christmas' and State.SelectedAuction=='Advent Garage 9','retired area changed the saved selection')
+assert(#ThisHubInstance.GetFarmAuctions('Thanksgiving')==0,'retired area still has auction options')
+local retired={"Gobbler's Drop",'Thanksgiving Garage 1','Thanksgiving Garage 2','Thanksgiving Garage 3','Thanksgiving Garage 4'}
+for _,area in ipairs(expectedOrder) do
+ assert(ThisHubInstance.SetFarmArea(area))
+ local selected=State.SelectedAuction
+ for _,name in ipairs(retired) do
+  assert(not ThisHubInstance.SetFarmAuction(name),'retired auction selectable in '..area..': '..name)
+  assert(State.SelectedAuction==selected,'invalid auction changed the saved selection')
+ end
+end
 assert(not ThisHubInstance.SetFarmArea('Unknown'))
-print('PASS area transitions: '..count..'; 25 exact Advent garages, backend/UI order, saved selections and copied options')
+print('PASS area transitions: '..count..'; 25 exact Advent garages, backend/UI order, saved selections, copied options and retired-area rejection')
 '''
 
 christmas_routing_test = r'''

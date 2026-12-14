@@ -107,7 +107,7 @@ local function make()
  local FarmingPreferredAuction
  local FarmingCurrentGarage,FarmingWaitingGarage,FarmingBidGarage,FarmingBidRunId,PendingGarageEntry
  local RunIds={Farming=1}
- local State={Farming=true,SelectedArea='Thanksgiving',SelectedAuction="Gobbler's Drop",AutoCompleteIndex=false,AutoBid=false}
+ local State={Farming=true,SelectedArea='Military Base',SelectedAuction='Camo Airdrop',AutoCompleteIndex=false,AutoBid=false}
  local AuctionDropdown={SetOptions=function() end,Set=function() end}
  local function GetRoot() return root end
  local function GetPlayerMoney() return 1000000000 end
@@ -152,7 +152,7 @@ local function make()
   waitHook=function(fn) waitHook=fn end,fireHook=function(fn) fireHook=fn end,affordHook=function(fn) affordHook=fn end,
   open=function() auctionOpen=true end,
   run=function(garage,area,name)
-   area=area or 'Thanksgiving';name=name or "Gobbler's Drop"
+   area=area or 'Military Base';name=name or 'Camo Airdrop'
    State.SelectedArea=area;State.SelectedAuction=name
    return FarmGarage(name,area,1,garage)
   end,
@@ -163,24 +163,23 @@ end
 local tests=0
 local function test(name,fn) fn();tests+=1;print('PASS '..name) end
 
-test('canonical names and area boundaries cover Gobbler and Camo aliases',function()
+test('canonical Camo aliases retain area boundaries and Gobbler aliases are retired',function()
  local e=make();local h=e.hub
  for _,name in ipairs({"Gobbler's Drop",'GOBBLER DROP - owner','Gobbler Holiday Drop'}) do
-  local canonical,area=h.GetAuctionDropName(name)
-  assert(canonical=="Gobbler's Drop" and area=='Thanksgiving')
-  assert(h.GetAuctionNameForArea('Thanksgiving',name)==canonical)
-  assert(h.GetAuctionNameForArea('Military Base',name)==nil)
+  assert(h.GetAuctionDropName(name)==nil,'retired Gobbler alias is still recognized')
  end
  for _,name in ipairs({'Camo Airdrop','CAMO SUPPLY DROP','Camo Drop - owner'}) do
   local canonical,area=h.GetAuctionDropName(name)
   assert(canonical=='Camo Airdrop' and area=='Military Base')
+  assert(h.GetAuctionNameForArea('Military Base',name)==canonical)
+  assert(h.GetAuctionNameForArea('Back Alley',name)==nil)
   assert(h.GetAuctionNameForArea('Thanksgiving',name)==nil)
  end
  assert(h.GetAuctionDropName(nil)==nil and h.GetAuctionDropName('Camo Shop Front')==nil)
  assert(h.GetAuctionNameForArea('Back Alley','Camo Shop Front')=='Camo Shop Front')
 end)
 test('ID ownership is authoritative; names only fill an absent ID',function()
- for _,name in ipairs({"Gobbler's Drop",'Camo Drop'}) do
+ for _,name in ipairs({'Camo Airdrop','Camo Drop'}) do
   local e=make();local h=e.hub
   local own=e.add(name,12345,nil,'landed','SomeoneElse')
   assert(h.IsOwnAuctionDrop(own) and h.IsOwnCamoAirdrop(own))
@@ -192,10 +191,10 @@ test('ID ownership is authoritative; names only fill an absent ID',function()
   own.attributes.AirdropOwnerName=nil;assert(not h.IsOwnAuctionDrop(own),'unidentified drop accepted')
   own.Parent=nil;assert(not h.IsOwnAuctionDrop(own))
  end
- local e=make();assert(e.hub.IsOwnAuctionDrop(e.add('Thanksgiving Garage 4',999)))
+ local e=make();assert(e.hub.IsOwnAuctionDrop(e.add('Barn Garage',999)))
 end)
 test('entry requires landed or absent state; detached and unowned drops are blocked',function()
- local e=make();local drop=e.add('Gobbler Drop',12345)
+ local e=make();local drop=e.add('Camo Drop',12345)
  for _,state in ipairs({'landed','LANDED'}) do drop.attributes.AirdropState=state;assert(e.hub.CanEnterOwnedAuctionDrop(drop)) end
  drop.attributes.AirdropState=nil;assert(e.hub.CanEnterOwnedAuctionDrop(drop))
  for _,state in ipairs({'falling','landing','',true,1}) do
@@ -208,68 +207,74 @@ test('entry requires landed or absent state; detached and unowned drops are bloc
  local pressed,moved=e.counts();assert(pressed==0 and moved==0)
 end)
 test('global discovery skips foreign owners and maps only the matching area',function()
- local e=make();e.add('Gobbler Drop - someone',999)
- local own=e.add('Gobbler Holiday Drop',12345,nil,'landed')
+ local e=make();e.add('Camo Drop - someone',999)
+ e.add('Gobbler Holiday Drop',12345,nil,'landed')
  local camo=e.add('CAMO SUPPLY DROP',12345,nil,'landed')
- assert(e.discover('Thanksgiving',"Gobbler's Drop")==own)
  assert(e.discover('Military Base','Camo Airdrop')==camo)
- assert(e.discover('Military Base',"Gobbler's Drop")==nil)
+ assert(e.discover('Back Alley','Camo Airdrop')==nil)
  assert(e.discover('Thanksgiving','Camo Airdrop')==nil)
 end)
 test('area descendants support drop aliases and alternate auction prompts',function()
  local e=make()
- local own,prompt,anchor=e.add('GOBBLERS DROP',12345,e.thanksgiving,'landed',nil,true)
- assert(e.discover('Thanksgiving',"Gobbler's Drop")==own)
+ local own,prompt,anchor=e.add('CAMO SUPPLY DROP',12345,e.military,'landed',nil,true)
+ assert(e.discover('Military Base','Camo Airdrop')==own)
  assert(e.prompt(own)==prompt and e.destination(own)==anchor)
  assert(e.teleport(own) and e.fire(own))
  local pressed,moved=e.counts();assert(pressed==1 and moved==1)
 end)
-test('Gobbler rejects unrelated prompts while Camo keeps its existing fallback',function()
+test('Camo keeps its existing enabled-prompt fallback',function()
  local e=make()
- local gobbler,prompt=e.add('Gobbler Drop',12345,nil,'landed',nil,true)
- prompt.Name='Talk';prompt.ActionText='Talk';prompt.ObjectText='Supply Crate'
- assert(e.prompt(gobbler)==nil and not e.fire(gobbler))
  local camo,camoPrompt=e.add('Camo Drop',12345,nil,'landed',nil,true)
  camoPrompt.Name='Talk';camoPrompt.ActionText='Talk';camoPrompt.ObjectText='Supply Crate'
  assert(e.prompt(camo)==camoPrompt and e.fire(camo))
 end)
-test('scan snapshots include only owned canonical drops in their proper areas',function()
+test('scan snapshots keep owned Camo drops and exclude all retired Thanksgiving auctions',function()
  local e=make()
- local own=e.add('Gobbler Drop',12345,nil,'landed')
- local areaOwn=e.add('Gobbler Special Drop',nil,e.thanksgiving,'landed','ThatOneThing91')
- local airborne=e.add('Gobbler Drop Falling',12345,nil,'falling')
- local foreign=e.add("Gobbler's Drop",999,nil,'landed','ThatOneThing91')
- local unknown=e.add('Gobbler Unknown Drop',nil,nil,'landed')
- local camo=e.add('Camo Supply Drop',12345,nil,'landed')
- local snapshot=e.hub.ScanFarmAuctions('Thanksgiving',true)
- assert(snapshot.byName["Gobbler's Drop"] and not snapshot.byName['Camo Airdrop'])
+ local own=e.add('Camo Drop',12345,nil,'landed')
+ local areaOwn=e.add('Camo Special Drop',nil,e.military,'landed','ThatOneThing91')
+ local airborne=e.add('Camo Drop Falling',12345,nil,'falling')
+ local foreign=e.add('Camo Airdrop',999,nil,'landed','ThatOneThing91')
+ local unknown=e.add('Camo Unknown Drop',nil,nil,'landed')
+ for _,name in ipairs({"Gobbler's Drop",'Thanksgiving Garage 1','Thanksgiving Garage 2','Thanksgiving Garage 3','Thanksgiving Garage 4'}) do
+  e.add(name,12345,nil,'landed')
+  e.add(name,12345,e.thanksgiving,'landed')
+ end
+ local snapshot=e.hub.ScanFarmAuctions('Military Base',true)
+ assert(snapshot.byName['Camo Airdrop'] and not snapshot.byName["Gobbler's Drop"])
  local available,seen=0,{}
  for _,entry in ipairs(snapshot.entries) do
-  assert(entry.name=="Gobbler's Drop" and entry.garage~=foreign and entry.garage~=unknown and entry.garage~=camo)
+  assert(entry.name=='Camo Airdrop' and entry.garage~=foreign and entry.garage~=unknown)
   assert(not seen[entry.garage]);seen[entry.garage]=true
   if entry.available then available+=1;assert(entry.garage==own or entry.garage==areaOwn) end
   if entry.garage==airborne then assert(not entry.available) end
  end
- assert(available==2 and snapshot.byName["Gobbler's Drop"].enterable)
- local military=e.hub.ScanFarmAuctions('Military Base',true)
- assert(not military.byName["Gobbler's Drop"] and #military.entries==1 and military.entries[1].garage==camo)
+ assert(available==2 and #snapshot.entries==3 and snapshot.byName['Camo Airdrop'].enterable)
+ local retired=e.hub.ScanFarmAuctions('Thanksgiving',true)
+ assert(#retired.entries==0 and next(retired.byName)==nil,'retired area still produces auction entries')
 end)
-test('Thanksgiving gains the drop first and keeps Garage 4 as its default',function()
+test('retired auctions are unselectable while Camo selection and Military defaults survive',function()
  local e=make();local h=e.hub
- assert(h.SetFarmArea('Thanksgiving'));assert(e.state.SelectedAuction=='Thanksgiving Garage 4')
- local names=h.GetFarmAuctions('Thanksgiving')
- assert(#names==5 and names[1]=="Gobbler's Drop" and names[5]=='Thanksgiving Garage 4')
+ assert(h.SetFarmArea('Military Base'));assert(e.state.SelectedAuction=='Bunker Garage')
+ local names=h.GetFarmAuctions('Military Base')
+ assert(#names==5 and names[4]=='Camo Airdrop' and names[5]=='Bunker Garage')
+ assert(not table.find(h.GetFarmAreas(),'Thanksgiving'))
+ assert(#h.GetFarmAuctions('Thanksgiving')==0 and not h.SetFarmArea('Thanksgiving'))
+ assert(e.state.SelectedArea=='Military Base' and e.state.SelectedAuction=='Bunker Garage')
+ local retired={"Gobbler's Drop",'Thanksgiving Garage 1','Thanksgiving Garage 2','Thanksgiving Garage 3','Thanksgiving Garage 4'}
  for _,area in ipairs(h.GetFarmAreas()) do
   local auctions=h.GetFarmAuctions(area)
-  assert((table.find(auctions,"Gobbler's Drop")~=nil)==(area=='Thanksgiving'))
   assert((table.find(auctions,'Camo Airdrop')~=nil)==(area=='Military Base'))
+  assert(h.SetFarmArea(area))
+  for _,name in ipairs(retired) do
+   assert(not table.find(auctions,name) and not h.SetFarmAuction(name),'retired option accepted in '..area)
+  end
  end
- assert(h.SetFarmAuction("Gobbler's Drop"));assert(h.SetFarmArea('Military Base'))
- assert(not h.SetFarmAuction("Gobbler's Drop"))
- assert(h.SetFarmArea('Thanksgiving') and e.state.SelectedAuction=="Gobbler's Drop")
+ assert(h.SetFarmArea('Military Base') and h.SetFarmAuction('Camo Airdrop'))
+ assert(h.SetFarmArea('Christmas') and not h.SetFarmAuction('Camo Airdrop'))
+ assert(h.SetFarmArea('Military Base') and e.state.SelectedAuction=='Camo Airdrop')
 end)
 test('ownership changing during arrival prevents the first prompt',function()
- local e=make();local drop=e.add('Gobbler Drop',12345,nil,'landed')
+ local e=make();local drop=e.add('Camo Drop',12345,nil,'landed')
  e.state.AutoCompleteIndex=true
  e.hub.IndexScanPending=true;e.hub.IndexReturnCFrame=cf(0,0,0)
  e.waitHook(function(seconds) if seconds>=.35 then drop.attributes.AirdropOwnerUserId=999 end end)
@@ -278,23 +283,23 @@ test('ownership changing during arrival prevents the first prompt',function()
  assert(e.current()==nil and e.hub.IndexScanPending==false and e.hub.IndexReturnCFrame==nil)
 end)
 test('committed prompt retries release the garage immediately after owner change',function()
- local e=make();local drop=e.add('Gobbler Drop',12345,nil,'landed')
+ local e=make();local drop=e.add('Camo Drop',12345,nil,'landed')
  e.fireHook(function() drop.attributes.AirdropOwnerUserId=999 end)
  assert(e.run(drop)=='unavailable')
  assert(e.counts()==1,'retried another player drop')
  local pending,bidding=e.pending();assert(pending==nil and bidding==nil)
 end)
 test('FireGaragePrompt rechecks ownership after the last affordability check',function()
- local e=make();local drop=e.add('Gobbler Drop',12345,nil,'landed')
+ local e=make();local drop=e.add('Camo Drop',12345,nil,'landed')
  e.affordHook(function(_,count) if count>=2 then drop.attributes.AirdropOwnerUserId=999 end end)
  assert(e.run(drop)=='unavailable')
  assert(e.counts()==0,'prompt fired after last-moment ownership change')
 end)
 test('stable owned drops retry and start normally without disrupting existing flow',function()
- for _,spec in ipairs({{"Gobbler's Drop",'Thanksgiving'},{'Camo Airdrop','Military Base'}}) do
-  local e=make();local drop=e.add(spec[1],12345,nil,'landed')
+ for _,name in ipairs({'Camo Airdrop','Camo Supply Drop'}) do
+  local e=make();local drop=e.add(name,12345,nil,'landed')
   e.fireHook(function(_,count) if count==2 then e.open() end end)
-  assert(e.run(drop,spec[2],spec[1])=='finished')
+  assert(e.run(drop)=='finished')
   assert(e.counts()==2,'stable drop did not retry normally')
  end
 end)
