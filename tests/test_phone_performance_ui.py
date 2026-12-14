@@ -43,6 +43,7 @@ layout = block(" layoutFilter=function(width)", "\n table.insert(resizeHooks,lay
 preview_due = block(" local reading=false\n local inventoryReadAt, inventoryReadRevision", "\n local function readInventorySnapshot")
 grading = block("  local lastGradingDisplayAt=", "\n end\n\n if isQuickSell then\n  section(target,'QUICK SELL HELPERS')")
 navigation = block("local function choose(name)", "\nlocal function section(p,text)")
+reflow = block("local function measure(text,size,width)", "\nconnect(root:GetPropertyChangedSignal('Size'),reflow)")
 page_calls = re.findall(r"^\s*local \w+=page\('[^']*','[^']*'\)", source, re.M)
 page_calls = "\n".join(re.sub(r"^\s*local \w+=", "", call) for call in page_calls)
 
@@ -355,6 +356,46 @@ for index,name in ipairs(expected) do
 end
 assert(tabs['Misc.'].button.NextSelectionDown==tabs.Carnival.button,'controller navigation must cross the removed page')
 print('PASS remaining page activation and controller navigation across the retired Event page')
+'''
+
+harnesses["startup-reflow"] = dimension_mock + r'''
+local root={Size=UDim2.fromOffset(700,500)}
+local title,search,footer={},{},{}
+local tabs={Account={page={}},Settings={page={}}}
+local navCollapsed,preferredNavCollapsed=false,false
+local function setNavCollapsed(value) navCollapsed=value end
+local TextService={GetTextSize=function() return Vector2.new(100,20) end}
+local Enum={Font={Code='Code'},ScrollingDirection={Y='Y'}}
+local HUB_VERSION='test'
+local sectionSpecs={{Text='Heading'}}
+local rowSpecs={}
+local paletteGrid,swatches={},{}
+local sliderRow,paletteRow,toggleRow={},{},{}
+rowSpecs[sliderRow]={kind='slider',heading={Text='Slider'},description={Text='Description'},value={},control={}}
+rowSpecs[paletteRow]={kind='palette',heading={Text='Palette'},description={Text='Description'}}
+local toggleControl={Size=UDim2.fromOffset(70,28)}
+rowSpecs[toggleRow]={heading={Text='Toggle'},description={Text='Description'},control=toggleControl}
+local hookWidths,navUpdates={},0
+local resizeHooks={function(width) hookWidths[#hookWidths+1]=width end}
+local function updateNavScroll() navUpdates+=1 end
+''' + reflow + r'''
+reflow()
+assert(not reflowing and not navCollapsed and navUpdates==1,'initial desktop reflow must complete')
+assert(title.Size.X.Offset==-185 and search.Position.X.Scale==1)
+assert(tabs.Account.page.Position.Y.Offset==61 and paletteGrid.CellSize.X.Scale==.2)
+assert(hookWidths[1]==550 and toggleControl.Position.Y.Offset==20)
+root.Size=UDim2.fromOffset(400,500)
+reflow()
+assert(not reflowing and navCollapsed and navUpdates==2,'phone reflow must complete and collapse navigation')
+assert(title.Size.X.Offset==0 and search.Position.Y.Offset==34)
+assert(tabs.Settings.page.Position.Y.Offset==76 and paletteGrid.CellSize.X.Scale==1/3)
+assert(hookWidths[2]==320 and toggleControl.Position.Y.Offset>20)
+root.Size=UDim2.fromOffset(700,500)
+reflow()
+assert(not navCollapsed and navUpdates==3,'returning to desktop width must restore navigation')
+preferredNavCollapsed=true;reflow()
+assert(navCollapsed and navUpdates==4,'explicit navigation preference must survive resize')
+print('PASS actual startup reflow, phone/desktop layouts, control placement and navigation preference')
 '''
 
 with tempfile.TemporaryDirectory(prefix="syndicate_performance_ui_") as temp:

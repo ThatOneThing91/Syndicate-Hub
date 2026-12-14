@@ -1,7 +1,8 @@
 """Compile the protected build and exercise area isolation and bowling timing.
 Run: python tests/test_storagehunters_release.py /path/to/luau /path/to/luau-compile
 Preview: append --decoded /path/to/source.lua to validate an unpackaged candidate.
-Decoded source stays in a temporary directory.
+Decoded source stays in a temporary directory. Compilation covers optimization
+levels 0/1/2 and debug levels 1/2, including the actual version-prefixed backend.
 """
 import base64
 from pathlib import Path
@@ -271,13 +272,26 @@ print('PASS skipped center frame, disabled toggle and stale worker')
 with tempfile.TemporaryDirectory() as temp:
     temp = Path(temp)
     scripts = {'protected.luau': wrapper, 'source.luau': source}
-    for name, content in re.findall(r'local (__SYNDICATE_\w+_SOURCE)=\[====\[\n([\s\S]*?)\n\]====\]', source):
+    for name, content in re.findall(r'local (__SYNDICATE_\w+_SOURCE)=\[====\[\n([\s\S]*?)\]====\]', source):
         scripts[name+'.luau'] = content
+    version = re.search(r"local HUB_VERSION='([0-9.]+)'", source).group(1)
+    backend_prefix = "local source='local HUB_VERSION = '..string.format('%q',HUB_VERSION)..'\\n'..__SYNDICATE_BACKEND_SOURCE"
+    assert backend_prefix in source, 'update the backend compilation fixture when its runtime prefix changes'
+    scripts['backend-runtime.luau'] = 'local HUB_VERSION = "'+version+'"\n'+scripts['__SYNDICATE_BACKEND_SOURCE.luau']
     for name, content in scripts.items():
-        path = temp/name
-        path.write_text(content)
-        subprocess.run([sys.argv[2], '--null', str(path)], check=True)
-    print('PASS compiled protected wrapper, UI, key gate and backend', flush=True)
+        (temp/name).write_text(content)
+    # A default optimized compile can hide the local/register overflow that
+    # executor loadstring encounters at O0. Debug locals can change it too.
+    for optimization in (0, 1, 2):
+        for debug in (1, 2):
+            for name in scripts:
+                try:
+                    subprocess.run([sys.argv[2], '--null', '-O'+str(optimization), '-g'+str(debug), str(temp/name)],
+                                   check=True, stdout=subprocess.DEVNULL)
+                except subprocess.CalledProcessError:
+                    raise SystemExit('FAIL compile '+name+' at -O'+str(optimization)+' -g'+str(debug))
+            print('PASS compiled protected wrapper, UI, key gate, backend and version-prefixed backend at -O'
+                  +str(optimization)+' -g'+str(debug), flush=True)
     for name, content in [('areas.luau', area_test), ('christmas-routing.luau', christmas_routing_test), ('bowling.luau', bowling_test), ('sampler.luau', sampler_test)]:
         path = temp/name
         path.write_text(content)
