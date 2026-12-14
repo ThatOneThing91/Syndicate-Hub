@@ -5453,7 +5453,9 @@ async function runShadowPeppersEmojiTransfer(env) {
       if(response.status===429)e.retryAt=deadline(response,details);
       throw e;
     }
-    const bytes=new Uint8Array(await response.arrayBuffer());
+    let bytes;
+    try{bytes=new Uint8Array(await response.arrayBuffer());}
+    catch(e){e.transient=true;throw e;}
     if(bytes.length>256*1024)throw Error('Emoji asset exceeds Discord 256 KiB upload limit');
     const mime=String(response.headers.get('content-type')||'').split(';')[0].trim();
     if(!['image/webp','image/png','image/gif','image/jpeg','image/avif'].includes(mime))throw Error('Unexpected emoji image format');
