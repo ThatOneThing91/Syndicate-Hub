@@ -5440,9 +5440,10 @@ async function runShadowPeppersEmojiTransfer(env) {
     return data;
   };
   const hashes=new Map();
-  const asset=async emoji=>{
+  const asset=async (emoji,sizes=[128,64,32])=>{
+   for(const dimension of sizes){
     budget();
-    const url='https://cdn.discordapp.com/emojis/'+emoji.id+'.webp?size=128'+(emoji.animated?'&animated=true':'');
+    const url='https://cdn.discordapp.com/emojis/'+emoji.id+'.webp?size='+dimension+(emoji.animated?'&animated=true':'');
     let response;
     try{response=await fetch(url,{signal:AbortSignal.timeout(Math.max(250,Math.min(6000,19000-(Date.now()-started))))});}
     catch(e){e.transient=true;throw e;}
@@ -5456,7 +5457,6 @@ async function runShadowPeppersEmojiTransfer(env) {
     let bytes;
     try{bytes=new Uint8Array(await response.arrayBuffer());}
     catch(e){e.transient=true;throw e;}
-    if(bytes.length>256*1024)throw Error('Emoji asset exceeds Discord 256 KiB upload limit');
     const mime=String(response.headers.get('content-type')||'').split(';')[0].trim();
     if(!['image/webp','image/png','image/gif','image/jpeg','image/avif'].includes(mime))throw Error('Unexpected emoji image format');
     if(emoji.animated){
@@ -5471,12 +5471,17 @@ async function runShadowPeppersEmojiTransfer(env) {
       }
       if(!animation)throw Error('Animated emoji asset has no WebP animation chunk');
     }
+    // Only an oversized valid image may fall back to a smaller CDN rendering.
+    if(bytes.length>256*1024)continue;
     const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
-    return {bytes,mime,hash};
+    return {bytes,mime,hash,dimension};
+   }
+   throw Error('Emoji asset exceeds Discord 256 KiB upload limit even at '+sizes[sizes.length-1]+'px');
   };
-  const targetHash=async emoji=>{
-    if(!hashes.has(emoji.id))hashes.set(emoji.id,asset(emoji).then(a=>a.hash));
-    return hashes.get(emoji.id);
+  const targetHash=async (emoji,dimension)=>{
+    const key=emoji.id+':'+dimension;
+    if(!hashes.has(key))hashes.set(key,asset(emoji,[dimension]).then(a=>a.hash));
+    return hashes.get(key);
   };
   const imageUri=a=>{
     let binary='';for(let i=0;i<a.bytes.length;i+=32768)binary+=String.fromCharCode(...a.bytes.subarray(i,i+32768));
@@ -5540,7 +5545,7 @@ async function runShadowPeppersEmojiTransfer(env) {
       const sameName=target.filter(t=>t.name===(uncertain?row.target_name:emoji.name) && !!t.animated===!!emoji.animated);
       let same=null, comparisonError=null;
       for(const candidate of sameName){
-        try{if(await targetHash(candidate)===a.hash){same=candidate;break;}}
+        try{if(await targetHash(candidate,a.dimension)===a.hash){same=candidate;break;}}
         catch(e){if(e.budget)throw e;comparisonError=e;break;}
       }
       if(!same && uncertain){
