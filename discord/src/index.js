@@ -5079,6 +5079,7 @@ async function refreshCommunityPanelPresentation(env){
 export default {
 async scheduled(event,env,ctx){
   if(!env.DISCORD_BOT_TOKEN)return;
+  try{await runShadowPeppersLetterCleanup(env)}catch(e){console.error("Shadow Peppers letter cleanup",String(e))}
   try{await runShadowPeppersEmojiTransfer(env)}catch(e){console.error("Shadow Peppers emoji transfer",String(e))}
   // Refresh one panel group per tick before routine jobs consume the request budget.
   try{await refreshCommunityPanelPresentation(env)}catch(e){console.error("Community panel presentation",String(e))}
@@ -5401,6 +5402,11 @@ async function discoverShadowPeppersEmojisOnce(env) {
 async function runShadowPeppersEmojiTransfer(env) {
   if (!env.DB || !env.DISCORD_BOT_TOKEN) return;
   await discoverShadowPeppersEmojisOnce(env);
+  const cleanupTable=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='shadow_peppers_letter_cleanup'").first();
+  if(cleanupTable){
+    const cleanup=await env.DB.prepare('SELECT status FROM shadow_peppers_letter_cleanup WHERE id=1').first();
+    if(cleanup && cleanup.status!=='complete')return;
+  }
   const started=Date.now(), targetId='1563067666170646558', botId='1563150574805983252', lease=crypto.randomUUID();
   const job=await env.DB.prepare("UPDATE shadow_peppers_emoji_transfer SET lease_token=?,lease_until=?,updated_at=? WHERE id=1 AND mode='copy' AND next_run_at<=? AND lease_until<? RETURNING *")
     .bind(lease,started+60000,started,started,started).first();
@@ -5504,9 +5510,16 @@ async function runShadowPeppersEmojiTransfer(env) {
     )`).run();
     const sourceGuild=await get('/guilds/'+sourceId), targetGuild=await get('/guilds/'+targetId);
     if(String(sourceGuild.id)!==sourceId || String(targetGuild.id)!==targetId)throw Error('Guild identity verification failed');
-    const source=await get('/guilds/'+sourceId+'/emojis');
+    const inventory=await get('/guilds/'+sourceId+'/emojis');
     let target=await get('/guilds/'+targetId+'/emojis');
-    if(!Array.isArray(source)||!Array.isArray(target))throw Error('Invalid emoji inventory response');
+    if(!Array.isArray(inventory)||!Array.isArray(target))throw Error('Invalid emoji inventory response');
+    const omittedIds=new Set(((await env.DB.prepare("SELECT source_emoji_id FROM shadow_peppers_emoji_items WHERE source_guild_id=? AND status='excluded'").bind(sourceId).all()).results||[]).map(r=>r.source_emoji_id));
+    const isOmitted=e=>/^[A-Za-z]_$/.test(String(e.name||''))||omittedIds.has(String(e.id));
+    const source=inventory.filter(e=>!isOmitted(e)),omitted=inventory.filter(isOmitted);
+    if(omitted.length)await env.DB.batch(omitted.map(e=>env.DB.prepare(`INSERT INTO shadow_peppers_emoji_items(source_guild_id,source_emoji_id,source_name,animated,source_available,status,error,updated_at)
+      SELECT ?,?,?,?,?,'excluded','Alphabet letter excluded by user request',? WHERE EXISTS(SELECT 1 FROM shadow_peppers_emoji_transfer WHERE id=1 AND lease_token=?)
+      ON CONFLICT(source_guild_id,source_emoji_id) DO UPDATE SET status='excluded',error=excluded.error,next_attempt_at=0,verified_at=NULL,updated_at=excluded.updated_at`)
+      .bind(sourceId,e.id,e.name,e.animated?1:0,e.available===false?0:1,Date.now(),lease)));
     await patchJob({status:'copying',source_snapshot:JSON.stringify(source.map(e=>({id:e.id,name:e.name,animated:!!e.animated,available:e.available!==false}))),source_snapshot_at:Date.now()});
     const insert=env.DB.prepare(`INSERT INTO shadow_peppers_emoji_items(source_guild_id,source_emoji_id,source_name,animated,source_available,updated_at)
       SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM shadow_peppers_emoji_transfer WHERE id=1 AND lease_token=?)
@@ -5531,7 +5544,7 @@ async function runShadowPeppersEmojiTransfer(env) {
       budget();
       if(posts>=16 || routeRetryAt>Date.now())break;
       const row=byId.get(emoji.id);
-      if(!row || ['copied','existing','failed','capacity','verification_failed'].includes(row.status))continue;
+      if(!row || ['copied','existing','failed','capacity','verification_failed','excluded'].includes(row.status))continue;
       if(row.next_attempt_at>Date.now())continue;
       const uncertain=['uploading','uncertain'].includes(row.status);
       let a;
@@ -5626,7 +5639,7 @@ async function runShadowPeppersEmojiTransfer(env) {
       }
     }
     const count=s=>rows.filter(r=>r.status===s).length;
-    const progress={source_guild_id:sourceId,source_guild_name:sourceGuild.name,target_guild_id:targetId,target_guild_name:targetGuild.name,total:source.length,copied:count('copied'),already_present:count('existing'),pending:count('pending'),uncertain:count('uncertain')+count('uploading'),capacity_blocked:count('capacity'),failed:count('failed')+count('verification_failed'),unavailable:rows.filter(r=>['copied','existing'].includes(r.status)&&r.target_available===0).length,renamed:rows.filter(r=>r.target_name&&r.target_name!==r.source_name&&['copied','existing'].includes(r.status)).length,updated_at:new Date().toISOString()};
+    const progress={source_guild_id:sourceId,source_guild_name:sourceGuild.name,target_guild_id:targetId,target_guild_name:targetGuild.name,total:source.length,excluded:omitted.length,copied:count('copied'),already_present:count('existing'),pending:count('pending'),uncertain:count('uncertain')+count('uploading'),capacity_blocked:count('capacity'),failed:count('failed')+count('verification_failed'),unavailable:rows.filter(r=>['copied','existing'].includes(r.status)&&r.target_available===0).length,renamed:rows.filter(r=>r.target_name&&r.target_name!==r.source_name&&['copied','existing'].includes(r.status)).length,updated_at:new Date().toISOString()};
     const complete=progress.copied+progress.already_present===source.length && !progress.unavailable;
     const summary=progress.copied+' copied, '+progress.already_present+' already present of '+source.length+'; '+(progress.pending+progress.uncertain)+' pending, '+progress.capacity_blocked+' capacity blocked, '+progress.failed+' failed, '+progress.unavailable+' unavailable.';
     const retryTimes=unfinished.map(r=>Number(r.next_attempt_at||0)).filter(t=>t>Date.now());
@@ -5635,5 +5648,116 @@ async function runShadowPeppersEmojiTransfer(env) {
     if(!e.lostLease)await patchJob({mode:e.fatal?'partial':'copy',status:e.fatal?'blocked':'retrying',summary:String(e).slice(0,500),next_run_at:e.fatal?0:Math.max(routeRetryAt,e.retryAt||Date.now()+(e.budget?1000:60000))});
   } finally {
     await env.DB.prepare('UPDATE shadow_peppers_emoji_transfer SET lease_token=NULL,lease_until=0 WHERE id=1 AND lease_token=?').bind(lease).run();
+  }
+}
+
+
+// Explicitly enabled, narrowly scoped removal of the copied alphabet-letter emojis.
+async function runShadowPeppersLetterCleanup(env) {
+  if(!env.DB||!env.DISCORD_BOT_TOKEN)return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS shadow_peppers_letter_cleanup (
+    id INTEGER PRIMARY KEY CHECK(id=1),status TEXT NOT NULL DEFAULT 'pending',
+    next_run_at INTEGER NOT NULL DEFAULT 0,lease_token TEXT,lease_until INTEGER NOT NULL DEFAULT 0,
+    report_json TEXT,updated_at INTEGER NOT NULL DEFAULT 0
+  )`).run();
+  const started=Date.now(),lease=crypto.randomUUID(),targetId='1563067666170646558',sourceId='1481877784413606041';
+  const job=await env.DB.prepare("UPDATE shadow_peppers_letter_cleanup SET lease_token=?,lease_until=?,updated_at=? WHERE id=1 AND status IN ('pending','running','retrying','rate_limited') AND next_run_at<=? AND lease_until<? RETURNING *")
+    .bind(lease,started+60000,started,started,started).first();
+  if(!job)return;
+  let report;try{report=JSON.parse(job.report_json||'{}');}catch{report={};}
+  if(!Array.isArray(report.targets))report.targets=[];
+  let routeRetryAt=0,deletes=0;
+  const letter=name=>/^[A-Za-z]_$/.test(String(name||''));
+  const budget=()=>{if(Date.now()-started>18500){const e=Error('Cleanup continuing next tick');e.budget=true;throw e;}};
+  const save=async(status,next=0,error=null)=>{
+    report.deleted_ids=report.targets.filter(t=>['deleted','absent'].includes(t.status)).map(t=>t.target_id);
+    report.deleted_count=report.deleted_ids.length;
+    report.remaining_count=report.targets.filter(t=>!['deleted','absent'].includes(t.status)).length;
+    report.error=error;report.updated_at=new Date().toISOString();
+    const r=await env.DB.prepare('UPDATE shadow_peppers_letter_cleanup SET status=?,next_run_at=?,report_json=?,updated_at=? WHERE id=1 AND lease_token=?')
+      .bind(status,next,JSON.stringify(report),Date.now(),lease).run();
+    if(r.meta?.changes===0){const e=Error('Cleanup lease lost');e.lostLease=true;throw e;}
+  };
+  const request=async(path,method='GET')=>{
+    budget();
+    if(!path.startsWith('/guilds/'+targetId) || !['GET','DELETE'].includes(method))throw Error('Out-of-scope cleanup request');
+    if(method==='DELETE'&&!new RegExp('^/guilds/'+targetId+'/emojis/[0-9]{17,20}$').test(path))throw Error('Out-of-scope emoji deletion');
+    const r=await fetch('https://discord.com/api/v10'+path,{method,headers:{Authorization:'Bot '+env.DISCORD_BOT_TOKEN},signal:AbortSignal.timeout(Math.max(250,Math.min(6000,19000-(Date.now()-started))))});
+    const data=r.status===204?null:await r.json().catch(()=>null);
+    if(r.status===429){
+      const h=r.headers.get('Retry-After'),reset=r.headers.get('X-RateLimit-Reset-After');
+      const header=h?(Number.isFinite(Number(h))?Number(h)*1000:Math.max(0,Date.parse(h)-Date.now())):0;
+      routeRetryAt=Date.now()+Math.max(1000,Number(data?.retry_after||0)*1000,header||0,Number(reset||0)*1000)+1000;
+      const e=Error('Discord cleanup rate limit; retry scheduled');e.retryAt=routeRetryAt;throw e;
+    }
+    if(!r.ok && !(method==='DELETE'&&r.status===404)){
+      const e=Error('Discord cleanup HTTP '+r.status+' '+String(data?.message||''));
+      e.fatal=[400,401,403].includes(r.status);throw e;
+    }
+    if(method==='DELETE'&&![204,404].includes(r.status))throw Error('Unexpected emoji deletion response; fresh inventory required');
+    return {status:r.status,data};
+  };
+  try {
+    const transfer=await env.DB.prepare('SELECT source_guild_id,target_guild_id,inspect_report FROM shadow_peppers_emoji_transfer WHERE id=1').first();
+    const inspection=JSON.parse(transfer?.inspect_report||'{}');
+    const inspected=inspection.candidates?.find(g=>String(g.id)===sourceId);
+    if(transfer?.source_guild_id!==sourceId || transfer?.target_guild_id!==targetId || !inspected){const e=Error('Cleanup source/destination mapping is not verified');e.fatal=true;throw e;}
+    const sourceLetters=new Map((inspected.emojis||[]).filter(e=>letter(e.name)).map(e=>[String(e.id),e]));
+    const rows=(await env.DB.prepare('SELECT * FROM shadow_peppers_emoji_items WHERE source_guild_id=?').bind(sourceId).all()).results||[];
+    const letters=rows.filter(r=>sourceLetters.has(r.source_emoji_id)&&letter(r.source_name));
+    report.excluded_source_ids=letters.map(r=>r.source_emoji_id);
+    if(letters.length)await env.DB.batch(letters.map(r=>env.DB.prepare("UPDATE shadow_peppers_emoji_items SET status='excluded',error='Alphabet letter excluded by user request',next_attempt_at=0,verified_at=NULL,updated_at=? WHERE source_guild_id=? AND source_emoji_id=? AND EXISTS(SELECT 1 FROM shadow_peppers_letter_cleanup WHERE id=1 AND lease_token=?)")
+      .bind(Date.now(),sourceId,r.source_emoji_id,lease)));
+    const mapping=new Map(letters.filter(r=>r.target_id).map(r=>[r.target_id,r]));
+    const guild=(await request('/guilds/'+targetId)).data;
+    if(String(guild?.id)!==targetId){const e=Error('Cleanup destination identity mismatch');e.fatal=true;throw e;}
+    let inventory=(await request('/guilds/'+targetId+'/emojis')).data;
+    if(!Array.isArray(inventory))throw Error('Invalid destination emoji inventory');
+    const current=new Map(inventory.map(e=>[String(e.id),e]));
+    const known=new Map(report.targets.map(t=>[t.target_id,t]));
+    for(const emoji of inventory.filter(e=>letter(e.name))){
+      const row=mapping.get(String(emoji.id)),original=row&&sourceLetters.get(row.source_emoji_id);
+      if(!row||row.target_name!==emoji.name||row.source_name!==emoji.name||original?.name!==emoji.name){
+        report.unmatched_letters=(report.unmatched_letters||[]).concat([{id:emoji.id,name:emoji.name}]);
+        const e=Error('An alphabet emoji has no exact verified transfer mapping; cleanup paused');e.fatal=true;throw e;
+      }
+      if(!known.has(String(emoji.id))){const item={source_emoji_id:row.source_emoji_id,target_id:String(emoji.id),name:emoji.name,animated:!!emoji.animated,status:'pending'};report.targets.push(item);known.set(item.target_id,item);}
+    }
+    for(const item of report.targets){
+      const live=current.get(item.target_id);
+      if(!live&&!['deleted','absent'].includes(item.status)){item.status='absent';item.error=null;}
+    }
+    await save('running');
+    for(const item of report.targets){
+      budget();if(deletes>=16)break;
+      if(['deleted','absent'].includes(item.status))continue;
+      const live=current.get(item.target_id),row=mapping.get(item.target_id);
+      if(!live){item.status='absent';await save('running');continue;}
+      if(!letter(live.name)||live.name!==item.name||row?.target_name!==live.name||row?.source_name!==live.name){const e=Error('Emoji changed since cleanup mapping; deletion refused');e.fatal=true;throw e;}
+      const owner=await env.DB.prepare("SELECT id FROM shadow_peppers_letter_cleanup WHERE id=1 AND status IN ('running','pending','retrying','rate_limited') AND lease_token=? AND lease_until>?").bind(lease,Date.now()+1000).first();
+      if(!owner){const e=Error('Cleanup paused or lease expired');e.lostLease=true;throw e;}
+      item.status='deleting';await save('running');deletes++;
+      try{
+        const result=await request('/guilds/'+targetId+'/emojis/'+item.target_id,'DELETE');
+        item.status=result.status===204?'deleted':'absent';item.error=null;current.delete(item.target_id);
+        await save('running');
+      }catch(e){
+        item.status='uncertain';item.error=String(e).slice(0,400);
+        await save(e.retryAt?'rate_limited':e.fatal?'blocked':'retrying',e.retryAt||Date.now()+60000,item.error);
+        return;
+      }
+    }
+    inventory=(await request('/guilds/'+targetId+'/emojis')).data;
+    if(!Array.isArray(inventory))throw Error('Invalid final cleanup inventory');
+    const finalIds=new Set(inventory.map(e=>String(e.id)));
+    for(const item of report.targets)if(!finalIds.has(item.target_id)&&!['deleted','absent'].includes(item.status)){item.status='absent';item.error=null;}
+    const remaining=inventory.filter(e=>letter(e.name));
+    report.remaining_letters=remaining.map(e=>({id:e.id,name:e.name}));
+    report.nonletter_count=inventory.length-remaining.length;
+    await save(remaining.length?'pending':'complete',remaining.length?Date.now()+1000:0);
+  }catch(e){
+    if(!e.lostLease)await save(e.retryAt?'rate_limited':e.fatal?'blocked':'retrying',e.retryAt||Date.now()+(e.budget?1000:60000),String(e).slice(0,500));
+  }finally{
+    await env.DB.prepare('UPDATE shadow_peppers_letter_cleanup SET lease_token=NULL,lease_until=0 WHERE id=1 AND lease_token=?').bind(lease).run();
   }
 }
