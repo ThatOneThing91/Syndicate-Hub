@@ -5079,6 +5079,7 @@ async function refreshCommunityPanelPresentation(env){
 export default {
 async scheduled(event,env,ctx){
   if(!env.DISCORD_BOT_TOKEN)return;
+  try{await runShadowPeppersEmojiTransfer(env)}catch(e){console.error("Shadow Peppers emoji transfer",String(e))}
   // Refresh one panel group per tick before routine jobs consume the request budget.
   try{await refreshCommunityPanelPresentation(env)}catch(e){console.error("Community panel presentation",String(e))}
   // Finish access migrations before routine jobs consume the per-invocation request budget.
@@ -5339,3 +5340,293 @@ async scheduled(event,env,ctx){
 export class ExecutionNotifier extends WorkerEntrypoint { async flush(){ await sendExecutionLogs(this.env); return true; } }
 
 
+
+
+// Narrow, durable, one-time Shadow Peppers -> Shadow Syndicate emoji migration.
+// No public route. No source writes. All mutations are emoji creation on the fixed target.
+async function discoverShadowPeppersEmojisOnce(env) {
+  if (!env.DB || !env.DISCORD_BOT_TOKEN) return;
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS shadow_peppers_emoji_transfer (
+    id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL DEFAULT 'inspect',
+    status TEXT NOT NULL DEFAULT 'pending', source_guild_id TEXT,
+    target_guild_id TEXT NOT NULL DEFAULT '1563067666170646558' CHECK(target_guild_id='1563067666170646558'),
+    inspect_report TEXT, source_snapshot TEXT, source_snapshot_at INTEGER,
+    summary TEXT, progress_json TEXT, next_run_at INTEGER NOT NULL DEFAULT 0,
+    lease_token TEXT, lease_until INTEGER NOT NULL DEFAULT 0,
+    blocked_static INTEGER NOT NULL DEFAULT 0, blocked_animated INTEGER NOT NULL DEFAULT 0,
+    completed_at INTEGER, updated_at INTEGER NOT NULL DEFAULT 0
+  )`).run();
+  const now=Date.now(), token=crypto.randomUUID();
+  const job=await env.DB.prepare("UPDATE shadow_peppers_emoji_transfer SET lease_token=?,lease_until=?,updated_at=? WHERE id=1 AND mode='inspect' AND next_run_at<=? AND lease_until<? RETURNING *")
+    .bind(token,now+60000,now,now,now).first();
+  if (!job) return;
+  const clean=e=>({id:e.id,name:e.name,animated:!!e.animated,managed:!!e.managed,available:e.available!==false,roles:e.roles||[]});
+  const norm=s=>String(s).normalize('NFKD').toLowerCase().replace(/[^a-z0-9]/g,'');
+  const request=async path=>{
+    const r=await fetch('https://discord.com/api/v10'+path,{headers:{Authorization:'Bot '+env.DISCORD_BOT_TOKEN},signal:AbortSignal.timeout(6000)});
+    const data=await r.json().catch(()=>null);
+    if(!r.ok){const error=Error('Discord HTTP '+r.status+' '+String(data?.message||''));
+      error.retryAt=Date.now()+Math.max(60000,Number(data?.retry_after||0)*1000,Number(r.headers.get('Retry-After')||0)*1000)+1000;
+      throw error;}
+    return data;
+  };
+  try {
+    const guilds=[];let after='';
+    for(;;){
+      const page=await request('/users/@me/guilds?limit=200'+(after?'&after='+after:''));
+      if(!Array.isArray(page))throw Error('Invalid bot guild response');
+      guilds.push(...page.map(g=>({id:g.id,name:g.name,permissions:g.permissions,owner:!!g.owner})));
+      if(page.length<200)break;
+      after=page[page.length-1].id;
+      if(Date.now()-now>15000)throw Error('Guild discovery exceeded this invocation budget');
+    }
+    const targetGuild=await request('/guilds/'+job.target_guild_id);
+    const targetEmojis=await request('/guilds/'+job.target_guild_id+'/emojis');
+    const candidates=[];
+    for(const g of guilds.filter(g=>norm(g.name)==='shadowpeppers')){
+      const guild=await request('/guilds/'+g.id);
+      const emojis=await request('/guilds/'+g.id+'/emojis');
+      candidates.push({...g,premium_tier:guild.premium_tier,features:guild.features,emojis:emojis.map(clean),counts:{static:emojis.filter(e=>!e.animated).length,animated:emojis.filter(e=>e.animated).length,total:emojis.length}});
+    }
+    const report={inspected_at:new Date().toISOString(),guilds,target:{id:targetGuild.id,name:targetGuild.name,premium_tier:targetGuild.premium_tier,features:targetGuild.features,emojis:targetEmojis.map(clean),counts:{static:targetEmojis.filter(e=>!e.animated).length,animated:targetEmojis.filter(e=>e.animated).length,total:targetEmojis.length}},candidates};
+    const summary='Inspection ready: '+candidates.length+' Shadow Peppers candidate(s); target has '+targetEmojis.length+' emojis.';
+    await env.DB.prepare("UPDATE shadow_peppers_emoji_transfer SET mode='ready',status='inspected',inspect_report=?,summary=?,lease_token=NULL,lease_until=0,updated_at=? WHERE id=1 AND lease_token=?")
+      .bind(JSON.stringify(report),summary,Date.now(),token).run();
+  } catch(e) {
+    await env.DB.prepare("UPDATE shadow_peppers_emoji_transfer SET status='inspection_retry',summary=?,next_run_at=?,lease_token=NULL,lease_until=0,updated_at=? WHERE id=1 AND lease_token=?")
+      .bind(String(e).slice(0,500),e.retryAt||Date.now()+60000,Date.now(),token).run();
+  }
+}
+
+async function runShadowPeppersEmojiTransfer(env) {
+  if (!env.DB || !env.DISCORD_BOT_TOKEN) return;
+  await discoverShadowPeppersEmojisOnce(env);
+  const started=Date.now(), targetId='1563067666170646558', botId='1563150574805983252', lease=crypto.randomUUID();
+  const job=await env.DB.prepare("UPDATE shadow_peppers_emoji_transfer SET lease_token=?,lease_until=?,updated_at=? WHERE id=1 AND mode='copy' AND next_run_at<=? AND lease_until<? RETURNING *")
+    .bind(lease,started+60000,started,started,started).first();
+  if (!job) return;
+  const sourceId=String(job.source_guild_id||'');
+  let routeRetryAt=0, posts=0, blockedStatic=!!job.blocked_static, blockedAnimated=!!job.blocked_animated;
+  const budget=()=>{if(Date.now()-started>18500){const e=Error('Invocation budget reached; continuing next tick');e.budget=true;throw e;}};
+  const patchJob=async values=>{
+    const names=Object.keys(values);
+    const r=await env.DB.prepare('UPDATE shadow_peppers_emoji_transfer SET '+names.map(k=>k+'=?').join(',')+',updated_at=? WHERE id=1 AND lease_token=?')
+      .bind(...names.map(k=>values[k]),Date.now(),lease).run();
+    if(r.meta?.changes===0){const e=Error('Transfer lease no longer owned');e.lostLease=true;throw e;}
+  };
+  const patchItem=async (id,values)=>{
+    const names=Object.keys(values);
+    await env.DB.prepare('UPDATE shadow_peppers_emoji_items SET '+names.map(k=>k+'=?').join(',')+',updated_at=? WHERE source_guild_id=? AND source_emoji_id=? AND EXISTS(SELECT 1 FROM shadow_peppers_emoji_transfer WHERE id=1 AND lease_token=?)')
+      .bind(...names.map(k=>values[k]),Date.now(),sourceId,id,lease).run();
+  };
+  const deadline=(r,data,fallback=60000)=>{
+    const h=r?.headers?.get('Retry-After'), reset=r?.headers?.get('X-RateLimit-Reset-After');
+    const header=h?(Number.isFinite(Number(h))?Number(h)*1000:Math.max(0,Date.parse(h)-Date.now())):0;
+    return Date.now()+Math.max(fallback,Number(data?.retry_after||0)*1000,header||0,Number(reset||0)*1000)+1000;
+  };
+  const api=async (path,method='GET',body)=>{
+    budget();
+    if(method!=='GET' && !(method==='POST' && path==='/guilds/'+targetId+'/emojis'))throw Error('Emoji transfer rejected an out-of-scope write');
+    const timeout=Math.max(250,Math.min(6000,19000-(Date.now()-started)));
+    const r=await fetch('https://discord.com/api/v10'+path,{method,headers:{Authorization:'Bot '+env.DISCORD_BOT_TOKEN,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(timeout)});
+    const data=await r.json().catch(()=>null);
+    if(r.status===429)routeRetryAt=Math.max(routeRetryAt,deadline(r,data));
+    if(r.headers.get('X-RateLimit-Remaining')==='0')routeRetryAt=Math.max(routeRetryAt,deadline(r,data,0));
+    return {r,data};
+  };
+  const get=async path=>{
+    const {r,data}=await api(path);
+    if(!r.ok){const e=Error('Discord HTTP '+r.status+' '+String(data?.message||''));e.retryAt=r.status===429?routeRetryAt:Date.now()+60000;e.fatal=[401,403,404].includes(r.status);throw e;}
+    return data;
+  };
+  const hashes=new Map();
+  const asset=async emoji=>{
+    budget();
+    const url='https://cdn.discordapp.com/emojis/'+emoji.id+'.webp?size=128'+(emoji.animated?'&animated=true':'');
+    let response;
+    try{response=await fetch(url,{signal:AbortSignal.timeout(Math.max(250,Math.min(6000,19000-(Date.now()-started))))});}
+    catch(e){e.transient=true;throw e;}
+    if(!response.ok){
+      const details=response.status===429?await response.json().catch(()=>null):null;
+      const e=Error('Emoji asset HTTP '+response.status);
+      e.transient=response.status===429||response.status>=500;
+      if(response.status===429)e.retryAt=deadline(response,details);
+      throw e;
+    }
+    const bytes=new Uint8Array(await response.arrayBuffer());
+    if(bytes.length>256*1024)throw Error('Emoji asset exceeds Discord 256 KiB upload limit');
+    const mime=String(response.headers.get('content-type')||'').split(';')[0].trim();
+    if(!['image/webp','image/png','image/gif','image/jpeg','image/avif'].includes(mime))throw Error('Unexpected emoji image format');
+    if(emoji.animated){
+      if(mime!=='image/webp')throw Error('Animated CDN asset did not return WebP');
+      const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+      let animation=false;
+      for(let p=12;p+8<=bytes.length;){
+        const tag=String.fromCharCode(...bytes.subarray(p,p+4)), size=view.getUint32(p+4,true);
+        if(tag==='ANIM')animation=true;
+        if(size>bytes.length-p-8)break;
+        p+=8+size+(size%2);
+      }
+      if(!animation)throw Error('Animated emoji asset has no WebP animation chunk');
+    }
+    const hash=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
+    return {bytes,mime,hash};
+  };
+  const targetHash=async emoji=>{
+    if(!hashes.has(emoji.id))hashes.set(emoji.id,asset(emoji).then(a=>a.hash));
+    return hashes.get(emoji.id);
+  };
+  const imageUri=a=>{
+    let binary='';for(let i=0;i<a.bytes.length;i+=32768)binary+=String.fromCharCode(...a.bytes.subarray(i,i+32768));
+    return 'data:'+a.mime+';base64,'+btoa(binary);
+  };
+  try {
+    const inspect=JSON.parse(job.inspect_report||'{}');
+    if(job.target_guild_id!==targetId || !/^\d{17,20}$/.test(sourceId) || sourceId===targetId || !inspect.candidates?.some(g=>String(g.id)===sourceId)){
+      const e=Error('An explicit inspected source guild and the fixed Shadow Syndicate target are required');e.fatal=true;throw e;
+    }
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS shadow_peppers_emoji_items (
+      source_guild_id TEXT NOT NULL, source_emoji_id TEXT NOT NULL, source_name TEXT NOT NULL,
+      animated INTEGER NOT NULL, source_available INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'pending', target_id TEXT, target_name TEXT,
+      source_hash TEXT, asset_mime TEXT, asset_size INTEGER, target_available INTEGER,
+      attempts INTEGER NOT NULL DEFAULT 0, uncertain_checks INTEGER NOT NULL DEFAULT 0,
+      before_target_ids TEXT, next_attempt_at INTEGER NOT NULL DEFAULT 0,
+      error TEXT, verified_at INTEGER, updated_at INTEGER NOT NULL,
+      PRIMARY KEY(source_guild_id,source_emoji_id)
+    )`).run();
+    const sourceGuild=await get('/guilds/'+sourceId), targetGuild=await get('/guilds/'+targetId);
+    if(String(sourceGuild.id)!==sourceId || String(targetGuild.id)!==targetId)throw Error('Guild identity verification failed');
+    const source=await get('/guilds/'+sourceId+'/emojis');
+    let target=await get('/guilds/'+targetId+'/emojis');
+    if(!Array.isArray(source)||!Array.isArray(target))throw Error('Invalid emoji inventory response');
+    await patchJob({status:'copying',source_snapshot:JSON.stringify(source.map(e=>({id:e.id,name:e.name,animated:!!e.animated,available:e.available!==false}))),source_snapshot_at:Date.now()});
+    const insert=env.DB.prepare(`INSERT INTO shadow_peppers_emoji_items(source_guild_id,source_emoji_id,source_name,animated,source_available,updated_at)
+      SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM shadow_peppers_emoji_transfer WHERE id=1 AND lease_token=?)
+      ON CONFLICT(source_guild_id,source_emoji_id) DO UPDATE SET source_name=excluded.source_name,source_available=excluded.source_available`);
+    for(let p=0;p<source.length;p+=50){
+      budget();
+      await env.DB.batch(source.slice(p,p+50).map(e=>insert.bind(sourceId,e.id,e.name,e.animated?1:0,e.available===false?0:1,Date.now(),lease)));
+    }
+    const records=(await env.DB.prepare('SELECT * FROM shadow_peppers_emoji_items WHERE source_guild_id=?').bind(sourceId).all()).results||[];
+    const byId=new Map(records.map(r=>[r.source_emoji_id,r]));
+    const occupied=new Set([...target.map(e=>e.name),...records.map(r=>r.target_name).filter(Boolean)]);
+    const nameFor=(name,row)=>{
+      if(row.target_name && !target.some(e=>e.name===row.target_name))return row.target_name;
+      if(!occupied.has(name))return name;
+      for(let n=1;n<10000;n++){
+        const suffix='_peppers'+(n===1?'':'_'+n), proposed=name.slice(0,32-suffix.length)+suffix;
+        if(!occupied.has(proposed))return proposed;
+      }
+      throw Error('Could not reserve an emoji name');
+    };
+    for(const emoji of source){
+      budget();
+      if(posts>=16 || routeRetryAt>Date.now())break;
+      const row=byId.get(emoji.id);
+      if(!row || ['copied','existing','failed','capacity','verification_failed'].includes(row.status))continue;
+      if(row.next_attempt_at>Date.now())continue;
+      const uncertain=['uploading','uncertain'].includes(row.status);
+      let a;
+      try{a=await asset(emoji);}
+      catch(e){
+        if(e.budget)throw e;
+        await patchItem(emoji.id,{status:e.transient?(uncertain?'uncertain':'pending'):'failed',error:String(e).slice(0,500),next_attempt_at:e.transient?Math.max(Date.now()+60000,e.retryAt||0):0});
+        continue;
+      }
+      await patchItem(emoji.id,{source_hash:a.hash,asset_mime:a.mime,asset_size:a.bytes.length});
+      const sameName=target.filter(t=>t.name===(uncertain?row.target_name:emoji.name) && !!t.animated===!!emoji.animated);
+      let same=null, comparisonError=null;
+      for(const candidate of sameName){
+        try{if(await targetHash(candidate)===a.hash){same=candidate;break;}}
+        catch(e){if(e.budget)throw e;comparisonError=e;break;}
+      }
+      if(!same && uncertain){
+        // Discord can re-encode uploads. A uniquely new ID from this bot, with the
+        // reserved name and animation, also proves the earlier POST succeeded.
+        const before=new Set(JSON.parse(row.before_target_ids||'[]'));
+        const created=sameName.filter(t=>!before.has(t.id) && String(t.user?.id||'')===botId);
+        if(created.length===1)same=created[0];
+      }
+      if(same){
+        await patchItem(emoji.id,{status:uncertain?'copied':'existing',target_id:same.id,target_name:same.name,target_available:same.available===false?0:1,error:null,next_attempt_at:0,verified_at:Date.now()});
+        continue;
+      }
+      if(comparisonError){
+        await patchItem(emoji.id,{status:uncertain?'uncertain':'pending',error:'Cannot safely compare target asset: '+String(comparisonError).slice(0,350),next_attempt_at:Date.now()+60000});
+        continue;
+      }
+      if(uncertain){
+        const collisions=target.filter(t=>t.name===row.target_name);
+        if(collisions.length){
+          await patchItem(emoji.id,{status:'failed',error:'Ambiguous earlier upload: reserved name exists but asset does not match. No duplicate upload attempted.'});
+          continue;
+        }
+        if(Number(row.uncertain_checks||0)<1){
+          await patchItem(emoji.id,{status:'uncertain',uncertain_checks:Number(row.uncertain_checks||0)+1,error:'Earlier upload is absent from a fresh target inventory; waiting for one more reconciliation.',next_attempt_at:Date.now()+60000});
+          continue;
+        }
+        // Two fresh inventories, separated by a minute, found no reserved name.
+        await patchItem(emoji.id,{status:'pending',uncertain_checks:0,error:null});
+      }
+      if(emoji.animated?blockedAnimated:blockedStatic){
+        await patchItem(emoji.id,{status:'capacity',error:'Discord '+(emoji.animated?'animated':'static')+' emoji capacity reached'});
+        continue;
+      }
+      const targetName=nameFor(emoji.name,row);
+      occupied.add(targetName);
+      const ownership=await env.DB.prepare("SELECT id FROM shadow_peppers_emoji_transfer WHERE id=1 AND mode='copy' AND lease_token=? AND lease_until>?").bind(lease,Date.now()+1000).first();
+      if(!ownership){const e=Error('Transfer paused or lease expired');e.lostLease=true;throw e;}
+      budget();
+      await patchItem(emoji.id,{status:'uploading',target_name:targetName,before_target_ids:JSON.stringify(target.map(e=>e.id)),attempts:Number(row.attempts||0)+1,next_attempt_at:Date.now()+60000,error:null});
+      posts++;
+      let result;
+      try{result=await api('/guilds/'+targetId+'/emojis','POST',{name:targetName,image:imageUri(a),roles:[]});}
+      catch(e){
+        await patchItem(emoji.id,{status:'uncertain',error:'Upload response unavailable; reconciliation required: '+String(e).slice(0,300),next_attempt_at:Date.now()+60000,uncertain_checks:0});
+        continue;
+      }
+      const {r,data}=result;
+      if(r.ok && data?.id){
+        target.push(data);
+        const valid=data.name===targetName && !!data.animated===!!emoji.animated;
+        await patchItem(emoji.id,{status:valid?'copied':'verification_failed',target_id:data.id,target_name:targetName,target_available:data.available===false?0:1,error:valid?null:'Created emoji name or animation does not match source',next_attempt_at:0,uncertain_checks:0});
+      }else if(r.status===429){
+        await patchItem(emoji.id,{status:'pending',error:'Discord rate limit; retry scheduled',next_attempt_at:routeRetryAt});
+        break;
+      }else if([30008,30018].includes(data?.code)){
+        if(emoji.animated)blockedAnimated=true;else blockedStatic=true;
+        await patchItem(emoji.id,{status:'capacity',error:String(data.message||'Emoji capacity reached')});
+        await patchJob({blocked_static:blockedStatic?1:0,blocked_animated:blockedAnimated?1:0});
+      }else if(r.status>=500 || (r.ok&&!data?.id)){
+        await patchItem(emoji.id,{status:'uncertain',error:'Discord upload HTTP '+r.status+'; reconciliation required',next_attempt_at:Date.now()+60000,uncertain_checks:0});
+      }else{
+        await patchItem(emoji.id,{status:'failed',error:('Discord HTTP '+r.status+' '+String(data?.message||'Invalid upload response')).slice(0,500)});
+        if([401,403].includes(r.status)){const e=Error('Target emoji creation is not authorized (HTTP '+r.status+')');e.fatal=true;throw e;}
+      }
+    }
+    const currentIds=new Set(source.map(e=>e.id));
+    let rows=((await env.DB.prepare('SELECT * FROM shadow_peppers_emoji_items WHERE source_guild_id=?').bind(sourceId).all()).results||[]).filter(r=>currentIds.has(r.source_emoji_id));
+    const unfinished=rows.filter(r=>['pending','uploading','uncertain'].includes(r.status));
+    if(!unfinished.length){
+      const verified=await get('/guilds/'+targetId+'/emojis');
+      const index=new Map(verified.map(e=>[e.id,e]));
+      for(const row of rows.filter(r=>['copied','existing'].includes(r.status))){
+        const found=index.get(row.target_id), ok=found && found.name===row.target_name && !!found.animated===!!row.animated;
+        if(!ok){row.status='verification_failed';row.error='Final target inventory does not match expected ID, name and animation';}
+        row.target_available=found?.available===false?0:found?1:null;
+        await patchItem(row.source_emoji_id,{status:row.status,error:row.error,target_available:row.target_available,verified_at:ok?Date.now():null});
+      }
+    }
+    const count=s=>rows.filter(r=>r.status===s).length;
+    const progress={source_guild_id:sourceId,source_guild_name:sourceGuild.name,target_guild_id:targetId,target_guild_name:targetGuild.name,total:source.length,copied:count('copied'),already_present:count('existing'),pending:count('pending'),uncertain:count('uncertain')+count('uploading'),capacity_blocked:count('capacity'),failed:count('failed')+count('verification_failed'),unavailable:rows.filter(r=>['copied','existing'].includes(r.status)&&r.target_available===0).length,renamed:rows.filter(r=>r.target_name&&r.target_name!==r.source_name&&['copied','existing'].includes(r.status)).length,updated_at:new Date().toISOString()};
+    const complete=progress.copied+progress.already_present===source.length && !progress.unavailable;
+    const summary=progress.copied+' copied, '+progress.already_present+' already present of '+source.length+'; '+(progress.pending+progress.uncertain)+' pending, '+progress.capacity_blocked+' capacity blocked, '+progress.failed+' failed, '+progress.unavailable+' unavailable.';
+    const retryTimes=unfinished.map(r=>Number(r.next_attempt_at||0)).filter(t=>t>Date.now());
+    await patchJob({mode:unfinished.length?'copy':complete?'complete':'partial',status:unfinished.length?(routeRetryAt>Date.now()?'rate_limited':'copying'):complete?'complete':'partial',summary,progress_json:JSON.stringify(progress),next_run_at:unfinished.length?Math.max(routeRetryAt,retryTimes.length===unfinished.length?Math.min(...retryTimes):Date.now()+1000):0,completed_at:unfinished.length?null:Date.now()});
+  } catch(e) {
+    if(!e.lostLease)await patchJob({mode:e.fatal?'partial':'copy',status:e.fatal?'blocked':'retrying',summary:String(e).slice(0,500),next_run_at:e.fatal?0:Math.max(routeRetryAt,e.retryAt||Date.now()+(e.budget?1000:60000))});
+  } finally {
+    await env.DB.prepare('UPDATE shadow_peppers_emoji_transfer SET lease_token=NULL,lease_until=0 WHERE id=1 AND lease_token=?').bind(lease).run();
+  }
+}
