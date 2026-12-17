@@ -40,6 +40,7 @@ local AreaDropdown
 local AuctionDropdown={SetOptions=function() end,Set=function() end}
 '''+areas+block('local AreaNames = {','\n                                                                \n               ')+refresh+api+'\n'+block('local fallbackAreas=', '\nlocal areas=')+r'''
 local expected={
+ ['Admin Area']={'Admin Storage Unit'},
  ['Christmas']={},
  ['Military Base']={'Enforced Barrack','Barrack','Military Tent','Camo Airdrop','Bunker Garage'},
  ['The Mines']={'Mine Bunker','Ore Hopper Depot',"Prospector's Shack",'Twin Drill Rig'},
@@ -54,14 +55,14 @@ local expected={
  ['Cargo Train']={'Train Container 1','Train Container 2','Train Container 3','Train Container 4'},
 }
 for day=1,25 do expected.Christmas[day]='Advent Garage '..day end
-local expectedOrder={'Christmas','Military Base','The Mines','Back Alley','Business Bay','Farmyard','Junk Yard','Lucky Beach','Power Plant','Shipyard','Cargo Ship','Cargo Train'}
+local expectedOrder={'Admin Area','Christmas','Military Base','The Mines','Back Alley','Business Bay','Farmyard','Junk Yard','Lucky Beach','Power Plant','Shipyard','Cargo Ship','Cargo Train'}
 local actualAreas=ThisHubInstance.GetFarmAreas()
 assert(#actualAreas==#expectedOrder and #fallbackAreas==#expectedOrder)
 for i,name in ipairs(expectedOrder) do
  assert(actualAreas[i]==name and fallbackAreas[i]==name,'backend/UI area order: '..name)
 end
 actualAreas[1]='Foreign area'
-assert(ThisHubInstance.GetFarmAreas()[1]=='Christmas','area options must be copied')
+assert(ThisHubInstance.GetFarmAreas()[1]=='Admin Area','area options must be copied')
 local count=0
 for from, fromList in pairs(expected) do
  for to, toList in pairs(expected) do
