@@ -28,7 +28,7 @@ def block(start, end):
 
 core = block('-- Minimum starting bid:',
              'ThisHubInstance.IndexBidAllowed = function()')
-auction_ui = block('local function AuctionIsOpen()', 'local AuctionEvents = ReplicatedStorage')
+auction_ui = block('ThisHubInstance.AuctionGuiVisible = function(', 'local function GetAuctionContainer()') + block('local function AuctionIsOpen()', 'local AuctionEvents = ReplicatedStorage')
 events = block('do\n    local update = AuctionEvents:FindFirstChild("UpdateCurrentWinningBid")',
                'ThisHubInstance.EnsureBidPosition = function(')
 completion = block('-- Confirm each auction once,',
@@ -62,7 +62,8 @@ local function signal()
 end
 local function object(class,name,attributes,children)
  local value={ClassName=class,Name=name or class,attributes=attributes or {},children=children or {},Parent=true,Visible=true,Active=true}
- function value:IsA(kind) return kind==self.ClassName or kind=='GuiButton' and self.ClassName=='TextButton' end
+ function value:IsA(kind) return kind==self.ClassName or kind=='GuiButton' and self.ClassName=='TextButton'
+  or kind=='GuiObject' and (self.ClassName=='Frame' or self.ClassName=='TextButton') end
  function value:GetAttribute(key) return self.attributes[key] end
  function value:GetChildren() return self.children end
  function value:GetDescendants()
@@ -122,7 +123,7 @@ local function fixture(options)
  garage.children={object('Folder','Floorspace',nil,{object('Model','Item',nil,{outline})})}
  local container=object('Frame','Auction')
  local bidButton=object('TextButton','BidButton')
- container.children={bidButton}
+ container.children={bidButton};bidButton.Parent=container
  local uiOpen=true
  local buttonReady=true
  local ThisHubInstance={ActiveAuctionAreaOpen=true,ActiveAuctionAreaGarage=garage,IndexAuctionSerial=1,
