@@ -19,6 +19,10 @@ else:
     source = bytes((value-key[i % len(key)]-(i+1) % 251) % 256 for i, value in enumerate(encoded)).decode()
 start = source.index('-- Auction win banner observer:')
 observer = source[start:source.index('-- End auction win banner observer.', start)]
+visibility = ''
+if 'ThisHubInstance.AuctionGuiVisible = function(' in source:
+    start = source.index('ThisHubInstance.AuctionGuiVisible = function(')
+    visibility = source[start:source.index('local function GetAuctionContainer()', start)]
 
 harness = r'''
 local function signal()
@@ -78,7 +82,7 @@ local function fixture(options)
   table.insert(calls,{kind=kind,garage=which,serial=ThisHubInstance.IndexAuctionSerial})
  end
  local LocalPlayer=player
-'''+observer+r'''
+'''+visibility+observer+r'''
  return {hub=ThisHubInstance,state=State,garage=garage,controller=controller,holder=holder,banner=banner,
   unrelated=unrelated,calls=calls,observe=ThisHubInstance.ObserveAuctionWinUI,
   counts=function() return reads,scans end,
@@ -162,6 +166,27 @@ test('hidden ancestors and disabled screen suppress banner visibility',function(
   f.holder.Visible=true;f.controller.Enabled=true;f.banner.Visible=true
   assert(f.observe() and #f.calls==1)
  end
+end)
+test('a banner sliding onscreen with Visible unchanged creates one fresh win edge',function()
+ local f=fixture({visible=true})
+ f.controller.AbsolutePosition={X=0,Y=36};f.controller.AbsoluteSize={X=1024,Y=700}
+ f.banner.AbsolutePosition={X=100,Y=736};f.banner.AbsoluteSize={X=500,Y=100}
+ assert(not f.observe() and #f.calls==0,'offscreen initial banner was treated as visible')
+ f.banner.AbsolutePosition.Y=400
+ assert(f.banner.Visible and f.observe() and #f.calls==1,'onscreen animation failed to confirm current win')
+ assert(f.calls[1].garage==f.garage and f.calls[1].serial==1)
+ f.banner.AbsolutePosition.Y=736;assert(not f.observe())
+ f.banner.AbsolutePosition.Y=400;assert(not f.observe() and #f.calls==1,'animation duplicated win')
+ local _,scans=f.counts();assert(scans==1,'geometry polling rescanned the GUI')
+end)
+test('a fully clipped banner cannot confirm a win before entering its clipping region',function()
+ local f=fixture({visible=true})
+ f.holder.ClipsDescendants=true
+ f.holder.AbsolutePosition={X=0,Y=0};f.holder.AbsoluteSize={X=100,Y=100}
+ f.banner.AbsolutePosition={X=120,Y=0};f.banner.AbsoluteSize={X=200,Y=100}
+ assert(not f.observe() and #f.calls==0)
+ f.banner.AbsolutePosition.X=90
+ assert(f.observe() and #f.calls==1,'partially visible banner did not create edge')
 end)
 test('exact name and dynamic tree changes avoid rescanning',function()
  local f=fixture();f.observe();f.unrelated.Visible=true

@@ -52,6 +52,10 @@ local function fixture(options)
  local container=node('Frame','AuctionBiddingContainer',ui)
  local buttonParent=node('Frame','Controls',container)
  local button=node('TextButton','BidButton',buttonParent)
+ ui.AbsolutePosition={X=0,Y=36};ui.AbsoluteSize={X=1024,Y=700}
+ container.AbsolutePosition={X=100,Y=400};container.AbsoluteSize={X=500,Y=200}
+ buttonParent.AbsolutePosition={X=100,Y=400};buttonParent.AbsoluteSize={X=500,Y=200}
+ button.AbsolutePosition={X=150,Y=450};button.AbsoluteSize={X=100,Y=50}
  local garage={Name='Admin Storage Unit 1'}
  local HubDestroyed=false
  local State={Farming=false,AutoPickupWonItems=true,LostFoundUnloader=false}
@@ -96,6 +100,46 @@ test('disabled controller screen resolves pending win with raw child Visible tru
  f.confirm();f.ui.Enabled=false
  assert(f.container.Visible and f.get()==nil,'disabled ScreenGui still exposes child')
  assert(f.hub.HasCompletedAuction() and f.begins()==1,'disabled screen stranded confirmed Admin win')
+end)
+
+test('a confirmed win completes after the visible panel slides fully below the screen',function()
+ local f=fixture();f.confirm()
+ f.container.AbsolutePosition={X=100,Y=700}
+ assert(f.get()==f.container and not f.hub.HasCompletedAuction(),'partially visible countdown completed early')
+ f.container.AbsolutePosition={X=100,Y=736}
+ assert(f.container.Visible and f.ui.Enabled,'slide must not toggle visibility')
+ assert(f.get()==nil and f.bid()==nil,'offscreen panel is still treated as active')
+ assert(f.hub.HasCompletedAuction() and f.begins()==1,'offscreen panel stranded confirmed win')
+end)
+
+test('screen bounds include safe-area origin and all four edges',function()
+ for _,position in ipairs({{X=-500,Y=100},{X=1024,Y=100},{X=100,Y=-164},{X=100,Y=736}}) do
+  local f=fixture();f.container.AbsolutePosition=position
+  assert(f.get()==nil and not f.hub.HasCompletedAuction() and f.begins()==0,'offscreen UI invented a win')
+ end
+ local f=fixture();f.container.AbsolutePosition={X=100,Y=-163}
+ assert(f.get()==f.container,'one pixel inside the inset screen must remain visible')
+ f.container.AbsolutePosition={X=100,Y=735};assert(f.get()==f.container)
+ f.ui.AbsoluteSize={X=1024,Y=650};assert(f.get()==nil,'resized screen retained stale geometry')
+end)
+
+test('only clipping ancestors hide an otherwise onscreen bidding panel',function()
+ local f=fixture({controllerClass='Frame'})
+ local clip=f.ui
+ clip.AbsolutePosition={X=0,Y=36};clip.AbsoluteSize={X=80,Y=700}
+ assert(f.get()==f.container,'unclipped parent bounds hid its protruding child')
+ clip.ClipsDescendants=true;assert(f.get()==nil,'fully clipped panel was considered visible')
+ clip.AbsoluteSize.X=101;assert(f.get()==f.container,'partially clipped panel must block completion')
+end)
+
+test('unknown zero-size and rotated geometry cannot prove that a countdown ended',function()
+ for _,mode in ipairs({'missing','zero','rotated'}) do
+  local f=fixture();f.confirm();f.container.AbsolutePosition={X=100,Y=900}
+  if mode=='missing' then f.container.AbsoluteSize=nil
+  elseif mode=='zero' then f.container.AbsoluteSize={X=0,Y=0}
+  else f.container.AbsoluteRotation=45 end
+  assert(f.get()==f.container and not f.hub.HasCompletedAuction() and f.begins()==0)
+ end
 end)
 
 test('hidden UI alone cannot invent a win',function()

@@ -1298,6 +1298,163 @@ do
  print('PASS Admin Event ignores unsupported Pause requests and completes naturally with each consumer mode')
 end
 
+-- Natural auction: the local pickup-start event is emitted without zone exit.
+do
+ local cases=0
+ for _,pauseEnabled in ipairs({false,true}) do
+ for _,farming in ipairs({false,true}) do
+  for _,mode in ipairs({'pickup','lostfound','both'}) do
+   for _,when in ipairs({'before-hide','after-hide'}) do
+    local f=fixture({opening=100,pauseEnabled=pauseEnabled,farming=farming,
+     pickupEnabled=mode~='lostfound',lostFoundEnabled=mode~='pickup',
+     area='Admin Event',garageName='Admin Storage Unit 3'})
+    f.toggle(true,f.garage);f.pause();f.advance(.3)
+    assert(f.hub.ActiveAuctionAreaOpen and f.rawOpen(),'fixture must observe a live auction')
+    if when=='before-hide' then
+     f.pickup(37500,6);f.advance(1)
+     assert(not f.hub.AuctionCompletion and #f.pickupBegins==0 and #f.lostFoundVisits==0,
+      'pickup-start may not skip a visible countdown')
+     f.close(false)
+    else
+     f.close(false);f.advance(.1);f.pickup(37500,6)
+    end
+    f.advance(.3)
+    assert(f.hub.AuctionCompletion and f.hub.AuctionCompletion.garage==f.garage,
+     'natural pickup-start requires an auction-zone exit: '..mode..'/'..when)
+    assert(mode=='lostfound' and #f.lostFoundVisits==1 or mode~='lostfound' and #f.pickupBegins==1,
+     'natural pickup-start did not dispatch the enabled consumer')
+    assert(f.counts.pauses==0,'natural Admin auction made an unsupported pause request')
+    if not farming then assert(not f.state.Farming and f.counts.entries==0,'manual collection enabled farming') end
+    f.pickup(37500,6);f.advance(.2)
+    assert(#f.pickupBegins<=1 and #f.lostFoundVisits<=1,'repeated pickup-start duplicated collection')
+    f.stop();cases+=1
+   end
+  end
+ end
+ end
+ print('PASS '..cases..' typed pickup-start cases without an auction-zone exit')
+end
+
+-- A payload is not enough without a visible auction belonging to this context.
+do
+ local hidden=fixture({opening=100,pauseEnabled=false,farming=false,pickupEnabled=true})
+ hidden.close(false);hidden.pause();hidden.pickup(37500,6);hidden.advance(1)
+ assert(not hidden.hub.AuctionCompletion and #hidden.pickupBegins==0,
+  'typed pickup-start invented a win before observing this auction')
+ hidden.stop()
+ for _,args in ipairs({{}, {37500}, {'37500',6}, {37500,'6'}, {-1,6}, {37500,-1}, {37500,1.5}, {math.huge,6}, {37500,math.huge}, {0/0,6}}) do
+  local f=fixture({opening=100,pauseEnabled=false,farming=false,pickupEnabled=true})
+  f.pause();f.advance(.3);f.pickup(table.unpack(args));f.close(false);f.advance(1)
+  assert(not f.hub.AuctionCompletion and #f.pickupBegins==0,'malformed pickup payload confirmed an open area')
+  f.stop()
+ end
+ print('PASS unobserved auction and malformed payloads cannot confirm an open-area win')
+end
+
+do
+ for _,invalidate in ipairs({'serial','filter','off','lost'}) do
+  local f=fixture({opening=100,pauseEnabled=false,farming=false,pickupEnabled=true})
+  f.pause();f.advance(.3);f.pickup(37500,6);f.advance(.1)
+  if invalidate=='serial' then f.toggle(true,object('Model','Next'))
+  elseif invalidate=='filter' then f.hub.AuctionFilterLeavingSerial=f.hub.IndexAuctionSerial
+  elseif invalidate=='off' then f.state.AutoPickupWonItems=false
+  else f.chat(object('Model','Auctioneer'),'Sold to OtherPlayer','Chat') end
+  f.close(false);f.advance(1)
+  assert(not f.hub.AuctionCompletion and #f.pickupBegins==0,
+   'pending typed pickup result survived '..invalidate..' invalidation')
+  f.stop()
+ end
+ print('PASS typed pickup signal cannot cross serial, leave, disable or confirmed loss')
+end
+
+-- A real pause and a long-lived bidding panel are not natural completion.
+do
+ local paused=fixture({opening=100,pauseEnabled=false,farming=false,pickupEnabled=true})
+ paused.pause();paused.advance(.3);paused.pausedUI(true)
+ paused.pickup(37500,6);paused.close(false);paused.advance(.5)
+ assert(not paused.hub.AuctionCompletion and #paused.pickupBegins==0,
+  'typed pickup signal collected while the paused label remained visible')
+ paused.stop()
+ local expired=fixture({opening=100,pauseEnabled=false,farming=false,pickupEnabled=true})
+ expired.pause();expired.advance(.3);expired.pickup(37500,6);expired.advance(3.5)
+ assert(not expired.hub.AuctionCompletion and not expired.hub.PendingPickupWinObservation,
+  'typed pickup signal did not expire while bidding remained visible')
+ expired.close(false);expired.advance(.3)
+ assert(not expired.hub.AuctionCompletion and #expired.pickupBegins==0,
+  'expired typed pickup signal completed an unrelated later closure')
+ expired.stop()
+ print('PASS paused UI and expired natural-closing evidence cannot begin collection')
+end
+
+
+-- Renewed bidding after the pickup signal invalidates its closing evidence.
+do
+ for _,change in ipairs({'higher','equal','other-garage'}) do
+  local f=fixture({opening=100,pauseEnabled=false,farming=false,pickupEnabled=true})
+  f.pause();f.advance(.3);f.update(100,'Bidding',nil,110,f.garage)
+  f.pickup(100,6);f.advance(.1)
+  if change=='higher' then f.update(110,'Bidding',nil,120,f.garage)
+  elseif change=='equal' then f.update(100,'Bidding',nil,110,f.garage)
+  else f.update(110,'Bidding',nil,120,object('Model','Other Garage')) end
+  f.close(false);f.advance(.3)
+  if change=='higher' then
+   assert(not f.hub.AuctionCompletion and #f.pickupBegins==0,
+    'higher bid after pickup-start still authorized collection')
+  else
+   assert(f.hub.AuctionCompletion and #f.pickupBegins==1,
+    'duplicate or unrelated bid cancelled valid natural completion: '..change)
+  end
+  f.stop()
+ end
+ print('PASS renewed current-garage bidding invalidates pickup evidence while duplicate and unrelated updates do not')
+end
+
+
+-- Final bid echoes at or below the declared pickup price are not new bidding.
+do
+ for _,hadBid in ipairs({false,true}) do
+  for _,amount in ipairs({37000,37500}) do
+   local f=fixture({opening=100,pauseEnabled=false,farming=false,pickupEnabled=true})
+   f.pause();f.advance(.3)
+   if hadBid then f.update(100,'Bidding',nil,110,f.garage) end
+   f.pickup(37500,6);f.advance(.1)
+   f.update(amount,'Bidding',nil,amount+100,f.garage)
+   f.close(false);f.advance(.3)
+   assert(f.hub.AuctionCompletion and #f.pickupBegins==1,
+    'final winning-bid echo cancelled a matching pickup price')
+   f.stop()
+  end
+ end
+ print('PASS first and later final bid echoes at or below pickup price preserve natural completion')
+end
+
+-- A pickup result cheaper than this auction's known bid is stale, even after exit.
+do
+ for _,prior in ipairs({'higher','equal','lower','other-garage','other-serial'}) do
+  for _,closed in ipairs({false,true}) do
+   local f=fixture({opening=100,pauseEnabled=false,farming=false,pickupEnabled=true})
+   f.pause();f.advance(.3)
+   if prior=='other-garage' then f.update(40000,'Bidding',nil,41000,object('Model','Other Garage'))
+   elseif prior=='other-serial' then
+    f.hub.PickupCompletionBid={garage=f.garage,serial=f.hub.IndexAuctionSerial-1,amount=40000}
+   else
+    local amount=prior=='higher' and 40000 or prior=='equal' and 37500 or 37000
+    f.update(amount,'Bidding',nil,amount+100,f.garage)
+   end
+   f.close(closed);f.pickup(37500,6);f.advance(.3)
+   if prior=='higher' then
+    assert(not f.hub.AuctionCompletion and #f.pickupBegins==0 and not f.hub.PendingPickupWinObservation,
+     'pickup price below a known current bid fell back to weaker confirmation')
+   else
+    assert(f.hub.AuctionCompletion and #f.pickupBegins==1,
+     'compatible or stale-context bid blocked typed pickup result: '..prior)
+   end
+   f.stop()
+  end
+ end
+ print('PASS known current higher bids reject stale prices without weak fallback; equal, lower and unrelated bids allow completion')
+end
+
 '''
 
 with tempfile.TemporaryDirectory() as directory:

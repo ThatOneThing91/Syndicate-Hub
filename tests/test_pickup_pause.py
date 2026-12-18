@@ -38,6 +38,10 @@ else:
 start = source.index('-- Auto pickup pause staging:')
 end = source.index('-- End auto pickup pause staging.', start)
 helpers = source[start:end]
+visibility = ''
+if 'ThisHubInstance.AuctionGuiVisible = function(' in source:
+    start = source.index('ThisHubInstance.AuctionGuiVisible = function(')
+    visibility = source[start:source.index('local function GetAuctionContainer()', start)]
 start = source.index('ThisHubInstance.EnsureBidPosition = function(')
 end = source.index('local function TeleportToBidEntrySquare()', start)
 ensure = source[start:end]
@@ -330,6 +334,7 @@ local function fixture(options)
  local function TeleportToBidEntrySquare() return TeleportToGarage(FarmingBidGarage) end
  -- Natural-completion orchestration is exercised in test_minimum_bid.py.
  ThisHubInstance.ObservePostAuctionCompletion=function() end
+ ThisHubInstance.ObservePickupBiddingUI=function() end
  ThisHubInstance.HasCompletedAuction=function(g) return completed and (g==nil or g==garage) end
  ThisHubInstance.IndexBidAllowed=function() return not completed end
  local callbacks={}
@@ -342,7 +347,7 @@ local function fixture(options)
   pickupCancels+=1
   if ThisHubInstance.ClearPickupPauseStage then ThisHubInstance.ClearPickupPauseStage() end
  end
-'''+helpers+'\n'+ensure+'\n'+watcher+'\n'+toggle_registrations+r'''
+'''+visibility+helpers+'\n'+ensure+'\n'+watcher+'\n'+toggle_registrations+r'''
  return {hub=ThisHubInstance,state=State,runIds=RunIds,garage=garage,otherGarage=otherGarage,
   root=root,entry=entry,entryContainer=entryContainer,auctionZone=auctionZone,prompt=prompt,button=button,moves=moves,teleports=teleports,other=other,player=LocalPlayer,options=options,
   stage=function(g,serial) return ThisHubInstance.StagePickupPauseOutside(g or garage,serial or 1) end,
@@ -847,6 +852,18 @@ if fixture().startWatcher and fixture().hub.ObservePickupPausedUI then
   f.open(false);f.startWatcher();f.advance(.3);assert(#f.moves==0)
   f.controller.Enabled=true;f.pausePanel.Visible=false;f.advance(.3);assert(#f.moves==0)
   f.pausePanel.Visible=true;f.advance(.3);assertOutside(f)
+ end)
+
+ test('offscreen pause text cannot stage or keep holding a naturally finished auction',function()
+  local f=fixture({farming=false,pauseToggle=false,paused=true});f.open(false)
+  f.controller.AbsolutePosition={X=0,Y=36};f.controller.AbsoluteSize={X=1024,Y=700}
+  f.pauseLabel.AbsolutePosition={X=100,Y=736};f.pauseLabel.AbsoluteSize={X=500,Y=50}
+  f.startWatcher();f.advance(.3)
+  assert(#f.moves==0 and not f.hub.IsPickupPauseStaged(),'offscreen paused text authorized movement')
+  f.pauseLabel.AbsolutePosition.Y=400;f.advance(.3);assertOutside(f)
+  assert(f.hub.IsPickupPauseStaged(),'onscreen paused text was not observed')
+  f.pauseLabel.AbsolutePosition.Y=736;f.advance(.3)
+  assert(f.pauseLabel.Visible and not f.hub.HasPauseDestination(),'offscreen paused text retained destination hold')
  end)
 
  test('manual unpause clears observed authorization without a script Pause toggle',function()
