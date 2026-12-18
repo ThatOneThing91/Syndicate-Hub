@@ -206,6 +206,15 @@ local function fixture(options)
 '''+core+full_notice+r'''
  if options.realLostFound then
 '''+lost_found_helpers+r'''
+  -- The transport/claim worker is exercised in test_lostfound_visit.py.
+  -- This fixture models its destination-scoped completion for pickup ownership.
+  ThisHubInstance.RequestLostFoundPass=function()
+   local destination=ThisHubInstance.LostFoundDestination
+   task.spawn(function()
+    task.wait(options.claimDelay or 0)
+    if ThisHubInstance.LostFoundDestination==destination then destination.claimPassFinished=true end
+   end)
+  end
  end
  return {hub=ThisHubInstance,state=State,runIds=RunIds,garage=garage,floor=floor,otherGarage=otherGarage,
   world=workspace,otherFloor=otherFloor,carryables=carryables,root=root,actions=actions,repairs=repairs,moves=moves,
@@ -769,6 +778,20 @@ test('real post-collection helper keeps manual pickup busy and uses captured auc
  assert(model.Parent==nil and f.root.Position.X==90 and f.hub.PickupBusy(),'actual helper did not retain the pickup lock at the captured-area box')
  f.advance(.3);assert(f.hub.PickupBusy())
  f.advance(.4);assert(not f.hub.PickupBusy() and f.root.Position.X==90)
+end)
+
+test('pickup keeps farming blocked at Lost Found until its delayed claim pass finishes',function()
+ local f=fixture({realLostFound=true,lostFound=true,claimDelay=1.5,farming=true,area='Farmyard'})
+ local parent=areaContainer(f,'Farmyard');f.garage.Parent=parent;table.insert(parent.children,f.garage)
+ lostBox(f,'Farmyard',90,'prompt')
+ local model=f.item(GUID1,nil,'Collect',nil,20)
+ f.capture();f.fire(function() model.Parent=nil end);f.win()
+ for _=1,100 do if f.root.Position.X==90 then break end;f.advance(.05) end
+ assert(model.Parent==nil and f.root.Position.X==90 and f.hub.PickupBusy())
+ f.advance(.8)
+ assert(f.hub.PickupBusy() and not f.hub.PickupOwnsItems(),'arrival released the farmer before claims completed')
+ f.advance(.8)
+ assert(not f.hub.PickupBusy(),'finished claim pass did not release the farmer')
 end)
 
 test('real Lost Found retries replication but cancels before a delayed box can cause teleport',function()

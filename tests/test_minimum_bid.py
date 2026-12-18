@@ -39,7 +39,7 @@ notify_start = source.rfind('\ndo\n', 0, notify_at)
 won_notification = source[notify_start:source.index('ThisHubInstance.IndexSkipUntil = setmetatable', notify_at)]
 gate = block('ThisHubInstance.IndexBidAllowed = function()', 'local AutoBidLoopRunning')
 bid = block('local AutoBidLoopRunning', 'ThisHubInstance.SetAutoBid = function')
-pause = block('local function FireAuctionPause()', '\nStartPauseAuctionWatcher()')
+pause = block('ThisHubInstance.IsAuctionPauseSupported = function()', '\nStartPauseAuctionWatcher()')
 leave = block('ThisHubInstance.IndexSkipUntil = setmetatable', 'local function FarmGarage(')
 wait = block('local function WaitForAuctionFinished(', 'local NetWorthRejectedGarages =')
 route = block('ThisHubInstance.FindFarmableAuction = function', 'ThisHubInstance.FormatAuctionOption =')
@@ -111,12 +111,12 @@ local function fixture(options)
   return table.unpack(result,1,result.n)
  end
  local State={MinimumBidEnabled=options.enabled~=false,MinimumStartingBid=options.minimum or 100,
-  Farming=options.farming~=false,AutoBid=true,PauseAuction=true,AutoCompleteIndex=options.index==true,
-  AutoPickupWonItems=options.pickupEnabled==true,
-  SelectedArea='Area A',SelectedAuction='Preferred'}
- local RunIds={Farming=1}
+  Farming=options.farming~=false,AutoBid=true,PauseAuction=options.pauseEnabled~=false,AutoCompleteIndex=options.index==true,
+  AutoPickupWonItems=options.pickupEnabled==true,LostFoundUnloader=options.lostFoundEnabled==true,
+  SelectedArea=options.area or 'Area A',SelectedAuction=options.garageName or 'Preferred'}
+ local RunIds={Farming=1,LostFound=1}
  local HubDestroyed=false
- local garage=object('Model','Preferred',options.attributes or {})
+ local garage=object('Model',options.garageName or 'Preferred',options.attributes or {})
  if options.opening~=nil then garage.attributes.StartingBid=options.opening end
  local outline=object('Highlight','SpotOutline');outline.Enabled=options.outline==true
  garage.children={object('Folder','Floorspace',nil,{object('Model','Item',nil,{outline})})}
@@ -147,6 +147,9 @@ local function fixture(options)
  local notifications={}
  local enterRecords={}
  local pickupPending
+ local lostFoundPending
+ local lostFoundVisits={}
+ local lostFoundVisited={}
  local pausedUI=options.pausedUI==true
  local pickupBegins={}
  local pickupCaptures={}
@@ -155,6 +158,24 @@ local function fixture(options)
   if State.AutoPickupWonItems then
    pickupPending={garage=g,serial=serial};table.insert(pickupBegins,pickupPending)
   end
+ end
+ function ThisHubInstance.BeginPostAuctionLostFound(g,serial)
+  local completed=ThisHubInstance.AuctionCompletion
+  if not State.LostFoundUnloader or State.AutoPickupWonItems or not completed
+   or completed.garage~=g or completed.serial~=serial or serial~=ThisHubInstance.IndexAuctionSerial then return false end
+  if lostFoundVisited[completed] then return lostFoundPending~=nil end
+  lostFoundVisited[completed]=true
+  lostFoundPending={garage=g,serial=serial,runId=RunIds.LostFound}
+  table.insert(lostFoundVisits,lostFoundPending)
+  return true
+ end
+ function ThisHubInstance.PostAuctionLostFoundBusy()
+  if lostFoundPending and (HubDestroyed or not State.LostFoundUnloader or State.AutoPickupWonItems
+   or lostFoundPending.serial~=ThisHubInstance.IndexAuctionSerial or lostFoundPending.runId~=RunIds.LostFound) then lostFoundPending=nil end
+  return lostFoundPending~=nil
+ end
+ function ThisHubInstance.GetPickupAuctionArea(g)
+  return g.Name:match('^Admin Storage Unit %d+$') and 'Admin Event' or State.SelectedArea
  end
  function ThisHubInstance.PickupBusy() return pickupPending~=nil end
  function ThisHubInstance.PickupOwnsItems() return pickupPending~=nil end
@@ -242,6 +263,7 @@ local function fixture(options)
  -- Pause visibility is an independent UI observation; exercise the real
  -- transition gate without recreating the pause-label GUI in this harness.
  ThisHubInstance.IsPickupAuctionPaused=function() return pausedUI end
+ ThisHubInstance.ObserveAuctionWinUI=function() end
  if options.opening~=nil then
   updateEvent.OnClientEvent:Fire(options.opening,'Starting',nil,options.opening+10,garage)
  end
@@ -264,11 +286,13 @@ local function fixture(options)
   chat=function(...) soldEvent.OnClientEvent:Fire(...) end,
   pickup=function(...) pickupEvent.OnClientEvent:Fire(...) end,
   won=function() wonEvent.OnClientEvent:Fire('Auction won!') end,
+  banner=function() return ThisHubInstance.ObserveAuctionCompletion('banner',ThisHubInstance.ActiveAuctionAreaGarage) end,
   rawOpen=function() return uiOpen end,
   effectiveOpen=AuctionIsOpen,effectiveBid=GetBidButton,
   runIds=RunIds,
   ready=function(value) buttonReady=value end,
-  pickupBegins=pickupBegins,pickupCaptures=pickupCaptures,
+  pickupBegins=pickupBegins,pickupCaptures=pickupCaptures,lostFoundVisits=lostFoundVisits,
+  finishLostFound=function() lostFoundPending=nil end,
   togglePickup=function(enabled) State.AutoPickupWonItems=enabled;pickupToggle(enabled) end,
   finishPickup=function() ThisHubInstance.FinishedWonPickup=pickupPending;pickupPending=nil end,
   pendingPickup=function() return pickupPending end,
@@ -1158,6 +1182,121 @@ do
   'finished pickup was restarted or continued blocking the next garage')
  print('PASS farming restart resumes a cancelled won-garage pickup once and never restarts finished pickup')
 end
+
+do
+ local cases=0
+ for _,pauseEnabled in ipairs({false,true}) do
+  for _,farming in ipairs({false,true}) do
+   for _,mode in ipairs({'pickup','lostfound','both'}) do
+    for _,result in ipairs({'sold','banner'}) do
+     local f=fixture({opening=100,pauseEnabled=pauseEnabled,farming=farming,
+      pickupEnabled=mode~='lostfound',lostFoundEnabled=mode~='pickup'})
+     f.toggle(true,f.garage);f.pause();f[result]();f.advance(3)
+     assert(f.rawOpen() and not f.hub.AuctionCompletion and #f.pickupBegins==0 and #f.lostFoundVisits==0,
+      'natural countdown started post-auction work: '..mode..'/'..result)
+     f.close(true);f.advance(.2)
+     assert(f.hub.AuctionCompletion and f.hub.AuctionCompletion.garage==f.garage,
+      'confirmed own win was lost during natural final countdown: '..mode..'/'..result)
+     if mode=='lostfound' then
+      assert(#f.pickupBegins==0 and #f.lostFoundVisits==1 and f.hub.PostAuctionLostFoundBusy(),
+       'Lost Found alone did not receive the completed auction')
+     else
+      assert(#f.pickupBegins==1 and f.pickupBegins[1].garage==f.garage and #f.lostFoundVisits==0,
+       'pickup must own the garage before its follow-up Lost Found visit')
+     end
+     f[result]();f.advance(.2)
+     assert(#f.pickupBegins<=1 and #f.lostFoundVisits<=1,'duplicate result duplicated post-auction work')
+     if not pauseEnabled then assert(f.counts.pauses==0,'Pause OFF sent a pause request') end
+     if not farming then assert(not f.state.Farming and f.counts.entries==0,'manual completion enabled farming') end
+     f.stop();cases+=1
+    end
+   end
+  end
+ end
+ print('PASS '..cases..' natural completion cases: pause on/off, manual/farming, pickup/Lost Found/both and delayed own-win closure')
+end
+
+do
+ for _,mode in ipairs({'pickup','lostfound'}) do
+  for _,event in ipairs({'pickup','won'}) do
+   for _,closeFirst in ipairs({false,true}) do
+    local f=fixture({opening=100,farming=false,pauseEnabled=false,
+     pickupEnabled=mode=='pickup',lostFoundEnabled=mode=='lostfound'})
+    assert(f.hub.AuctionCompletionSource=='sold','fallback fixture must retain NPCChat')
+    f.toggle(true,f.garage)
+    if closeFirst then f.close(true) end
+    f[event]()
+    if not closeFirst then
+     assert(not f.hub.AuctionCompletion and #f.pickupBegins==0 and #f.lostFoundVisits==0,
+      'fallback result bypassed the visible countdown')
+     f.advance(.2);f.close(true)
+    end
+    f.advance(.2)
+    assert(f.hub.AuctionCompletion and (mode=='pickup' and #f.pickupBegins==1 or mode=='lostfound' and #f.lostFoundVisits==1),
+     'secondary '..event..' was ignored for '..mode..' because NPCChat exists')
+    f.stop()
+   end
+  end
+ end
+ print('PASS pickup/notification fallback for each consumer before or after natural closure')
+end
+
+do
+ local nextGarage=object('Model','Fallback')
+ for _,result in ipairs({'sold','banner','pickup','won'}) do
+  local f=fixture({opening=100,pauseEnabled=false,pickupEnabled=false,lostFoundEnabled=true,
+   entries={{name='Fallback',garage=nextGarage,index=1,price=100,available=true,affordable=true}}})
+  f.toggle(true,f.garage);f.farm();f.advance(.1);f.close(true);f.advance(1)
+  assert(f.counts.entries==0,'Lost Found-only handoff left before the own-win result')
+  f[result]();f.advance(.2)
+  assert(#f.lostFoundVisits==1 and f.counts.entries==0 and f.hub.PickupTransitionBlocked(),
+   'Lost Found visit did not reserve the completed-auction handoff')
+  assert(f.actualEntry(nextGarage)=='pickup_pending' and f.counts.teleports==0,
+   'real entry teleported away during a Lost Found visit')
+  f.finishLostFound();f.advance(.3)
+  assert(f.counts.entries==1 and #f.lostFoundVisits==1,'finished Lost Found visit did not release exactly once')
+  f.stop()
+ end
+ print('PASS Lost Found-only completion owns movement until its visit finishes for all result sources')
+end
+
+do
+ local f=fixture({opening=100,pauseEnabled=false,pickupEnabled=true,lostFoundEnabled=true,farming=false})
+ f.toggle(true,f.garage);f.pickup();f.advance(.1)
+ local handoff=f.hub.PickupHandoff
+ f.togglePickup(false)
+ assert(f.hub.PickupHandoff==handoff and f.hub.PendingPickupWinObservation,
+  'pickup OFF erased a result still needed by Lost Found')
+ f.close(true);f.advance(.2)
+ assert(#f.pickupBegins==0 and #f.lostFoundVisits==1,'remaining Lost Found consumer did not finish pending own win')
+ f.stop()
+ local loss=fixture({opening=100,pauseEnabled=false,lostFoundEnabled=true,farming=false})
+ loss.toggle(true,loss.garage);loss.chat(object('Model','Auctioneer'),'Sold to OtherPlayer','Chat');loss.close(true)
+ assert(not loss.hub.PickupTransitionBlocked() and #loss.lostFoundVisits==0 and #loss.pickupBegins==0,
+  'another player win triggered own post-auction work')
+ loss.stop()
+ print('PASS independent consumer toggles preserve needed results and confirmed losses never start collection')
+end
+
+do
+ for _,mode in ipairs({'pickup','lostfound','both'}) do
+  local f=fixture({opening=100,pauseEnabled=true,farming=false,
+   pickupEnabled=mode~='lostfound',lostFoundEnabled=mode~='pickup',
+   area='Admin Event',garageName='Admin Storage Unit 3'})
+  f.toggle(true,f.garage);f.pause();f.advance(.5)
+  assert(f.counts.pauses==0 and not f.hub.PickupPauseStage and not f.hub.PauseLostFoundVisit,
+   'unsupported Admin pause requested or staged early movement')
+  f.sold();f.advance(1)
+  assert(not f.hub.AuctionCompletion and #f.pickupBegins==0 and #f.lostFoundVisits==0,
+   'Admin work started before natural completion')
+  f.close(true);f.advance(.2)
+  assert(f.hub.AuctionCompletion and (mode=='lostfound' and #f.lostFoundVisits==1 or mode~='lostfound' and #f.pickupBegins==1),
+   'Admin natural completion was blocked by Pause setting')
+  f.stop()
+ end
+ print('PASS Admin Event ignores unsupported Pause requests and completes naturally with each consumer mode')
+end
+
 '''
 
 with tempfile.TemporaryDirectory() as directory:

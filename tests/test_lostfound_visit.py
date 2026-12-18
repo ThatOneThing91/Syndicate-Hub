@@ -19,7 +19,7 @@ else:
     key = b'SYNDICATE40'
     source = bytes((byte-key[i % len(key)]-(i+1) % 251) % 256 for i, byte in enumerate(raw)).decode()
 start = source.index('local function TeleportToSelectedLostFound(')
-end = source.index('-- Optional Lost & Found visit after the won garage has been collected.', start)
+end = source.index('local function FireAuctionPause(', start)
 helpers = source[start:end]
 start = source.index('local function LostFoundLooksLikeUUID(')
 end = source.index('local function StartLostFoundUnloader(', start)
@@ -77,12 +77,16 @@ local function fixture(options)
  end
  local workspace=node('Workspace','Workspace')
  local areas=node('Areas','Folder',workspace)
- for i,name in ipairs({'Selected Area','Manual Auction Area','Changed Area'}) do
+ for i,name in ipairs({'Selected Area','Manual Auction Area','Changed Area','Admin Event'}) do
   local area=node(name,'Folder',areas)
   local box=node('Lost and Found Box','Part',area)
   box.CFrame=frame(i*100);box.Position=box.CFrame.Position
   node('LostFoundPrompt','ProximityPrompt',box)
  end
+ local debris=node('_Debris','Folder',workspace)
+ local garages=node('Garages','Folder',debris)
+ local garage=node('Admin Storage Unit 1','Model',garages)
+ local AreaAuctions={['Admin Event']={'Admin Storage Unit 1'}}
  local moves={}
  local root=setmetatable({_cf=frame(0)}, {
   __index=function(self,key) return key=='Position' and self._cf.Position or key=='CFrame' and self._cf end,
@@ -92,23 +96,54 @@ local function fixture(options)
   LostFoundUnloader=options.enabled~=false,SelectedArea='Selected Area'}
  local RunIds={LostFound=1,Farming=1}
  local HubDestroyed=false
- local ownsItems=false
- local ThisHubInstance={IndexAuctionSerial=1,PickupOwnsItems=function() return ownsItems end}
+ local ownsItems,pickupBusy,paused,unloadHeld=false,false,false,false
+ local panel={Visible=false}
+ local function GetAuctionContainer() return panel end
+ local function warn() end
+ local ThisHubInstance={IndexAuctionSerial=1,PickupOwnsItems=function() return ownsItems end,
+  PickupBusy=function() return pickupBusy end,IsLostFoundPauseHeld=function() return paused end,
+  IsWonPickupMovementHeld=function() return unloadHeld end,
+  GetAuctionNameForArea=function(_,name) return name end}
  local function GetRoot() return root end
  local queries,claims,notices={},{},{}
- local delay=0
+ local delay,claimDelay=0,0
+ local empty=false
+ local returnedItems={GUID}
+ local visitFinished=false
+ local failClaims,claimAttempts=0,0
  local GetLostItems={InvokeServer=function(_,area)
   table.insert(queries,area)
   if delay>0 then task.wait(delay) end
-  return {GUID}
+  return empty and {} or returnedItems
  end}
- local ClaimLostItem={InvokeServer=function(_,area,id) table.insert(claims,{area=area,id=id});return true end}
+ local ClaimLostItem={InvokeServer=function(_,area,id)
+  claimAttempts+=1
+  if failClaims>0 then failClaims-=1;error('temporary transport failure') end
+  local waitFor=type(claimDelay)=='function' and claimDelay(id) or claimDelay
+  if waitFor>0 then task.wait(waitFor) end
+  table.insert(claims,{area=area,id=id});return true
+ end}
  local function Notify(...) table.insert(notices,table.pack(...)) end
  __HELPERS__
  __CHECKER__
  return {state=State,runIds=RunIds,hub=ThisHubInstance,queries=queries,claims=claims,moves=moves,
   teleport=TeleportToSelectedLostFound,check=function() task.spawn(CheckLostAndFound,RunIds.LostFound) end,
   advance=advance,setDelay=function(value) delay=value end,setOwns=function(value) ownsItems=value end,
+  setPickupBusy=function(value) pickupBusy=value end,setPaused=function(value) paused=value end,
+  setClaimDelay=function(value) claimDelay=value end,setEmpty=function(value) empty=value end,
+  setItems=function(value) returnedItems=value end,isVisitFinished=function() return visitFinished end,
+  failClaims=function(value) failClaims=value end,claimAttempts=function() return claimAttempts end,
+  startPickupVisit=function()
+   pickupBusy=true;local serial=ThisHubInstance.IndexAuctionSerial
+   task.spawn(function()
+    ThisHubInstance.VisitPickupLostFound(garage,'Admin Event',function()
+     return not HubDestroyed and State.AutoPickupWonItems and ThisHubInstance.IndexAuctionSerial==serial
+    end)
+    pickupBusy=false;visitFinished=true
+   end)
+  end,
+  setUnloadHeld=function(value) unloadHeld=value end,panel=panel,garage=garage,areas=areas,
+  complete=function() ThisHubInstance.AuctionCompletion={garage=garage,serial=ThisHubInstance.IndexAuctionSerial} end,
   destroy=function() HubDestroyed=true end}
 end
 local count=0
@@ -173,6 +208,179 @@ test('unload trip holds Lost Found teleport',function()
  local f=fixture();f.hub.UnloadBusy=true
  assert(not f.teleport('Manual Auction Area',true) and #f.moves==0)
  f.hub.UnloadBusy=false;assert(f.teleport('Manual Auction Area',true))
+end)
+test('natural completion visits the captured Admin area once with manual or automatic farming',function()
+ for _,farming in ipairs({false,true}) do
+  local f=fixture({pickup=false,farming=farming});f.complete()
+  f.hub.ActiveAuctionAreaOpen=true;f.hub.ActiveAuctionAreaGarage=f.garage
+  assert(f.hub.BeginPostAuctionLostFound(f.garage,1))
+  assert(f.hub.PostAuctionLostFoundBusy() and not f.hub.CanClaimLostFound(),'pending travel must reserve movement and defer claims')
+  assert(f.hub.BeginPostAuctionLostFound(f.garage,1),'duplicate queue must reuse current visit')
+  f.advance(.1)
+  assert(#f.moves==1 and f.moves[1].X==400 and f.state.SelectedArea=='Selected Area')
+  assert(f.hub.PostAuctionLostFoundBusy() and f.hub.CanClaimLostFound(),'settling at the box must allow its claim loop')
+  f.check();f.advance(.1);assert(f.claims[1].area=='Admin Event')
+  f.advance(.6)
+  assert(not f.hub.PostAuctionLostFoundBusy() and f.hub.AuctionCompletion.lostFoundVisited)
+  assert(not f.hub.BeginPostAuctionLostFound(f.garage,1) and #f.moves==1)
+ end
+end)
+test('unconfirmed auction and visible bidding cannot queue a completion visit or claim items',function()
+ local f=fixture({pickup=false})
+ f.hub.ActiveAuctionAreaOpen=true;f.hub.ActiveAuctionAreaGarage=f.garage;f.panel.Visible=true
+ assert(not f.hub.BeginPostAuctionLostFound(f.garage,1))
+ f.check();f.advance(.1);assert(#f.queries==0 and #f.moves==0)
+ f.panel.Visible=false;f.hub.ActiveAuctionAreaOpen=false
+ f.hub.ClosedAuctionContext={garage=f.garage,serial=1}
+ f.check();f.advance(.1);assert(#f.queries==0,'hidden panel alone must not authorize claims')
+ f.complete();f.panel.Visible=true
+ assert(not f.hub.BeginPostAuctionLostFound(f.garage,1))
+ f.check();f.advance(.1);assert(#f.queries==0 and #f.moves==0)
+end)
+test('standalone visit waits through unload movement ownership',function()
+ for _,hold in ipairs({'busy','seat'}) do
+  local f=fixture({pickup=false});f.complete()
+  if hold=='busy' then f.hub.UnloadBusy=true else f.setUnloadHeld(true) end
+  assert(f.hub.BeginPostAuctionLostFound(f.garage,1))
+  f.check();f.advance(3)
+  assert(f.hub.PostAuctionLostFoundBusy() and #f.moves==0 and #f.queries==0)
+  f.hub.UnloadBusy=false;f.setUnloadHeld(false);f.advance(.2)
+  assert(#f.moves==1 and f.moves[1].X==400)
+  f.advance(.7);assert(not f.hub.PostAuctionLostFoundBusy())
+ end
+end)
+test('cancelled standalone visit cannot move or rearm after state changes',function()
+ local changes={
+  function(f) f.state.LostFoundUnloader=false end,
+  function(f) f.state.AutoPickupWonItems=true end,
+  function(f) f.runIds.LostFound+=1 end,
+  function(f) f.state.SelectedArea='Changed Area' end,
+  function(f) f.hub.IndexAuctionSerial+=1 end,
+  function(f) f.panel.Visible=true end,
+  function(f) f.destroy() end,
+ }
+ for _,change in ipairs(changes) do
+  local f=fixture({pickup=false});f.complete();f.hub.UnloadBusy=true
+  assert(f.hub.BeginPostAuctionLostFound(f.garage,1));f.advance(.1);change(f)
+  assert(not f.hub.PostAuctionLostFoundBusy());f.hub.UnloadBusy=false;f.advance(3)
+  assert(#f.moves==0 and not f.hub.PostAuctionLostFoundBusy())
+  f.state.LostFoundUnloader=true;f.state.AutoPickupWonItems=false;f.panel.Visible=false
+  assert(not f.hub.BeginPostAuctionLostFound(f.garage,1),'cancelled completion must not rearm from the watcher')
+ end
+end)
+test('missing Lost Found box releases the visit after bounded retries',function()
+ local f=fixture({pickup=false});f.complete();table.remove(f.areas.children,4)
+ assert(f.hub.BeginPostAuctionLostFound(f.garage,1));f.advance(2.4)
+ assert(#f.moves==0 and not f.hub.PostAuctionLostFoundBusy())
+ assert(f.hub.AuctionCompletion.lostFoundVisited and not f.hub.BeginPostAuctionLostFound(f.garage,1))
+end)
+test('new visible bidding cancels a same-area query before it can claim',function()
+ local f=fixture({pickup=false});f.state.SelectedArea='Admin Event';f.complete()
+ assert(f.teleport('Admin Event',true));f.setDelay(.5);f.check();f.advance(.1)
+ f.panel.Visible=true;f.hub.ActiveAuctionAreaOpen=true;f.hub.ActiveAuctionAreaGarage=f.garage
+ f.advance(.6);assert(#f.queries==1 and #f.claims==0)
+end)
+test('confirmed paused box remains claimable but a pending pause destination does not',function()
+ local f=fixture({pickup=false});f.panel.Visible=true
+ f.hub.ActiveAuctionAreaOpen=true;f.hub.ActiveAuctionAreaGarage=f.garage
+ f.setPaused(true);f.hub.PauseLostFoundVisit={pending=true}
+ f.check();f.advance(.1);assert(#f.queries==0)
+ assert(f.teleport('Admin Event',true));f.hub.PauseLostFoundVisit.pending=false
+ f.check();f.advance(.1);assert(f.claims[1].area=='Admin Event')
+ f.setDelay(.5);f.check();f.advance(.1);f.setPaused(false);f.advance(.6)
+ assert(#f.queries==2 and #f.claims==1,'resumed bidding must cancel an outstanding paused-box query')
+end)
+test('pickup collection and pending box travel gate claims until arrival',function()
+ local f=fixture();f.complete();f.hub.ClosedAuctionContext={garage=f.garage,serial=1}
+ f.setOwns(true);f.setPickupBusy(true);assert(not f.hub.CanClaimLostFound())
+ f.setOwns(false);assert(not f.hub.CanClaimLostFound(),'collected items do not prove box arrival')
+ assert(f.teleport('Admin Event',true));assert(f.hub.CanClaimLostFound())
+ assert(not f.hub.BeginPostAuctionLostFound(f.garage,1),'pickup owns its own post-collection visit')
+ f.state.AutoPickupWonItems=false;f.setPickupBusy(false);f.hub.AuctionCompletion.lostFoundVisited=true
+ assert(not f.hub.BeginPostAuctionLostFound(f.garage,1),'completed pickup visit must not be duplicated')
+end)
+test('confirmed loss or leave resumes idle claims after the auction closes',function()
+ for _,outcome in ipairs({'lost','left'}) do
+  local f=fixture({pickup=false})
+  f.hub.ClosedAuctionContext={garage=f.garage,serial=1}
+  f.hub.PickupHandoff={garage=f.garage,serial=1,outcome=outcome}
+  f.hub.ActiveAuctionAreaOpen=true;f.hub.ActiveAuctionAreaGarage=f.garage
+  assert(not f.hub.CanClaimLostFound(),'open auction area must keep claims gated')
+  f.hub.ActiveAuctionAreaOpen=false;f.panel.Visible=true
+  assert(not f.hub.CanClaimLostFound(),'visible bidding must keep claims gated')
+  f.panel.Visible=false;f.check();f.advance(.1)
+  assert(#f.queries==1 and #f.claims==1 and #f.moves==0)
+  assert(f.claims[1].area=='Selected Area' and not f.hub.AuctionCompletion)
+ end
+end)
+test('unresolved or stale auction outcomes cannot release idle claims',function()
+ for _,outcome in ipairs({'unknown','expired','won','lost'}) do
+  local f=fixture({pickup=false})
+  f.hub.ClosedAuctionContext={garage=f.garage,serial=1}
+  f.hub.PickupHandoff={garage=f.garage,serial=outcome=='lost' and 0 or 1,outcome=outcome}
+  f.check();f.advance(.1);assert(#f.queries==0 and #f.claims==0 and #f.moves==0)
+ end
+ local f=fixture({pickup=false})
+ f.hub.ClosedAuctionContext={garage=f.garage,serial=1}
+ f.hub.PickupHandoff={garage={},serial=1,outcome='left'}
+ f.check();f.advance(.1);assert(#f.queries==0,'foreign garage outcome must not release this auction')
+end)
+test('natural visit holds farming through a slow query and coalesces concurrent polls',function()
+ local f=fixture({pickup=false});f.complete();f.setDelay(1)
+ assert(f.hub.BeginPostAuctionLostFound(f.garage,1));f.advance(.7)
+ assert(f.hub.PostAuctionLostFoundBusy() and #f.queries==1 and #f.claims==0)
+ for _=1,5 do f.check() end
+ f.advance(.1);assert(#f.queries==1,'in-flight destination must not spawn duplicate queries')
+ f.advance(.4)
+ assert(#f.claims==1 and not f.hub.PostAuctionLostFoundBusy())
+ assert(f.hub.LostFoundDestination.claimPassFinished and not f.hub.LostFoundClaimPass)
+end)
+test('visit waits for every slow item claim before releasing farming',function()
+ local f=fixture({pickup=false});f.complete()
+ local second='22222222-2222-2222-2222-222222222222'
+ f.setItems({GUID,second});f.setClaimDelay(function(id) return id==GUID and .3 or 1.1 end)
+ assert(f.hub.BeginPostAuctionLostFound(f.garage,1));f.advance(.7)
+ assert(#f.claims==1 and f.hub.PostAuctionLostFoundBusy() and not f.hub.LostFoundDestination.claimPassFinished)
+ f.check();f.advance(.1);assert(#f.queries==1,'slow claims must retain the shared pass')
+ f.advance(.5);assert(#f.claims==2 and not f.hub.PostAuctionLostFoundBusy())
+ assert(f.hub.LostFoundDestination.claimPassFinished)
+end)
+test('pickup-core visit shares the same slow-claim completion hold',function()
+ local f=fixture();f.complete();f.setDelay(.5);f.setClaimDelay(.7)
+ f.startPickupVisit();f.advance(.8)
+ assert(not f.isVisitFinished() and f.hub.PickupBusy() and #f.claims==0)
+ f.advance(.6)
+ assert(f.isVisitFinished() and not f.hub.PickupBusy() and #f.claims==1)
+end)
+test('empty query signals completion but keeps the arrival settling interval',function()
+ local f=fixture({pickup=false});f.complete();f.setEmpty(true)
+ assert(f.hub.BeginPostAuctionLostFound(f.garage,1));f.advance(.1)
+ assert(f.hub.LostFoundDestination.claimPassFinished and f.hub.PostAuctionLostFoundBusy())
+ f.advance(.6);assert(not f.hub.PostAuctionLostFoundBusy() and #f.claims==0)
+end)
+test('unresponsive claim pass has a bounded visit and cannot claim into a new auction',function()
+ local f=fixture({pickup=false});f.complete();f.setDelay(20)
+ assert(f.hub.BeginPostAuctionLostFound(f.garage,1));f.advance(7.9)
+ assert(f.hub.PostAuctionLostFoundBusy() and #f.queries==1)
+ f.advance(.3);assert(not f.hub.PostAuctionLostFoundBusy() and not f.hub.LostFoundDestination.claimPassFinished)
+ f.hub.IndexAuctionSerial=2;f.hub.ActiveAuctionAreaOpen=true;f.hub.ActiveAuctionAreaGarage=f.garage;f.panel.Visible=true
+ f.advance(12.1);assert(#f.claims==0 and not f.hub.LostFoundClaimPass)
+end)
+test('toggling Lost Found off cancels the visit and its delayed claim pass',function()
+ local f=fixture({pickup=false});f.complete();f.setDelay(1)
+ assert(f.hub.BeginPostAuctionLostFound(f.garage,1));f.advance(.1)
+ local destination=f.hub.LostFoundDestination;f.state.LostFoundUnloader=false
+ f.advance(1.1)
+ assert(not f.hub.PostAuctionLostFoundBusy() and #f.claims==0 and not destination.claimPassFinished)
+end)
+test('failed claim transport keeps the visit held for the next polling retry',function()
+ local f=fixture({pickup=false});f.complete();f.failClaims(1)
+ assert(f.hub.BeginPostAuctionLostFound(f.garage,1));f.advance(.6)
+ assert(f.claimAttempts()==1 and #f.claims==0 and f.hub.PostAuctionLostFoundBusy())
+ assert(not f.hub.LostFoundDestination.claimPassFinished and not f.hub.LostFoundClaimPass)
+ f.check();f.advance(.2)
+ assert(f.claimAttempts()==2 and #f.claims==1 and f.hub.LostFoundDestination.claimPassFinished)
+ assert(not f.hub.PostAuctionLostFoundBusy())
 end)
 print('PASS '..count..' Lost & Found visit groups')
 '''.replace('__HELPERS__', helpers).replace('__CHECKER__', checker)

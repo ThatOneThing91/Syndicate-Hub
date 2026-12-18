@@ -46,6 +46,9 @@ if 'local function StartPauseAuctionWatcher()\n' in source:
     start = source.index('local function StartPauseAuctionWatcher()\n')
     end = source.index('\nStartPauseAuctionWatcher()', start)
     watcher = source[start:end]
+    support = source.find('ThisHubInstance.IsAuctionPauseSupported = function()')
+    if support >= 0:
+        watcher = source[support:source.index('local function FireAuctionPause()', support)] + watcher
 
 # Register the real backend callbacks so late enables exercise their worker
 # lifecycle wiring, rather than merely changing a mock state field.
@@ -325,6 +328,8 @@ local function fixture(options)
   return true
  end
  local function TeleportToBidEntrySquare() return TeleportToGarage(FarmingBidGarage) end
+ -- Natural-completion orchestration is exercised in test_minimum_bid.py.
+ ThisHubInstance.ObservePostAuctionCompletion=function() end
  ThisHubInstance.HasCompletedAuction=function(g) return completed and (g==nil or g==garage) end
  ThisHubInstance.IndexBidAllowed=function() return not completed end
  local callbacks={}
