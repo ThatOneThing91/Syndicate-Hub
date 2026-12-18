@@ -113,11 +113,13 @@ local function fixture(options)
  local failClaims,claimAttempts=0,0
  local GetLostItems={InvokeServer=function(_,area)
   table.insert(queries,area)
+  if options.expectedStorage then assert(area==options.expectedStorage,'wrong query storage key: '..tostring(area)) end
   if delay>0 then task.wait(delay) end
   return empty and {} or returnedItems
  end}
  local ClaimLostItem={InvokeServer=function(_,area,id)
   claimAttempts+=1
+  if options.expectedStorage then assert(area==options.expectedStorage,'wrong claim storage key: '..tostring(area)) end
   if failClaims>0 then failClaims-=1;error('temporary transport failure') end
   local waitFor=type(claimDelay)=='function' and claimDelay(id) or claimDelay
   if waitFor>0 then task.wait(waitFor) end
@@ -159,6 +161,35 @@ end)
 test('no explicit visit preserves selected-area checks without movement',function()
  local f=fixture();f.check();f.advance(.1)
  assert(f.queries[1]=='Selected Area' and #f.claims==1 and #f.moves==0)
+end)
+test('selected Admin area queries and claims Admin Storage without renaming the selection',function()
+ local f=fixture({expectedStorage='Admin Storage'});f.state.SelectedArea='Admin Event'
+ f.check();f.advance(.1)
+ assert(f.queries[1]=='Admin Storage' and #f.claims==1 and f.claims[1].area=='Admin Storage')
+ assert(f.state.SelectedArea=='Admin Event' and #f.moves==0)
+end)
+test('manual Admin visit preserves world routing and claims each returned storage item ID',function()
+ local f=fixture({expectedStorage='Admin Storage'})
+ local second='22222222-2222-2222-2222-222222222222'
+ f.setItems({{Id=GUID},{Id=second},GUID})
+ assert(f.teleport('Admin Event',true));f.check();f.advance(.1)
+ assert(f.state.SelectedArea=='Selected Area' and not f.state.Farming)
+ assert(#f.moves==1 and f.moves[1].X==400 and f.hub.LostFoundDestination.area=='Admin Event')
+ assert(f.queries[1]=='Admin Storage' and #f.claims==2)
+ local ids={}
+ for _,claim in ipairs(f.claims) do assert(claim.area=='Admin Storage');ids[claim.id]=true end
+ assert(ids[GUID] and ids[second] and f.hub.LostFoundDestination.claimPassFinished)
+end)
+test('cancelled Admin storage query cannot claim after toggle off or auction change',function()
+ for _,cancel in ipairs({function(f) f.state.LostFoundUnloader=false end,
+     function(f) f.runIds.LostFound+=1 end, function(f) f.hub.IndexAuctionSerial+=1 end,
+     function(f) f.state.SelectedArea='Changed Area' end}) do
+  local f=fixture({expectedStorage='Admin Storage'});assert(f.teleport('Admin Event',true))
+  local destination=f.hub.LostFoundDestination
+  f.setDelay(.5);f.check();f.advance(.1)
+  assert(f.queries[1]=='Admin Storage');cancel(f);f.advance(.6)
+  assert(#f.claims==0 and not destination.claimPassFinished)
+ end
 end)
 test('failed box visit cannot change the target area',function()
  local f=fixture();assert(not f.teleport('Unavailable Area',true));f.check();f.advance(.1)
@@ -219,7 +250,7 @@ test('natural completion visits the captured Admin area once with manual or auto
   f.advance(.1)
   assert(#f.moves==1 and f.moves[1].X==400 and f.state.SelectedArea=='Selected Area')
   assert(f.hub.PostAuctionLostFoundBusy() and f.hub.CanClaimLostFound(),'settling at the box must allow its claim loop')
-  f.check();f.advance(.1);assert(f.claims[1].area=='Admin Event')
+  f.check();f.advance(.1);assert(f.queries[1]=='Admin Storage' and f.claims[1].area=='Admin Storage')
   f.advance(.6)
   assert(not f.hub.PostAuctionLostFoundBusy() and f.hub.AuctionCompletion.lostFoundVisited)
   assert(not f.hub.BeginPostAuctionLostFound(f.garage,1) and #f.moves==1)
@@ -286,7 +317,7 @@ test('confirmed paused box remains claimable but a pending pause destination doe
  f.setPaused(true);f.hub.PauseLostFoundVisit={pending=true}
  f.check();f.advance(.1);assert(#f.queries==0)
  assert(f.teleport('Admin Event',true));f.hub.PauseLostFoundVisit.pending=false
- f.check();f.advance(.1);assert(f.claims[1].area=='Admin Event')
+ f.check();f.advance(.1);assert(f.queries[1]=='Admin Storage' and f.claims[1].area=='Admin Storage')
  f.setDelay(.5);f.check();f.advance(.1);f.setPaused(false);f.advance(.6)
  assert(#f.queries==2 and #f.claims==1,'resumed bidding must cancel an outstanding paused-box query')
 end)
