@@ -40,7 +40,7 @@ local AreaDropdown
 local AuctionDropdown={SetOptions=function() end,Set=function() end}
 '''+areas+block('local AreaNames = {','\n                                                                \n               ')+refresh+api+'\n'+block('local fallbackAreas=', '\nlocal areas=')+r'''
 local expected={
- ['Admin Area']={'Admin Storage Unit'},
+ ['Admin Event']={},
  ['Christmas']={},
  ['Military Base']={'Enforced Barrack','Barrack','Military Tent','Camo Airdrop','Bunker Garage'},
  ['The Mines']={'Mine Bunker','Ore Hopper Depot',"Prospector's Shack",'Twin Drill Rig'},
@@ -54,15 +54,16 @@ local expected={
  ['Cargo Ship']={'Cargo Container','Luxury Cargo Container','Steel Cargo Container','Wooden Cargo Container'},
  ['Cargo Train']={'Train Container 1','Train Container 2','Train Container 3','Train Container 4'},
 }
+for unit=1,10 do expected['Admin Event'][unit]='Admin Storage Unit '..unit end
 for day=1,25 do expected.Christmas[day]='Advent Garage '..day end
-local expectedOrder={'Admin Area','Christmas','Military Base','The Mines','Back Alley','Business Bay','Farmyard','Junk Yard','Lucky Beach','Power Plant','Shipyard','Cargo Ship','Cargo Train'}
+local expectedOrder={'Admin Event','Christmas','Military Base','The Mines','Back Alley','Business Bay','Farmyard','Junk Yard','Lucky Beach','Power Plant','Shipyard','Cargo Ship','Cargo Train'}
 local actualAreas=ThisHubInstance.GetFarmAreas()
 assert(#actualAreas==#expectedOrder and #fallbackAreas==#expectedOrder)
 for i,name in ipairs(expectedOrder) do
  assert(actualAreas[i]==name and fallbackAreas[i]==name,'backend/UI area order: '..name)
 end
 actualAreas[1]='Foreign area'
-assert(ThisHubInstance.GetFarmAreas()[1]=='Admin Area','area options must be copied')
+assert(ThisHubInstance.GetFarmAreas()[1]=='Admin Event','area options must be copied')
 local count=0
 for from, fromList in pairs(expected) do
  for to, toList in pairs(expected) do
@@ -159,6 +160,69 @@ State.MinimumBidEnabled=true
 ThisHubInstance.MinimumBidSkipUntil[ninth]=now+5
 assert(ThisHubInstance.FindFarmableAuction('Christmas')==nil,'minimum-bid skip must apply to Advent garages')
 print('PASS Christmas scan isolation, all 25 names, selected priority, fallback and existing filter skips')
+'''
+
+admin_routing_test = r'''
+local now,cash=10,1000000
+local os={clock=function() return now end}
+local task={wait=function() end}
+local ThisHubInstance={IndexSkipUntil={},MinimumBidSkipUntil={}}
+local State={SelectedArea='Admin Event',SelectedAuction='Admin Storage Unit 1',Farming=true,AutoCompleteIndex=false,MinimumBidEnabled=false}
+local units,debrisUnits,areaUnits={},{},{}
+for i=1,10 do
+ units[i]={Name='Admin Storage Unit '..i,available=true,price=500}
+ if i<=5 then table.insert(debrisUnits,units[i]) end
+ if i>=5 then table.insert(areaUnits,units[i]) end
+end
+local invalidNames={'Admin Storage Unit','Admin Storage Unit 0','Admin Storage Unit 11','Admin Storage Unit 01','Admin Storage Collection Podium','Advent Garage 1'}
+for _,name in ipairs(invalidNames) do
+ local object={Name=name,available=true,price=999999}
+ table.insert(debrisUnits,object);table.insert(areaUnits,object)
+end
+local garageFolder={GetChildren=function() return debrisUnits end}
+local debris={FindFirstChild=function(_,name) if name=='Garages' then return garageFolder end end}
+local admin={GetDescendants=function() return areaUnits end}
+local worldAreas={FindFirstChild=function(_,name) if name=='Admin Event' then return admin end end}
+local workspace={FindFirstChild=function(_,name)
+ if name=='_Debris' then return debris elseif name=='Areas' then return worldAreas end
+end}
+local function GetPlayerMoney() return cash end
+local function GetGaragePrice(garage) return garage.price,'cash' end
+local function WasNetWorthRejected() return false end
+ThisHubInstance.GetPlayerAuctionNetWorth=function() return 1000000 end
+ThisHubInstance.IsOwnAuctionDrop=function() return true end
+ThisHubInstance.IsFarmGarageAvailable=function(garage) return garage.available end
+ThisHubInstance.GetGarageAuctionNetWorth=function() return nil end
+ThisHubInstance.CheckAuctionFunds=function(price,kind,funds) return price<=funds end
+'''+block('local AreaAuctions = {', '\n                                                                                      \nThisHubInstance.GetAllowedAreaAuctions')+block('local function GetGaragesFolder()', '\nlocal function GetGarageEntry(')+block('ThisHubInstance.AuctionPriceHistory = {}', '\nThisHubInstance.FormatAuctionOption = function(')+r'''
+local snapshot=ThisHubInstance.ScanFarmAuctions('Admin Event',true)
+assert(#snapshot.entries==10,'Admin scan must find ten real units and deduplicate shared instances')
+for _,name in ipairs(invalidNames) do assert(not snapshot.byName[name],'invalid Admin auction: '..name) end
+for i=1,10 do
+ local wanted='Admin Storage Unit '..i
+ assert(snapshot.byName[wanted] and snapshot.byName[wanted].spawned==1,'missing or duplicated numbered unit: '..wanted)
+ assert(GetGarageByNameForArea('Admin Event',wanted)==units[i],'garage lookup must use real debris/area path: '..wanted)
+ State.SelectedAuction=wanted
+ local name,garage=ThisHubInstance.FindFarmableAuction('Admin Event')
+ assert(name==wanted and garage==units[i],'priority must select the numbered garage instance: '..wanted)
+end
+State.SelectedAuction='Admin Storage Unit 1'
+assert(ThisHubInstance.FindFarmableAuction('Admin Event',units[1])==nil,'excluded selected unit must respect fallback grace')
+now+=.81
+local name,garage=ThisHubInstance.FindFarmableAuction('Admin Event',units[1])
+assert(name=='Admin Storage Unit 10' and garage==units[10],'fallback must stay within Admin Event')
+units[10].available=false
+name,garage=ThisHubInstance.FindFarmableAuction('Admin Event',units[1])
+assert(garage==units[9],'unavailable Admin unit must be skipped')
+State.AutoCompleteIndex=true;ThisHubInstance.IndexSkipUntil[units[9]]=now+5
+name,garage=ThisHubInstance.FindFarmableAuction('Admin Event',units[1])
+assert(garage==units[8],'index skip must apply to Admin units')
+State.MinimumBidEnabled=true;ThisHubInstance.MinimumBidSkipUntil[units[8]]=now+5
+name,garage=ThisHubInstance.FindFarmableAuction('Admin Event',units[1])
+assert(garage==units[7],'minimum-bid skip must apply to Admin units')
+cash=0
+assert(ThisHubInstance.FindFarmableAuction('Admin Event')==nil,'unaffordable Admin units must not start')
+print('PASS Admin Event: ten numbered units, real debris/area paths, deduplication, exact names, selected priority, exclusion/fallback and existing filters')
 '''
 
 bowling = block('local bowlingCorrection', 'local function captureBowlingPacket')
@@ -293,7 +357,7 @@ with tempfile.TemporaryDirectory() as temp:
                     raise SystemExit('FAIL compile '+name+' at -O'+str(optimization)+' -g'+str(debug))
             print('PASS compiled protected wrapper, UI, key gate, backend and version-prefixed backend at -O'
                   +str(optimization)+' -g'+str(debug), flush=True)
-    for name, content in [('areas.luau', area_test), ('christmas-routing.luau', christmas_routing_test), ('bowling.luau', bowling_test), ('sampler.luau', sampler_test)]:
+    for name, content in [('areas.luau', area_test), ('christmas-routing.luau', christmas_routing_test), ('admin-routing.luau', admin_routing_test), ('bowling.luau', bowling_test), ('sampler.luau', sampler_test)]:
         path = temp/name
         path.write_text(content)
         subprocess.run([sys.argv[1], str(path)], check=True)
