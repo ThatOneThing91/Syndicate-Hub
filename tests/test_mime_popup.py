@@ -264,6 +264,50 @@ assert(reuseClicks==2 and not reusable.Enabled,'reused GUI did not close for nex
 closer.Cancel()
 print('PASS reusable GUI visibility across completions')
 
+local samReward=node('Frame','RewardPopup',hud)
+node('TextLabel','Title',samReward,{Text='Sam gave you your reward'})
+local samContinue=node('TextButton','Continue',samReward,{Text='Continue'})
+local samClicks=0
+samContinue.MouseButton1Click:Connect(function() samClicks+=1;samReward.Visible=false end)
+local otherReward=node('Frame','RewardPopup',hud)
+node('TextLabel','Title',otherReward,{Text='Bob gave you your reward'})
+node('TextLabel','QuestName',otherReward,{Text="Sam's Reward"})
+local otherContinue=node('TextButton','Continue',otherReward,{Text='Continue'})
+local otherRewardClicks=0
+otherContinue.MouseButton1Click:Connect(function() otherRewardClicks+=1 end)
+advance(now+.5)
+assert(samClicks==0 and otherRewardClicks==0,'reward popup must require confirmed arming')
+closer.Arm("Sam's Reward",'Sam')
+advance(now+.5)
+assert(samClicks==1 and not samReward.Visible,'recorded NPC reward header did not identify Continue')
+assert(otherRewardClicks==0 and otherReward.Visible,'wrong NPC reward was closed by matching quest title')
+closer.Cancel();otherReward.Visible=false
+print('PASS recorded reward header closes only the confirmed NPC reward popup')
+
+local wrongKnown=node('Frame','QuestCompleteFrame',hud)
+node('TextLabel','Title',wrongKnown,{Text='Bob gave you your reward'})
+local wrongKnownContinue=node('TextButton','Continue',wrongKnown,{Text='Continue'})
+local wrongKnownClicks=0
+wrongKnownContinue.MouseButton1Click:Connect(function() wrongKnownClicks+=1 end)
+closer.Arm("Sam's Reward",'Sam')
+advance(now+.5)
+assert(wrongKnownClicks==0 and wrongKnown.Visible,'known completion name overrode wrong NPC reward evidence')
+closer.Cancel();wrongKnown.Visible=false
+print('PASS wrong NPC reward header blocks even a known completion container')
+
+samReward.Visible=true
+closer.Arm("Sam's Reward",'Sam');closer.Cancel()
+advance(now+.5)
+assert(samClicks==1 and samReward.Visible,'cancelled reward closer clicked Continue')
+samReward.Visible=false
+closer.Arm("Sam's Reward",'Sam')
+advance(now+9)
+samReward.Visible=true
+advance(now+.5)
+assert(samClicks==1 and samReward.Visible,'expired reward closer clicked a later popup')
+samReward.Visible=false
+print('PASS reward popup cancellation and bounded timeout preserve later user interactions')
+
 local baseline=activeConnections()
 closer.Arm('Encore')
 advance(now+.1)

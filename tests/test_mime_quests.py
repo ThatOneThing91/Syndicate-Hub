@@ -25,6 +25,10 @@ start = source.index('local function createMimeQuestController(deps)')
 ending = '\n return self\nend'
 controller = source[start:source.index(ending, start)+len(ending)]
 
+frontend = source[source.index('-- SYNDICATE HUB / STORAGE HUNTERS UI'):] if '-- SYNDICATE HUB / STORAGE HUNTERS UI' in source else source
+root_match = re.search(r'local function questRoot\(\)\n.*?\nend', frontend, re.S)
+quest_root = root_match.group() if root_match else ''
+
 harness = controller + r'''
 local function newFixture()
  local clock,sequence=0,0
@@ -286,7 +290,7 @@ local function fixture()
  local Vector3={zero=vec(0)}
  local CFrame={lookAt=function(position) return cf(position.x) end}
  local function makeRoot(x)
-  return setmetatable({frame=cf(x),Parent=true,moves={}}, {
+  return setmetatable({frame=cf(x),Parent=true,moves={},IsA=function(_,kind) return kind=='BasePart' end}, {
    __index=function(root,key)
     if key=='CFrame' then return root.frame end
     if key=='Position' then return root.frame.Position end
@@ -298,7 +302,11 @@ local function fixture()
   })
  end
  f.makeRoot=makeRoot;f.root=makeRoot(0)
- local player={Character={}}
+ local function character(root)
+  return {FindFirstChild=function(_,name) if name=='HumanoidRootPart' then return root end end}
+ end
+ local player={Character=character(f.root)}
+ f.character=character
  local gui={Parent=true}
  f.player=player;f.gui=gui
  local target={Position=vec(10),CFrame=cf(10),Parent=true}
@@ -317,10 +325,9 @@ local function fixture()
  local workspace=folder('Areas',folder('Carnanval',folder('NPC',folder('Mime',npc))))
  local replicated=folder('Events',folder('UI',folder('QuestPromptTriggered',remote)))
  local game={GetService=function(_,name) assert(name=='ReplicatedStorage');return replicated end}
- local function GetRoot() return f.root end
  local function report(text) table.insert(f.reports,text) end
  local MimeQuests={enabled=true}
-''' + adapter + r'''
+''' + quest_root + '\n' + adapter + r'''
  f.visit=visitMime
  f.cancel=function() restoreVisit(visitRecord) end
  f.start=function(check)
@@ -353,7 +360,7 @@ end
 do
  local f=fixture();f.invokeWait=5
  f.start();f.run(.3)
- f.root=f.makeRoot(900);f.player.Character={}
+ f.root=f.makeRoot(900);f.player.Character=f.character(f.root)
  f.cancel();f.run(6)
  assert(f.root.Position.x==900 and #f.root.moves==0,'old visit moved respawned character')
  print('PASS adapter respawn does not restore an obsolete character position')
@@ -369,6 +376,16 @@ do
  f.start();f.run(1)
  assert(not f.ok and f.calls==1 and f.root.Position.x==0)
  print('PASS adapter remote exception restores position and releases the visit lock')
+end
+do
+ local f=fixture();f.player.Character=nil
+ f.start();f.run(1)
+ assert(not f.ok and f.calls==0 and #f.root.moves==0)
+ assert(tostring(f.result):find('Waiting for the character',1,true),'missing character must report readiness, not nil-call')
+ f.root=f.makeRoot(75);f.player.Character=f.character(f.root)
+ f.start();f.run(1)
+ assert(f.ok and f.calls==1 and f.root.Position.x==75 and #f.root.moves==2)
+ print('PASS real questRoot resolves a character that loads after the first Mime attempt')
 end
 '''
         script = Path(temporary) / 'mime_adapter.luau'

@@ -345,6 +345,22 @@ check('native activation exceptions fail without duplicating another event',func
  assert(not pcall(function() f:Run() end))
  assert(attempted==1 and f.pressed==0 and not f.dialog.Busy() and f.pg.DescendantAdded:Count()==0)
 end)
+check('recorded Thanks reward choice submits once through native dialogue',function()
+ local f=fixture();local body
+ f.onTrigger=function() local _,_,text=f:AddDialog(nil,'Thanks!');body=text end
+ f.onPress=function(button) assert(button.Text=='Thanks!') end
+ f.onWait=function()
+  body.Text='As promised, your reward. '..tostring(f.time)
+  if f.time>=2 then f.current=false end
+ end
+ assert(f:Run() and f.pressed==1 and f.triggered==1)
+ assert(f.pg.DescendantAdded:Count()==0 and not f.dialog.Busy())
+end)
+check('Thanks does not activate an unrelated generic dialogue',function()
+ local f=fixture()
+ f.onTrigger=function() local _,_,body=f:AddDialog('Dialog','Thanks!');body.Text='Here is your purchase.' end
+ assert(not pcall(function() f:Run() end));assert(f.pressed==0)
+end)
 print('NPC quest dialogue cases: '..cases)
 '''
 with tempfile.TemporaryDirectory() as tmp:
