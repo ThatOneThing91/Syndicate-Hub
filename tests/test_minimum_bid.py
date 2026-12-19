@@ -133,6 +133,8 @@ local function fixture(options)
  local ThisHubInstance={ActiveAuctionAreaOpen=true,ActiveAuctionAreaGarage=garage,IndexAuctionSerial=1,
   AuctionSnapshots={},FarmFallbackMissingSince={},FarmEntryRetryAfter={},FarmCompletedInstances={},
   PickupStartSerial=0,AuctioneerSoldSerial=0}
+ -- Quest travel is idle in these auction/filter scenarios.
+ function ThisHubInstance.QuestTravelPending() return false end
  local AuctionWonSerial=0
  local PendingGarageEntry={Garage=garage}
  local FarmingCompletedGarage
