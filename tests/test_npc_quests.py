@@ -29,7 +29,7 @@ local function fixture(options)
  options=options or {}
  local clock,sequence=0,0
  local queue={}
- local f={calls={},popups={},cancelled=0,reports={},live=true,travel=true,available={}}
+ local f={calls={},popups={},cancelled=0,reports={},live=true,travel=true,available={},nextReady=false}
  local function enqueue(at,thread)
   sequence+=1;table.insert(queue,{at=at,sequence=sequence,thread=thread})
  end
@@ -50,9 +50,13 @@ local function fixture(options)
   end
   clock=untilTime
  end
- f.wait=wait;f.delay=delay
+ f.wait=wait;f.delay=delay;f.now=function() return clock end
  f.controller=createNpcQuestController({
   requireSelection=options.requireSelection,
+  readyForNext=options.withNextReady and function(name)
+   if f.nextReadyError then error("readiness unavailable") end
+   return f.nextReady and (not f.nextReadyName or name==f.nextReadyName)
+  end or nil,
   isAvailable=options.withAvailability and function(name)
    if f.availabilityError then error('lookup failed') end
    return f.available[string.lower(name)]~=false
@@ -985,6 +989,83 @@ check('target switched after lease acquisition cannot start the previous NPC',fu
  f.onPrompt=function(npc) assert(npc=='Miner');c:OnAccepted('Dig');c:OnMark(npc,false) end
  f:run(10)
  assert(#f.calls==1 and f.calls[1]=='Miner' and not c.busy and f.lease==nil)
+end)
+
+check('known-ready next quest skips the fixed half-second handoff without accepting twice',function()
+ local f,c=fixture({withNextReady=true});c:SetEnabled(true)
+ c:OnStateSync(state('Sam',1,'Old Quest',{wins=5,finds=65}))
+ local phases=0
+ f.onPrompt=function(npc,continueVisit,oldPhase)
+  phases+=1;f.nextReady=true;f.nextReadyName=npc
+  local completedAt=f.now()
+  c:OnCompleted(npc,1,'Old Quest')
+  assert(not oldPhase())
+  local nextPhase=continueVisit(function() return true end)
+  assert(nextPhase and f.now()==completedAt,'known ready choice waited for the fixed cooldown')
+  assert(nextPhase());phases+=1
+  c:OnStateSync(state(npc,2,'New Quest',{wins=0,finds=0}))
+  assert(not nextPhase() and not continueVisit(function() return true end))
+ end
+ f:run(2)
+ assert(#f.calls==1 and phases==2 and #f.popups==1 and not record(c,'Sam').need)
+end)
+
+check('next quest keeps its normal delay when readiness is unknown or lookup fails',function()
+ for _,failed in ipairs({false,true}) do
+  local f,c=fixture({withNextReady=true});f.nextReadyError=failed;c:SetEnabled(true)
+  c:OnStateSync(state('Sam',1,'Old Quest',{wins=5,finds=65}))
+  f.onPrompt=function(npc,continueVisit)
+   local completedAt=f.now();c:OnCompleted(npc,1,'Old Quest')
+   local nextPhase=continueVisit(function() return true end)
+   assert(nextPhase and f.now()-completedAt>=0.499,'unknown readiness bypassed normal grace')
+   assert(nextPhase());c:OnStateSync(state(npc,2,'New Quest'))
+  end
+  f:run(2);assert(#f.calls==1 and not record(c,'Sam').need)
+ end
+end)
+
+check('ready acknowledgement arriving during handoff ends only the remaining cooldown',function()
+ local f,c=fixture({withNextReady=true});c:SetEnabled(true)
+ c:OnStateSync(state('Sam',1,'Old Quest',{wins=5,finds=65}))
+ f.onPrompt=function(npc,continueVisit)
+  local completedAt=f.now();c:OnCompleted(npc,1,'Old Quest')
+  f.delay(.12,function() f.nextReady=true;f.nextReadyName=npc end)
+  local nextPhase=continueVisit(function() return true end)
+  local elapsed=f.now()-completedAt
+  assert(nextPhase and elapsed>=.12 and elapsed<.25,'late known-ready acknowledgement still waited full cooldown')
+  assert(nextPhase() and record(c,npc).need,'readiness must not imply acceptance')
+  c:OnStateSync(state(npc,2,'New Quest'));assert(not nextPhase())
+ end
+ f:run(2);assert(#f.calls==1 and not record(c,'Sam').need)
+end)
+
+check('queued completed quest starts immediately only when next action is already known ready',function()
+ for _,ready in ipairs({false,true}) do
+  local f,c=fixture({withNextReady=true});f.nextReady=ready;c:SetEnabled(true)
+  f.onPrompt=function(npc) c:OnStateSync(state(npc,2,'New Quest')) end
+  c:OnCompleted('Sam',1,'Old Quest');f:run(.1)
+  assert(#f.calls==(ready and 1 or 0),'queued completion used wrong readiness delay')
+  f:run(1);assert(#f.calls==1 and #f.popups==1)
+ end
+end)
+
+check('queued post-completion readiness becoming available avoids the remaining handoff delay',function()
+ local f,c=fixture({withNextReady=true});c:SetEnabled(true)
+ f.onPrompt=function(npc)
+  assert(f.now()>=.12 and f.now()<.25,'queued ready acknowledgement waited full cooldown')
+  c:OnStateSync(state(npc,2,'New Quest'))
+ end
+ c:OnCompleted('Sam',1,'Old Quest')
+ f.delay(.12,function() f.nextReady=true end)
+ f:run(.3);assert(#f.calls==1 and not record(c,'Sam').need)
+end)
+
+check('known-ready handoff never bypasses a failed-request retry cooldown',function()
+ local f,c=fixture({withNextReady=true});f.nextReady=true;c:SetEnabled(true)
+ f.onPrompt=function() return false end
+ c:OnCompleted('Sam',1,'Old Quest');f:run(.1);assert(#f.calls==1)
+ f:run(7);assert(#f.calls==1,'known-ready hint retried the same failed action immediately')
+ f:run(2);assert(#f.calls==2,'normal bounded retry was lost')
 end)
 print('PASS all-NPC quest lifecycle cases: '..cases)
 '''

@@ -142,6 +142,57 @@ end
 
 -- MIME_POPUP_HELPER
 
+-- Existing ownership tests inject their recorded native UI callbacks explicitly.
+-- Production has no manual-signal fallback; the separate driver suite tests that.
+local productionPopupCloser=createMimePopupCloser
+createMimePopupCloser=function(pg,hg,settings)
+ local options={};for k,v in pairs(settings or {}) do options[k]=v end
+ local waiting=false
+ local function shown(button)
+  local at=button
+  while at and at~=pg do
+   if at:IsA('GuiObject') and not at.Visible or at:IsA('ScreenGui') and not at.Enabled then return false end
+   at=at.Parent
+  end
+  return at==pg
+ end
+ if not options.press then
+  options.press=function(button,current)
+   if not current() then return false,{state='notSent',pending=false} end
+   for _,sig in ipairs({button.MouseButton1Click,button.Activated}) do
+    if type(getconnections)=='function' then
+     local ok,list=pcall(getconnections,sig)
+     if ok then
+      local fired=false
+      for _,c in ipairs(list) do
+       if c.Enabled~=false then
+        if type(c.Fire)=='function' then fired=pcall(function() c:Fire() end) or fired
+        elseif type(c.Function)=='function' then fired=pcall(c.Function) or fired end
+       end
+      end
+      if fired then return true,{state='sent',pending=false} end
+     end
+    end
+   end
+   if type(firesignal)=='function' then
+    local fired=pcall(firesignal,button.MouseButton1Click)
+    if fired then
+     task.delay(.2,function()
+      if not waiting and current() and shown(button) then pcall(firesignal,button.Activated) end
+     end)
+     return true,{state='sent',pending=false}
+    end
+   end
+   return true,{state='uncertain',pending=false}
+  end
+ end
+ local value=productionPopupCloser(pg,hg,options)
+ local arm,wait=value.Arm,value.Wait
+ value.Arm=function(name,npc,native) waiting=native==true;return arm(name,npc,native) end
+ value.Wait=function(...) waiting=true;return wait(...) end
+ return value
+end
+
 local world=node('Folder','World')
 local playerGui=node('PlayerGui','PlayerGui',world)
 local hub=node('ScreenGui','SyndicateHub',playerGui)
@@ -727,6 +778,113 @@ do
  value.Arm('Sam Reward','Sam',true);advance(now+.5)
  assert(clicks==0 and panel.Visible);value.Destroy()
  print('PASS quest-like words do not authorize a completion popup OK')
+end
+
+
+do
+ local pg=node('PlayerGui','PlayerGui',world);local hg=node('ScreenGui','Hub',pg)
+ local panel=node('Frame','RewardPopup',pg);local title=node('TextLabel','Title',panel,{Text='You finished the quest!'})
+ node('TextLabel','NPCName',panel,{Text='Sam'})
+ local button=node('TextButton','OK',panel,{Text='OK'})
+ local calls,sends,finished=0,0,{};local ready=false
+ local value=productionPopupCloser(pg,hg,{
+  beforePress=function(root,candidate)
+   assert(root==panel and candidate==button and title.Text=='You finished the quest!')
+   return function(sent,receipt) finished[#finished+1]={sent=sent,state=receipt.state} end
+  end,
+  press=function(candidate,current)
+   calls+=1;assert(candidate==button and current())
+   if not ready then return false,{state='notSent',pending=false,reason='Waiting for listener.'} end
+   sends+=1;panel.Visible=false
+   return true,{state='sent',pending=false}
+  end,
+ })
+ value.Arm('Sam Reward','Sam',true)
+ task.delay(.7,function() ready=true end)
+ assert(value.Wait(function() return true end,{stayUntilClosed=true}))
+ assert(calls>=2 and sends==1 and #finished==calls)
+ for index,receipt in ipairs(finished) do
+  assert(receipt.sent==(index==#finished) and receipt.state==(index==#finished and 'sent' or 'notSent'))
+ end
+ value.Destroy()
+ print('PASS undispatched reward replies retry late readiness and finish their scoped receipts accurately')
+end
+
+do
+ local pg=node('PlayerGui','PlayerGui',world);local hg=node('ScreenGui','Hub',pg)
+ local panel=node('Frame','RewardPopup',pg)
+ node('TextLabel','Title',panel,{Text='You finished the quest!'})
+ node('TextLabel','NPCName',panel,{Text='Sam'})
+ node('TextButton','OK',panel,{Text='OK'})
+ local calls,finishes=0,0
+ local value=productionPopupCloser(pg,hg,{
+  beforePress=function()
+   return function(sent,receipt) assert(sent and receipt.state=='uncertain');finishes+=1 end
+  end,
+  press=function() calls+=1;error('native delivery outcome unavailable') end,
+ })
+ value.Arm('Sam Reward','Sam',true);advance(now+2)
+ assert(calls==1 and finishes==1 and panel.Visible)
+ value.Destroy()
+ print('PASS uncertain reward delivery retains one submission and a conservative handoff receipt')
+end
+
+do
+ local pg=node('PlayerGui','PlayerGui',world);local hg=node('ScreenGui','Hub',pg)
+ local panel=node('Frame','QuestCompleted',pg)
+ node('TextLabel','Title',panel,{Text='I have a job for you.'})
+ node('TextLabel','NPCName',panel,{Text='Sam'})
+ local button=node('TextButton','OK',panel,{Text="I'll do it"});local clicks=0
+ local value=productionPopupCloser(pg,hg,{press=function() clicks+=1;return true,{state='sent'} end})
+ value.Arm('Sam Reward','Sam',true);advance(now+.6)
+ assert(clicks==0 and panel.Visible,'stale OK name overrode the actual acceptance label')
+ button.Text='Thanks';advance(now+.1)
+ assert(clicks==1,'scoped Thanks completion reply was not recognized')
+ value.Destroy()
+ print('PASS a visible acceptance label overrides a stale OK name while scoped Thanks remains supported')
+end
+
+do
+ local pg=node('PlayerGui','PlayerGui',world);local hg=node('ScreenGui','Hub',pg)
+ local panel=node('Frame','QuestCompleted',pg)
+ local title=node('TextLabel','Title',panel,{Text='You finished the quest!'})
+ node('TextLabel','NPCName',panel,{Text='Sam'})
+ local button=node('TextButton','OK',panel,{Text='OK'})
+ local clicks,retired=0,false;local began=now
+ local value=productionPopupCloser(pg,hg,{
+  press=function()
+   clicks+=1;title.Text='I have a job for you.';button.Text="I'll do it";retired=true
+   return true,{state='sent',pending=false}
+  end,
+  acknowledged=function(root) return root==panel and retired end,
+ })
+ value.Arm('Sam Reward','Sam',true)
+ task.delay(.1,function()
+  retired=false
+  button.Parent=nil
+  node('TextButton','OK',panel,{Text="I'll do it"})
+ end)
+ local ok=value.Wait(function() return now-began<2 end,{stayUntilClosed=true})
+ assert(ok and clicks==1 and panel.Visible and now-began<1,
+  'retired completion root blocked or resubmitted when its transient receipt cleared')
+ value.Destroy()
+ print('PASS acknowledged popup retirement survives receipt clearing and a reused acceptance root')
+end
+
+do
+ local pg=node('PlayerGui','PlayerGui',world);local hg=node('ScreenGui','Hub',pg)
+ local panel=node('Frame','RewardPopup',pg)
+ node('TextLabel','Title',panel,{Text='You finished the quest!'})
+ node('TextLabel','NPCName',panel,{Text='Sam'})
+ node('TextButton','OK',panel,{Text='OK'})
+ local calls=0
+ local value=productionPopupCloser(pg,hg,{press=function() calls+=1;return false,{state='notSent'} end})
+ value.Arm('Sam Reward','Sam',true);advance(now+.1)
+ local before=calls;assert(before>0)
+ value.Cancel();advance(now+1)
+ assert(calls==before,'a readiness retry survived cancellation')
+ value.Destroy()
+ print('PASS cancellation invalidates queued undispatched reward retries')
 end
 
 local baseline=activeConnections()

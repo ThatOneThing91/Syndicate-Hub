@@ -33,6 +33,7 @@ def extract_factory(begin, return_prefix):
     return frontend[a:b]
 helpers = '\n'.join([
     extract('local function questRoot()', '\nend'),
+    extract_factory('local function createNpcQuestButtonDriver(deps)', '\n return {Press=press'),
     extract_factory('local function createMimePopupCloser(', '\n return {Arm=arm'),
     extract('local function createNpcQuestController(deps)', '\n return self\nend'),
     extract_factory('local function createNpcQuestDirectory(', '\n return {Find=find'),
@@ -107,6 +108,9 @@ local function fixture(options)
  local Vector3={zero=vec(0)}
  local CFrame={lookAt=function(position) return cf(position.x) end}
  local UDim2={new=function(...) return {...} end}
+ local Enum={ScreenInsets={None='None'},UserInputType={MouseButton1='MouseButton1'},UserInputState={Begin='Begin',End='End'}}
+ local uiNodes={}
+ local buttonSerial=0
  local guiClasses={Frame=true,CanvasGroup=true,TextLabel=true,TextButton=true,ImageButton=true,ImageLabel=true}
  local methods={}
  function methods:IsA(kind)
@@ -120,6 +124,21 @@ local function fixture(options)
   return false
  end
  function methods:GetChildren() return table.clone(self.children) end
+ function methods:GetGuiObjectsAtPosition(x,y)
+  local result={}
+  for _,button in ipairs(uiNodes) do
+   if button:IsA('GuiButton') and button.Parent and button:IsDescendantOf(self) then
+    local current=button;local shown=true
+    while current and current~=self do
+     if current.Visible==false or current.Enabled==false then shown=false;break end
+     current=current.Parent
+    end
+    local p,s=button.AbsolutePosition,button.AbsoluteSize
+    if shown and p and s and x>=p.X and x<=p.X+s.X and y>=p.Y and y<=p.Y+s.Y then result[#result+1]=button end
+   end
+  end
+  return result
+ end
  function methods:GetDescendants()
   local result={}
   local function visit(n) for _,child in ipairs(n.children) do result[#result+1]=child;visit(child) end end
@@ -142,7 +161,12 @@ local function fixture(options)
  local function node(class,name,parent,props)
   local self={children={},signals={},props={ClassName=class,Name=name,Visible=true,Enabled=true,Active=true,Text=''}}
   for _,name in ipairs({'DescendantAdded','DescendantRemoving','ChildAdded','Destroying'}) do self.props[name]=signal() end
-  if class=='TextButton' or class=='ImageButton' then self.props.MouseButton1Click=signal();self.props.Activated=signal() end
+  if class=='TextButton' or class=='ImageButton' then
+   self.props.MouseButton1Click=signal();self.props.Activated=signal()
+   buttonSerial+=1
+   self.props.AbsolutePosition={X=50+((buttonSerial-1)%15)*100,Y=50+math.floor((buttonSerial-1)/15)*40}
+   self.props.AbsoluteSize={X=80,Y=30}
+  end
   if class=='ProximityPrompt' then self.props.Triggered=signal() end
   if class=='RemoteEvent' then self.props.OnClientEvent=signal() end
   setmetatable(self,{
@@ -170,11 +194,12 @@ local function fixture(options)
    end,
   })
   for k,v in pairs(props or {}) do self[k]=v end
-  self.Parent=parent;return self
+  self.Parent=parent;uiNodes[#uiNodes+1]=self;return self
  end
  f.node=node
  local world=node('Folder','World')
  local workspace=node('Workspace','Workspace',world)
+ workspace.CurrentCamera={ViewportSize={X=1920,Y=1080}}
  local parent=node('PlayerGui','PlayerGui',world)
  local gui=node('ScreenGui','SyndicateHub',parent)
  local player={Character=node('Model','Player',workspace)}
@@ -229,7 +254,33 @@ local function fixture(options)
  for _,name in ipairs({'QuestStateSync','ExclamationMarkUpdate','NewQuestAccepted','QuestCompleted'}) do
   remotes[name]=node('RemoteEvent',name,questEvents)
  end
- local game={GetService=function(_,name) assert(name=='ReplicatedStorage');return replicated end}
+ local pressedButton
+ local VirtualInputManager={}
+ function VirtualInputManager:SendMouseButtonEvent(x,y,button,down)
+  assert(button==0,'quest replies must use primary mouse input')
+  f.engineInputs=(f.engineInputs or 0)+1
+  if down then
+   pressedButton=parent:GetGuiObjectsAtPosition(x,y)[1]
+  else
+   local target=pressedButton;pressedButton=nil
+   if not target or not target.Parent then return end
+   f.engineClicks=(f.engineClicks or 0)+1
+   local input={UserInputType=Enum.UserInputType.MouseButton1,UserInputState=Enum.UserInputState.End,Position={X=x,Y=y}}
+   task.spawn(function() target.MouseButton1Click:Fire() end)
+   task.spawn(function() target.Activated:Fire(input,1) end)
+  end
+ end
+ local GuiService={MenuIsOpen=false,GetInsetArea=function() return {Min={X=0,Y=0},Max={X=1920,Y=1080}} end,
+  GetGuiInset=function() return {X=0,Y=0},{X=0,Y=0} end}
+ local UserInputService={GetFocusedTextBox=function() return nil end,IsMouseButtonPressed=function() return false end}
+ local game={GetService=function(_,name)
+  if name=='ReplicatedStorage' then return replicated end
+  if name=='VirtualInputManager' then return VirtualInputManager end
+  if name=='GuiService' then return GuiService end
+  if name=='UserInputService' then return UserInputService end
+  if name=='Workspace' then return workspace end
+  error('unexpected service '..tostring(name))
+ end}
  local Backend={
   TryAcquireQuestTravel=function(owner,allowSeated)
    if f.blocked or (humanoid.SeatPart and not allowSeated) then return false end
@@ -294,7 +345,8 @@ local function fixture(options)
  local function makeDialogue(text)
   if questDialog then hideDialogue(questDialog) end
   if options.worldDialogue then
-   questDialog=node('BillboardGui','Dialogue',npc,{Adornee=npc:FindFirstChild('HumanoidRootPart')})
+   -- Interactive world-space UI is PlayerGui-owned and points at the NPC.
+   questDialog=node('BillboardGui','Dialogue',options.workspaceBillboard and npc or parent,{Adornee=npc:FindFirstChild('HumanoidRootPart')})
   else questDialog=node('Frame',options.genericDialogue and 'Dialogue' or 'QuestDialog',parent) end
   if options.identifyDialogue then node('TextLabel','NPCName',questDialog,{Text=npcName}) end
   local body=options.mimeOffer and 'Welcome to the carnival! I have a job for you.'

@@ -1168,6 +1168,176 @@ check('a rebuilt OK button in the acknowledged completion root retains the dupli
  assert(not f.dialog.Acknowledging(other))
  root.Visible=false;assert(not f.dialog.Acknowledging(replacement))
 end)
+check('proven notSent final reply retries promptly without another Talk or a submission lock',function()
+ local f=fixture();local attempts=0;local reports={}
+ f.onTrigger=function() f:AddDialog() end
+ f.deps.report=function(message) table.insert(reports,message) end
+ f.deps.press=function()
+  attempts+=1
+  if f.time<.5 then return false,{state='notSent',pending=false,reason='Reply is covered.'} end
+  f.pressed+=1;f.current=false;return true,{state='sent',pending=false}
+ end
+ assert(f:Run() and f.triggered==1 and f.pressed==1 and attempts>=2 and f.time<1)
+ assert(#reports==1 and reports[1]=='Reply is covered.')
+end)
+check('proven notSent acknowledgment retries its same receipt instead of consuming it',function()
+ local f=fixture();local root;local attempts=0
+ f.onTrigger=function()
+  if f.triggered==1 then root=f:AddDialog('Dialog','Thanks!');root.children[1].Text='You finished quest!'
+  else f:AddDialog() end
+ end
+ f.deps.press=function()
+  attempts+=1
+  if attempts==1 then return false,{state='notSent',pending=false,reason='Input is not ready.'} end
+  f.pressed+=1
+  if f.pressed==1 then root.Visible=false else f.current=false end
+  return true,{state='sent',pending=false}
+ end
+ assert(f:Run() and f.triggered==2 and f.pressed==2 and attempts==3)
+end)
+check('sent and uncertain final receipts keep their submission lock across rebuilt replies',function()
+ for _,state in ipairs({'sent','uncertain'}) do
+  local f=fixture();local root,button
+  f.onTrigger=function() root,button=f:AddDialog() end
+  f.deps.press=function()
+   f.pressed+=1;button.Visible=false;node('TextButton','Accept',root,{Text="I'll do it."})
+   return true,{state=state,pending=false}
+  end
+  f.onWait=function() if f.time>=2 then f.current=false end end
+  assert(f:Run() and f.pressed==1 and f.triggered==1)
+ end
+end)
+check('persistent readiness diagnostics survive the normal dialogue deadline',function()
+ local f=fixture();local lastReport;f.deps.stayUntilConfirmed=true;f.deps.dialogueTimeout=.3
+ f.onTrigger=function() f:AddDialog() end
+ f.deps.report=function(message) lastReport=message end
+ f.deps.press=function() return false,{state='notSent',pending=false,reason='Native input is unavailable.'} end
+ f.onWait=function() if f.time>=1 then f.current=false end end
+ assert(f:Run() and lastReport=='Native input is unavailable.' and f.triggered==1)
+end)
+check('contextual completed Thanks acknowledges then Talks again without a completion packet',function()
+ local f=fixture();local root
+ f.onTrigger=function()
+  if f.triggered==1 then root=f:AddDialog('Dialog','Thanks!');root.children[1].Text='You finished quest!'
+  else f:AddDialog() end
+ end
+ f.onPress=function() if f.pressed==1 then root.Visible=false else f.current=false end end
+ assert(f:Run() and f.pressed==2 and f.triggered==2)
+end)
+check('uncertain delivery reports its diagnosis immediately without retrying a final reply',function()
+ local f=fixture();local reports={};f.deps.stayUntilConfirmed=true;f.deps.dialogueTimeout=.3
+ f.onTrigger=function() f:AddDialog() end
+ f.deps.report=function(message) table.insert(reports,{message=message,at=f.time}) end
+ f.deps.press=function()
+  f.pressed+=1;return true,{state='uncertain',pending=false,reason='Delivery could not be confirmed; waiting.'}
+ end
+ f.onWait=function() if f.time>=1 then f.current=false end end
+ assert(f:Run() and f.pressed==1 and f.triggered==1)
+ assert(reports[1].at==0 and reports[#reports].message=='Delivery could not be confirmed; waiting.')
+end)
+check('acknowledged completion can reuse its root or reply for an offer with stale completion text',function()
+ for _,reuseButton in ipairs({false,true}) do
+  local f=fixture();local root,button;local receipt;local readyAt
+  f.onTrigger=function() root,button=f:AddDialog('Dialog','Thanks!');root.children[1].Text='You finished quest!' end
+  f.deps.press=function(choice)
+   f.pressed+=1
+   if f.pressed==1 then
+    assert(choice==button)
+    if reuseButton then button.Text="I'll do it."
+    else button.Visible=false;node('TextButton','Accept',root,{Text="I'll do it."}) end
+    receipt={state='sent',pending=true};readyAt=f.time+.5
+    return true,receipt
+   end
+   assert(f.time>=readyAt and not receipt.pending and f.triggered==1)
+   assert(f.dialog.RewardAcknowledged(f.npc,root))
+   f.current=false;return true,{state='sent',pending=false}
+  end
+  f.onWait=function()
+   if f.time<readyAt then assert(f.pressed==1 and not f.dialog.RewardAcknowledged(f.npc))
+   else receipt.pending=false end
+  end
+  assert(f:Run() and f.pressed==2 and f.triggered==1)
+ end
+end)
+check('completion acknowledgment survives its server event only until owned forward UI evidence',function()
+ local f=fixture();local root,button;local receipt={state='sent',pending=true}
+ f.onTrigger=function() root,button=f:AddDialog('Dialog','Thanks!');root.children[1].Text='You finished quest!' end
+ f.deps.press=function() f.pressed+=1;f.current=false;return true,receipt end
+ assert(f:Run() and f.pressed==1 and not f.dialog.RewardAcknowledged(f.npc))
+ receipt.pending=false
+ assert(not f.dialog.RewardAcknowledged(f.npc),'unchanged receipt was treated as closed')
+ button.Text="I'll do it."
+ assert(f.dialog.RewardAcknowledged(f.npc,root))
+ local other=node('Model','Other',f.world)
+ assert(not f.dialog.RewardAcknowledged(other,root))
+ local foreign=node('Frame','Dialog',f.pg)
+ assert(not f.dialog.RewardAcknowledged(f.npc,foreign))
+ f.time+=61;assert(not f.dialog.RewardAcknowledged(f.npc))
+ f.time=0;f.dialog.Cancel();assert(not f.dialog.RewardAcknowledged(f.npc))
+end)
+check('distinct explicitly named completion receipts acknowledge once each before acceptance',function()
+ local f=fixture();local root
+ f.onTrigger=function()
+  if f.triggered<=2 then
+   root=f:AddDialog('Dialog','Thanks!');root.children[1].Text='You finished quest!'
+   node('TextLabel','NPCName',root,{Text='Sam'})
+   node('TextLabel','QuestName',root,{Text='Sam quest '..tostring(f.triggered)})
+  else f:AddDialog() end
+ end
+ f.onPress=function() if f.pressed<=2 then root.Visible=false else f.current=false end end
+ assert(f:Run() and f.pressed==3 and f.triggered==3)
+end)
+check('scoped closer acknowledgment transfers its exact popup into a native next offer',function()
+ for _,name in ipairs({'RewardPopup','QuestCompleted'}) do
+  local f=fixture();local root,button=f:AddDialog(name,'OK')
+  root.children[1].Text='You finished quest!';node('TextLabel','NPCName',root,{Text='Sam'})
+  local finish=f.dialog.BeginRewardAcknowledgement(f.npc,root,button)
+  assert(type(finish)=='function' and not f.dialog.ReadyForNext(f.npc))
+  root.children[1].Text='I have a job for you.';button.Text="I'll do it."
+  finish(true,{state='sent',pending=false})
+  assert(f.dialog.RewardAcknowledged(f.npc,root) and f.dialog.ReadyForNext(f.npc))
+  assert(f.dialog.WaitClear(f.npc,function() return true end,true))
+  f.onPress=function() f.current=false end
+  assert(f:Run() and f.pressed==1 and f.triggered==0)
+ end
+end)
+check('closer acknowledgment cannot retain ownership after notSent cancellation or foreign scope',function()
+ for _,failure in ipairs({'notSent','cancel','foreign'}) do
+  local f=fixture();local root,button=f:AddDialog('QuestCompleted','OK')
+  root.children[1].Text='You finished quest!'
+  node('TextLabel','NPCName',root,{Text=failure=='foreign' and 'Other' or 'Sam'})
+  local finish=f.dialog.BeginRewardAcknowledgement(f.npc,root,button)
+  if failure=='foreign' then assert(finish==nil)
+  else
+   assert(type(finish)=='function')
+   if failure=='cancel' then f.dialog.Cancel();finish(true,{state='sent',pending=false})
+   else finish(false,{state='notSent',pending=false}) end
+  end
+  button.Text="I'll do it."
+  assert(not f.dialog.RewardAcknowledged(f.npc,root) and not f.dialog.ReadyForNext(f.npc))
+ end
+end)
+check('an acknowledged popup retargeted to another NPC is not a completed handoff',function()
+ for _,name in ipairs({'RewardPopup','QuestCompleted'}) do
+  local f=fixture();local root,button=f:AddDialog(name,'OK')
+  root.children[1].Text='You finished quest!'
+  local speaker=node('TextLabel','NPCName',root,{Text='Sam'})
+  local finish=f.dialog.BeginRewardAcknowledgement(f.npc,root,button)
+  finish(true,{state='sent',pending=false})
+  speaker.Text='Other';button.Text="I'll do it."
+  assert(not f.dialog.RewardAcknowledged(f.npc,root) and not f.dialog.ReadyForNext(f.npc))
+ end
+end)
+check('unchanged explicitly named completion receipt is never acknowledged repeatedly',function()
+ local f=fixture();local root
+ f.onTrigger=function()
+  root=f:AddDialog('Dialog','Thanks!');root.children[1].Text='You finished quest!'
+  node('TextLabel','NPCName',root,{Text='Sam'});node('TextLabel','QuestName',root,{Text='Same quest'})
+ end
+ f.onPress=function() root.Visible=false end
+ f.onWait=function() if f.time>=2 then f.current=false end end
+ assert(f:Run() and f.pressed==1 and f.triggered==2)
+end)
 check('quest-like words do not match the bounded completion sentence parser',function()
  local f=fixture()
  f.onTrigger=function() local root=f:AddDialog('QuestDialog','OK');root.children[1].Text='You finished questioning Sam.' end
