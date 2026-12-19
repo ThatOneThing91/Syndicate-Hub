@@ -38,6 +38,7 @@ notify_at = source.index('local notifyRemote =', source.index('ThisHubInstance.F
 notify_start = source.rfind('\ndo\n', 0, notify_at)
 won_notification = source[notify_start:source.index('ThisHubInstance.IndexSkipUntil = setmetatable', notify_at)]
 gate = block('ThisHubInstance.IndexBidAllowed = function()', 'local AutoBidLoopRunning')
+rotation = block('ThisHubInstance.IsFarmRotationAuction = function(', 'ThisHubInstance.IndexBidAllowed = function()') if 'ThisHubInstance.IsFarmRotationAuction = function(' in source else ''
 bid = block('local AutoBidLoopRunning', 'ThisHubInstance.SetAutoBid = function')
 pause = block('ThisHubInstance.IsAuctionPauseSupported = function()', '\nStartPauseAuctionWatcher()')
 leave = block('ThisHubInstance.IndexSkipUntil = setmetatable', 'local function FarmGarage(')
@@ -45,9 +46,11 @@ wait = block('local function WaitForAuctionFinished(', 'local NetWorthRejectedGa
 route = block('ThisHubInstance.FindFarmableAuction = function', 'ThisHubInstance.FormatAuctionOption =')
 farm = block('local function StartFarming(', '\nlocal function GetMyVehicle(')
 actual_farm_garage = block('local function FarmGarage(', '\nlocal function StartFarming(').replace(
-    'local function FarmGarage(', 'local function ActualFarmGarage(', 1)
+    'local function FarmGarage(', 'ActualFarmGarage = function(', 1)
 pickup_toggle = block('CreateToggle(FarmingPage, "Auto Pickup Won Items", "AutoPickupWonItems",',
                       '\n\nCreateToggle(')
+rotation_toggle = block('CreateToggle(FarmingPage, "Rotate to Selected Auction", "RotateUnavailableAuctions",', '\n\nCreateToggle(') if 'CreateToggle(FarmingPage, "Rotate to Selected Auction", "RotateUnavailableAuctions",' in source else ''
+rotation_frontend = block("toggle(farming,'Pause Auction'", "section(farming,'UNLOADING')") if "toggle(farming,'Rotate to Selected Auction'" in source else ''
 farming_start = source.index('\n\nCreateToggle(', source.index('CreateToggle(FarmingPage, "Auto Pickup Won Items",'))
 farming_toggle = source[farming_start:source.index('local function SetupTestsRuleBuilder()', farming_start)]
 stop_workers = block('ThisHubInstance.StopFarmingWorkers = function', '-- The game can reject an item')
@@ -114,6 +117,7 @@ local function fixture(options)
  local State={MinimumBidEnabled=options.enabled~=false,MinimumStartingBid=options.minimum or 100,
   Farming=options.farming~=false,AutoBid=true,PauseAuction=options.pauseEnabled~=false,AutoCompleteIndex=options.index==true,
   AutoPickupWonItems=options.pickupEnabled==true,LostFoundUnloader=options.lostFoundEnabled==true,
+  RotateUnavailableAuctions=options.rotating==true,
   SelectedArea=options.area or 'Area A',SelectedAuction=options.garageName or 'Preferred'}
  local RunIds={Farming=1,LostFound=1}
  local HubDestroyed=false
@@ -195,6 +199,7 @@ local function fixture(options)
  local function Notify(title,message) table.insert(notifications,{title=title,message=message}) end
  local function TeleportToBidEntrySquare() end
  local function TeleportToSelectedLostFound() end
+ local function GetRoot() return nil end
  local function WasNetWorthRejected() return false end
  local BidEvent={FireServer=function() counts.bids+=1 end}
  local RequestAuctionPause={FireServer=function() counts.pauses+=1 end}
@@ -207,7 +212,11 @@ local function fixture(options)
  function ThisHubInstance.IsFarmGarageAvailable(g) return not ThisHubInstance.FarmCompletedInstances[g] end
  function ThisHubInstance.IsOwnAuctionDrop() return true end
  local function CanAffordGarage() return true end
- local function TeleportToGarage() counts.teleports+=1;return false end
+ local function TeleportToGarage(g)
+  counts.teleports+=1
+  if options.onTeleport then return options.onTeleport(g,State,ThisHubInstance) end
+  return options.teleport==true
+ end
  function ThisHubInstance.ScanFarmAuctions(area)
   assert(area==State.SelectedArea,'farmer escaped selected area')
   return {entries=options.entries or {}}
@@ -246,21 +255,24 @@ local function fixture(options)
    if child=='UI' then return UIEvents end
   end} end
  end}
+ local ActualFarmGarage
  local function FarmGarage(name,area,runId,g)
   assert(not AuctionIsOpen() and not ThisHubInstance.ActiveAuctionAreaOpen,'entered another garage before leaving')
   counts.entries+=1;table.insert(enterRecords,{name=name,area=area,garage=g})
+  if options.actualFarm then return ActualFarmGarage(name,area,runId,g) end
   State.Farming=false
   return 'finished'
  end
  local FarmingPage={}
- local pickupToggle,farmingToggle
+ local pickupToggle,farmingToggle,rotationToggle
  local function CreateToggle(page,label,key,callback)
   assert(page==FarmingPage)
   if key=='AutoPickupWonItems' then pickupToggle=callback
   elseif key=='Farming' then farmingToggle=callback
+  elseif key=='RotateUnavailableAuctions' then rotationToggle=callback
   else error('unexpected lifecycle toggle '..key) end
  end
-'''+core+completion+events+gate+bid+pause+sold_pickup+won_notification+leave+wait+route+actual_farm_garage+farm+stop_workers+pickup_toggle+farming_toggle+r'''
+'''+core+completion+events+rotation+gate+bid+pause+sold_pickup+won_notification+leave+wait+route+actual_farm_garage+farm+stop_workers+pickup_toggle+farming_toggle+rotation_toggle+r'''
  -- Pause visibility is an independent UI observation; exercise the real
  -- transition gate without recreating the pause-label GUI in this harness.
  ThisHubInstance.IsPickupAuctionPaused=function() return pausedUI end
@@ -271,7 +283,7 @@ local function fixture(options)
  return {state=State,hub=ThisHubInstance,garage=garage,outline=outline,container=container,button=bidButton,
   counts=counts,notifications=notifications,records=enterRecords,advance=advance,run=run,task=task,
   bid=StartAutoBidLoop,pause=StartPauseAuctionWatcher,farm=function() StartFarming(1) end,
-  actualEntry=function(g) return ActualFarmGarage(State.SelectedAuction,State.SelectedArea,1,g) end,
+  actualEntry=function(g,name) return ActualFarmGarage(name or State.SelectedAuction,State.SelectedArea,1,g) end,
   check=function() return ThisHubInstance.CheckAuctionFilters(garage,1) end,
   checkMinimum=function() return ThisHubInstance.CheckMinimumBidAuction(garage,1) end,
   checkIndex=function() return ThisHubInstance.CheckIndexAuction(garage,1) end,
@@ -298,6 +310,7 @@ local function fixture(options)
   finishPickup=function() ThisHubInstance.FinishedWonPickup=pickupPending;pickupPending=nil end,
   pendingPickup=function() return pickupPending end,
   toggleFarming=function(enabled) State.Farming=enabled;farmingToggle(enabled) end,
+  toggleRotation=function(enabled) State.RotateUnavailableAuctions=enabled;rotationToggle(enabled) end,
   stopFarmingWorkers=function(preserve) ThisHubInstance.StopFarmingWorkers(preserve) end,
   farmTargets=function() return FarmingCurrentGarage,FarmingBidGarage,FarmingWaitingGarage end,
   stop=function() HubDestroyed=true end,
@@ -1455,6 +1468,234 @@ do
  print('PASS known current higher bids reject stale prices without weak fallback; equal, lower and unrelated bids allow completion')
 end
 
+
+-- Selected-auction rotation uses the real entry, bid, pause and leave paths.
+local function rotatingFixture(options)
+ options=options or {}
+ options.enabled=options.enabled==true
+ options.rotating=options.rotating~=false
+ options.pauseEnabled=options.pauseEnabled~=false
+ options.area='Lucky Beach';options.garageName='Beach Locker'
+ local f
+ if not options.onTeleport then
+  options.onTeleport=function(g)
+   if options.rotating then
+    assert(f.hub.IsFarmRotationAuction(g),'fallback was not marked before entry movement')
+    assert(not f.hub.IndexBidAllowed(),'rotation allowed a bid during entry')
+   end
+   f.open();f.toggle(true,g);return true
+  end
+ end
+ f=fixture(options)
+ f.state.SelectedAuction='Surf Shack'
+ f.close(true)
+ f.hub.ClosedAuctionContext=nil;f.hub.PickupHandoff=nil
+ return f,options
+end
+
+-- Ordinary fallback bidding must remain exactly as before when this option is off.
+do
+ local f=rotatingFixture({rotating=false,pauseEnabled=false,opening=100})
+ f.bid()
+ f.task.delay(1,function() f.sold();f.close(true) end)
+ assert(f.run(function() return f.actualEntry(f.garage,'Beach Locker') end)=='finished')
+ assert(f.counts.bids>0 and f.counts.leaves==0 and not f.hub.FarmRotationTarget)
+ f.stop()
+ print('PASS rotation OFF preserves ordinary fallback bidding and completion')
+end
+
+-- Rotation is established before entry can open bidding and overrides bid/index/price choices.
+do
+ for _,mode in ipairs({'none','minimum','index','both'}) do
+  local f=rotatingFixture({opening=100,minimum=1,enabled=mode=='minimum' or mode=='both',
+   index=mode=='index' or mode=='both',outline=true,pickupEnabled=true,lostFoundEnabled=true})
+  f.bid();f.pause()
+  local result=f.run(function() return f.actualEntry(f.garage,'Beach Locker') end)
+  assert(result=='filter_skipped',mode..': '..tostring(result)..' leaves='..f.counts.leaves..' bids='..f.counts.bids)
+  assert(f.counts.leaves==1 and f.counts.bids==0 and f.counts.pauses==0,'rotation bid or paused: '..mode)
+  assert(not f.hub.FarmRotationTarget and f.hub.FarmCompletedInstances[f.garage])
+  assert(#f.pickupBegins==0 and #f.lostFoundVisits==0,'leaving a rotation auction invented a win')
+  assert(f.state.SelectedArea=='Lucky Beach' and f.state.SelectedAuction=='Surf Shack')
+  f.stop()
+ end
+ print('PASS rotation arms before actual entry and skips fallback without bidding pause or filter overrides')
+end
+
+-- Available selected auctions retain priority, and manually entered auctions are never disposable.
+do
+ local options={entries={}}
+ local f=rotatingFixture(options)
+ local preferred=object('Model','Surf Shack')
+ options.entries={{name='Beach Locker',garage=f.garage,price=1000,index=2,available=true,affordable=true},
+  {name='Surf Shack',garage=preferred,price=100,index=1,available=true,affordable=true}}
+ assert(f.run(function() return f.actualEntry(f.garage,'Beach Locker') end)=='priority_changed')
+ assert(f.counts.teleports==0 and f.counts.leaves==0)
+ local name,g=f.hub.FindFarmableAuction('Lucky Beach')
+ assert(name=='Surf Shack' and g==preferred)
+ f.open();f.toggle(true,f.garage);f.bid();f.pause();f.advance(.25)
+ assert(not f.hub.IsFarmRotationAuction(f.garage) and f.counts.leaves==0 and f.counts.bids>0,
+  'toggle made a manual auction disposable')
+ f.stop()
+ print('PASS selected priority is preserved and manually entered auctions never inherit rotation')
+end
+
+-- A rejected leave retries only this garage; an unresolved request cannot start another.
+do
+ local f=rotatingFixture({opening=100,replies={{result=false},{result=true,close=true,serverClose=true}}})
+ f.bid();f.pause()
+ assert(f.run(function() return f.actualEntry(f.garage,'Beach Locker') end)=='filter_skipped')
+ assert(f.counts.leaves==2 and f.counts.bids==0 and f.counts.pauses==0)
+ f.stop()
+ local pending,options=rotatingFixture({replies={{result=true,delay=2,close=true,serverClose=true}},entries={}})
+ local result
+ pending.task.spawn(function() result=pending.actualEntry(pending.garage,'Beach Locker') end)
+ pending.advance(.7)
+ assert(pending.hub.IndexLeaveRequest and pending.counts.leaves==1 and result==nil)
+ options.entries={{name='Surf Shack',garage=object('Model','Surf Shack'),price=10,index=1,available=true,affordable=true}}
+ pending.farm();pending.advance(.5)
+ assert(pending.counts.entries==0 and pending.counts.leaves==1,'entered or replayed leave while previous request unresolved')
+ pending.advance(2)
+ assert(result=='filter_skipped' and pending.counts.entries==1 and pending.records[1].name=='Surf Shack')
+ pending.stop()
+ print('PASS rejected rotation leaves retry and unresolved replies block next-auction entry')
+end
+
+-- Editing controls before a leave cancels disposal; after send the request must be retired safely.
+do
+ for _,change in ipairs({'toggle','area','selection','run'}) do
+  local f=rotatingFixture()
+  local result
+  f.task.spawn(function() result=f.actualEntry(f.garage,'Beach Locker') end)
+  f.advance(.05)
+  if change=='toggle' then f.state.RotateUnavailableAuctions=false
+  elseif change=='area' then f.state.SelectedArea='Junk Yard'
+  elseif change=='selection' then f.state.SelectedAuction='Beach Locker'
+  else f.runIds.Farming+=1 end
+  f.advance(.6)
+  assert(f.counts.leaves==0,'stale rotation left after '..change)
+  assert(not f.hub.IsFarmRotationAuction(f.garage),'stale marker survived '..change)
+  f.stop()
+ end
+ local f=rotatingFixture({replies={{result=true,delay=1,close=true,serverClose=true}}})
+ local result
+ f.task.spawn(function() result=f.actualEntry(f.garage,'Beach Locker') end)
+ f.advance(.6);assert(f.hub.IndexLeaveRequest)
+ f.state.RotateUnavailableAuctions=false;f.state.SelectedAuction='Beach Locker';f.bid()
+ f.advance(.5);assert(f.counts.bids==0 and result==nil,'control edits escaped an in-flight leave')
+ f.advance(1)
+ assert(result=='filter_skipped' and f.counts.leaves==1 and not f.hub.IndexLeaveRequest)
+ f.stop()
+ print('PASS rotation control edits cancel unsent work and retain already-sent leave ownership')
+end
+
+-- A previous won garage keeps priority over rotation until its pickup has finished.
+do
+ local f=fixture({opening=100,pickupEnabled=true,rotating=true,enabled=false})
+ f.close(true);f.sold();assert(f.hub.HasCompletedAuction() and f.pendingPickup())
+ f.state.SelectedAuction='Surf Shack'
+ local target=object('Model','Beach Locker')
+ assert(f.run(function() return f.actualEntry(target,'Beach Locker') end)=='pickup_pending')
+ assert(f.counts.teleports==0 and f.counts.leaves==0 and not f.hub.FarmRotationTarget)
+ assert(f.pendingPickup().garage==f.garage)
+ f.stop()
+ print('PASS won-item collection remains ahead of a new rotation auction')
+end
+
+
+-- Actual farming reselects within this area after each confirmed disposal.
+do
+ local f,options
+ options={actualFarm=true,entries={}}
+ options.onTeleport=function(g)
+  assert(f.state.SelectedArea=='Lucky Beach' and f.state.SelectedAuction=='Surf Shack')
+  assert(not f.rawOpen() and not f.hub.ActiveAuctionAreaOpen,'next rotation started before closure')
+  if g.Name=='Surf Shack' then
+   assert(not f.hub.IsFarmRotationAuction(g),'preferred auction was marked disposable')
+   f.state.Farming=false;return true
+  end
+  assert(f.hub.IsFarmRotationAuction(g) and not f.hub.IndexBidAllowed())
+  f.open();f.toggle(true,g);return true
+ end
+ f=rotatingFixture(options)
+ local other=object('Model','Beach Crate')
+ local preferred=object('Model','Surf Shack')
+ options.entries={{name='Beach Locker',garage=f.garage,price=100,index=2,available=true,affordable=true},
+  {name='Beach Crate',garage=other,price=90,index=1,available=true,affordable=true}}
+ options.replies={{result=true,close=true,serverClose=true},{result=true,close=true,serverClose=true,run=function()
+  table.insert(options.entries,{name='Surf Shack',garage=preferred,price=10,index=3,available=true,affordable=true})
+ end}}
+ f.bid();f.pause();f.farm();f.advance(4)
+ assert(f.counts.leaves==2 and f.counts.entries==3,'rotation did not continue to the newly available selection')
+ assert(f.records[1].name=='Beach Locker' and f.records[2].name=='Beach Crate' and f.records[3].name=='Surf Shack')
+ for _,record in ipairs(f.records) do assert(record.area=='Lucky Beach') end
+ assert(f.counts.bids==0 and f.counts.pauses==0 and not f.state.Farming)
+ f.stop()
+ print('PASS full rotation loop retires fallbacks and resumes exact selected type within its area')
+end
+
+-- OFF must retire an uncommitted marker immediately; re-enabling cannot skip a live auction.
+do
+ local f=rotatingFixture()
+ f.task.spawn(function() f.actualEntry(f.garage,'Beach Locker') end)
+ f.advance(.05);assert(f.hub.IsFarmRotationAuction(f.garage))
+ f.toggleRotation(false);f.toggleRotation(true)
+ assert(not f.hub.IsFarmRotationAuction(f.garage),'OFF/ON revived a retired fallback marker')
+ f.bid();f.advance(.7)
+ assert(f.counts.bids>0 and f.counts.leaves==0,'re-enabled rotation disposed of a now-normal auction')
+ f.stop()
+ for _,change in ipairs({'area','selection','run'}) do
+  local f=rotatingFixture()
+  f.task.spawn(function() f.actualEntry(f.garage,'Beach Locker') end)
+  f.advance(.05)
+  if change=='area' then f.state.SelectedArea='Junk Yard'
+  elseif change=='selection' then f.state.SelectedAuction='Beach Locker'
+  else f.runIds.Farming=2 end
+  assert(not f.hub.IsFarmRotationAuction(f.garage))
+  f.state.SelectedArea='Lucky Beach';f.state.SelectedAuction='Surf Shack';f.runIds.Farming=1
+  assert(not f.hub.IsFarmRotationAuction(f.garage),'invalidated marker revived after restoring '..change)
+  f.stop()
+ end
+ print('PASS cancelled rotation cannot revive when toggles or selections are restored')
+end
+
+
+-- Restart preserves an accepted leave even when the area-close event never arrives.
+do
+ local f,options=rotatingFixture({replies={{result=true,delay=1.2,close=true}},entries={}})
+ local result
+ f.task.spawn(function() result=f.actualEntry(f.garage,'Beach Locker') end)
+ f.advance(.6);assert(f.hub.IndexLeaveRequest and f.hub.FarmRotationTarget.leaving)
+ f.toggleFarming(false);f.advance(.2);assert(result~=nil)
+ options.entries={{name='Surf Shack',garage=object('Model','Surf Shack'),price=10,index=1,available=true,affordable=true}}
+ f.toggleFarming(true);f.advance(2.5)
+ assert(f.counts.leaves==1 and f.counts.entries==1,'restart lost or replayed the accepted rotation leave')
+ assert(f.records[1].name=='Surf Shack' and not f.hub.FarmRotationTarget and not f.hub.IndexLeaveRequest)
+ f.stop()
+ print('PASS farming restart retains accepted rotation leave until hidden-UI closure settles')
+end
+
+'''
+
+if rotation_frontend:
+    assert re.search(r'RotateUnavailableAuctions\s*=\s*false', source)
+    assert "['Rotate to Selected Auction']='RotateUnavailableAuctions'" in source
+    harness += r'''
+do
+ local farming={}
+ local rows,calls={},{}
+ local function backendState(key,default) return default end
+ local function backendToggle(key,value) table.insert(calls,{key=key,value=value}) end
+ local function toggle(page,label,description,initial,callback)
+  assert(page==farming);table.insert(rows,{label=label,initial=initial,callback=callback})
+ end
+''' + rotation_frontend + r'''
+ assert(#rows==2 and rows[1].label=='Pause Auction' and rows[2].label=='Rotate to Selected Auction')
+ assert(rows[2].initial==false,'rotation must default OFF')
+ rows[2].callback(true);rows[2].callback(false)
+ assert(#calls==2 and calls[1].key=='RotateUnavailableAuctions' and calls[1].value==true
+  and calls[2].key=='RotateUnavailableAuctions' and calls[2].value==false)
+ print('PASS actual Farming toggle appears directly under Pause Auction and routes ON/OFF to the default-off backend option')
+end
 '''
 
 with tempfile.TemporaryDirectory() as directory:
