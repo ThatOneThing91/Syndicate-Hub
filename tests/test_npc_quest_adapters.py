@@ -88,6 +88,9 @@ local function node(class,name,parent,props)
   end
   walk(self);return result
  end
+ function self:FindFirstChildOfClass(kind)
+  for _,child in ipairs(self.children) do if child:IsA(kind) then return child end end
+ end
  function self:GetPropertyChangedSignal(property)
   if not self.signals[property] then self.signals[property]=signal() end
   return self.signals[property]
@@ -121,8 +124,89 @@ local function directoryFixture(build)
  if build then build(npc,bill,frame) end
  local marks={}
  local dir=createNpcQuestDirectory(areas,function(name,value) table.insert(marks,{name,value}) end)
- return {areas=areas,folder=folder,npc=npc,bill=bill,frame=frame,marks=marks,dir=dir}
+ return {areas=areas,beach=beach,folder=folder,npc=npc,bill=bill,frame=frame,marks=marks,dir=dir}
 end
+check('recorded direct Lucky Beach Sam path is discovered with its visible quest marker',function()
+ local areas=node('Folder','Areas')
+ local beach=node('Folder','Lucky Beach',areas)
+ local sam=node('Model','Sam',beach)
+ node('Humanoid','Humanoid',sam)
+ local head=node('Part','Head',sam)
+ local bill=node('BillboardGui','Quest',head)
+ node('TextLabel','Status',bill,{Text='!'})
+ local marks={}
+ local dir=createNpcQuestDirectory(areas,function(name,value) table.insert(marks,{name,value}) end)
+ assert(dir.Find('Sam')==sam and dir.Find('sam')==sam)
+ assert(#marks==1 and marks[1][1]=='Sam' and marks[1][2]==true)
+ dir.Seed();assert(#marks==2)
+ dir.Destroy()
+end)
+check('direct area NPC with no visible marker is resolvable for server-known quest updates',function()
+ local f=directoryFixture()
+ local sam=node('Model','Sam',f.beach)
+ node('Humanoid','Humanoid',sam)
+ node('ProximityPrompt','Talk',sam,{ActionText='Talk'})
+ assert(f.dir.Find('Sam')==sam and #f.marks==0)
+end)
+check('ordinary direct area models with exclamation decorations are not quest NPCs',function()
+ local f=directoryFixture()
+ local garage=node('Model','Surf Shack',f.beach)
+ node('BillboardGui','ExclamationMark',garage)
+ local decoration=node('Part','Quest Statue',f.beach)
+ node('TextLabel','Status',decoration,{Text='!'})
+ assert(f.dir.Find('Surf Shack')==nil and f.dir.Find('Quest Statue')==nil and #f.marks==0)
+end)
+check('direct NPC streaming Humanoid after its marker binds earlier descendants once',function()
+ local f=directoryFixture()
+ local sam=node('Model','Sam',f.beach)
+ local head=node('Part','Head',sam)
+ local billboard=node('BillboardGui','Quest',head)
+ local label=node('TextLabel','Status',billboard,{Text='!'})
+ assert(f.dir.Find('Sam')==nil and #f.marks==0)
+ node('Humanoid','Humanoid',sam)
+ assert(f.dir.Find('Sam')==sam and #f.marks==1 and f.marks[1][1]=='Sam')
+ local listeners=label:GetPropertyChangedSignal('Visible'):Count()
+ for i=1,20 do node('Part','Extra'..i,sam) end
+ assert(#f.marks==1 and label:GetPropertyChangedSignal('Visible'):Count()==listeners)
+ billboard.Enabled=false;billboard.Enabled=true
+ assert(#f.marks==2)
+end)
+check('direct and folder NPCs with the same event name remain ambiguous',function()
+ local f=directoryFixture()
+ local direct=node('Model','Beach Captain',f.beach)
+ node('Humanoid','Humanoid',direct)
+ assert(f.dir.Find('Beach Captain')==nil)
+ direct:Remove()
+ assert(f.dir.Find('Beach Captain')==f.npc)
+end)
+check('direct NPC streaming out removes marker listeners and replacement is discovered',function()
+ local f=directoryFixture()
+ local sam=node('Model','Sam',f.beach)
+ node('Humanoid','Humanoid',sam)
+ local label=node('TextLabel','Status',sam,{Text='!'})
+ assert(f.dir.Find('Sam')==sam and #f.marks==1)
+ sam:Remove()
+ assert(f.dir.Find('Sam')==nil and label:GetPropertyChangedSignal('Visible'):Count()==0)
+ label.Visible=false;label.Visible=true
+ assert(#f.marks==1)
+ local replacement=node('Model','Sam',f.beach)
+ node('Humanoid','Humanoid',replacement)
+ local replacementLabel=node('TextLabel','Status',replacement,{Text='!'})
+ assert(f.dir.Find('Sam')==replacement and #f.marks==2)
+ f.dir.Destroy()
+ assert(replacementLabel:GetPropertyChangedSignal('Visible'):Count()==0)
+end)
+check('direct models that lose their Humanoid cannot remain quest lookup targets',function()
+ local f=directoryFixture()
+ local sam=node('Model','Sam',f.beach)
+ local humanoid=node('Humanoid','Humanoid',sam)
+ local label=node('TextLabel','Status',sam,{Text='!'})
+ assert(f.dir.Find('Sam')==sam and #f.marks==1)
+ humanoid:Remove()
+ assert(f.dir.Find('Sam')==nil)
+ label.Visible=false;label.Visible=true
+ assert(#f.marks==1)
+end)
 check('directory seeds loaded visible exclamation and finds NPC case-insensitively',function()
  local f=directoryFixture(function(_,_,frame) node('TextLabel','Status',frame,{Text=' <b>!</b> '}) end)
  assert(#f.marks==1 and f.marks[1][1]=='Beach Captain' and f.marks[1][2]==true)
@@ -226,16 +310,17 @@ local function cf(x) return {Position=vec(x),LookVector=vec(1)} end
 local Vector3={zero=vec(0)}
 local CFrame={lookAt=function(position) return cf(position.x) end}
 ''' + adapter + r'''
-local function visitFixture()
+local function visitFixture(useInteraction)
  local clock,sequence=0,0
  local queue={}
- local f={live=true,idle=true,calls=0,reports={},invokeWait=0,held=nil,reserved=nil,acquires=0,releases=0}
+ local f={live=true,idle=true,calls=0,nativeCalls=0,remoteReads=0,reports={},invokeWait=0,held=nil,reserved=nil,acquires=0,releases=0}
  local function schedule(at,thread)
   sequence+=1;table.insert(queue,{at=at,sequence=sequence,thread=thread})
  end
  local function spawn(fn) schedule(clock,coroutine.create(fn)) end
  local function delay(seconds,fn) schedule(clock+seconds,coroutine.create(fn)) end
  local function wait(seconds) return coroutine.yield(seconds) end
+ f.wait=wait
  function f.run(seconds)
   local untilTime=clock+seconds
   local steps=0
@@ -280,7 +365,13 @@ local function visitFixture()
   root=function() return f.root end,
   character=function() return f.character end,
   find=function(name) assert(name=='Beach Captain');return f.npc end,
-  remote=function() return f.remote end,
+  remote=function() f.remoteReads+=1;return f.remote end,
+  interact=useInteraction and function(actual,isCurrent)
+   assert(actual==f.npc and f.held,'native Talk must own the NPC visit lease')
+   f.nativeCalls+=1;f.isCurrent=isCurrent
+   if f.onInteract then return f.onInteract(isCurrent) end
+   return isCurrent()
+  end or nil,
   wait=wait,delay=delay,
   report=function(text) table.insert(f.reports,text) end,
   acquire=function(owner)
@@ -382,6 +473,107 @@ check('hub closure prevents a settled request and safely cancels reservation',fu
  assert(f.adapter.CanTravel())
  f.start();f.run(.1);f.live=false;f.adapter.Cancel();f.run(1)
  assert(f.ok and f.result==false and f.calls==0 and f.root.Position.x==0 and f.held==nil)
+end)
+check('native dialogue holds NPC position and lease through confirmation without direct RPC',function()
+ local f=visitFixture(true);f.remote=nil
+ f.onInteract=function(isCurrent)
+  assert(isCurrent() and f.root.Position.x==13.5 and f.held)
+  f.wait(2)
+  assert(isCurrent() and f.root.Position.x==13.5 and f.held)
+  return {confirmed=true}
+ end
+ f.start();f.run(.3)
+ assert(f.nativeCalls==1 and f.adapter.Busy() and f.held and f.root.Position.x==13.5)
+ assert(f.calls==0 and f.remoteReads==0 and #f.root.moves==1)
+ f.run(3)
+ assert(f.ok and f.result.confirmed and f.root.Position.x==0 and #f.root.moves==2)
+ assert(f.held==nil and not f.adapter.Busy() and f.calls==0 and f.remoteReads==0)
+ assert(not f.isCurrent(),'completed visits must not authorize later native button presses')
+end)
+check('native dialogue cancellation restores home immediately and prevents late interaction',function()
+ local f=visitFixture(true);local accepted=0
+ f.onInteract=function(isCurrent)
+  f.wait(4)
+  if isCurrent() then accepted+=1;return true end
+  return false
+ end
+ f.start();f.run(.3);f.adapter.Cancel()
+ assert(f.root.Position.x==0 and f.held==nil and not f.isCurrent() and f.adapter.Busy())
+ assert(not f.adapter.CanTravel())
+ assert(f.adapter.Prompt('Beach Captain',function() return true end)==false)
+ f.run(5)
+ assert(f.ok and f.result==false and accepted==0 and f.nativeCalls==1 and f.calls==0)
+ assert(#f.root.moves==2 and not f.adapter.Busy() and f.remoteReads==0)
+end)
+check('native dialogue timeout restores home and invalidates interaction without overlapping visits',function()
+ local f=visitFixture(true);local accepted=0
+ f.onInteract=function(isCurrent)
+  f.wait(20)
+  if isCurrent() then accepted+=1;return true end
+  return false
+ end
+ f.start();f.run(13)
+ assert(f.root.Position.x==0 and f.held==nil and not f.isCurrent() and f.adapter.Busy())
+ assert(#f.reports==1 and not f.adapter.CanTravel())
+ assert(f.adapter.Prompt('Beach Captain',function() return true end)==false)
+ f.run(10)
+ assert(f.ok and f.result==false and accepted==0 and f.nativeCalls==1 and f.calls==0)
+ assert(#f.root.moves==2 and not f.adapter.Busy() and f.remoteReads==0)
+end)
+check('native dialogue cancelled while settling is never opened',function()
+ local f=visitFixture(true)
+ f.start();f.run(.1);f.adapter.Cancel();f.run(1)
+ assert(f.ok and f.result==false and f.nativeCalls==0 and f.calls==0 and f.remoteReads==0)
+ assert(f.root.Position.x==0 and f.held==nil and not f.adapter.Busy())
+end)
+check('native confirmation is cancelled by competing activity, respawn, removal, or lost authorization',function()
+ for _,kind in ipairs({'idle','alive','character','root','npc','target','authorized'}) do
+  local f=visitFixture(true);local authorized=true;local accepted=0
+  f.onInteract=function(isCurrent)
+   f.wait(1)
+   if isCurrent() then accepted+=1;return true end
+   return false
+  end
+  f.start(function() return authorized end);f.run(.3)
+  if kind=='idle' then f.idle=false
+  elseif kind=='alive' then f.live=false
+  elseif kind=='character' then f.root=f.makeRoot(900);f.character={}
+  elseif kind=='root' then f.root.Parent=nil
+  elseif kind=='npc' then f.npc.Parent=nil
+  elseif kind=='target' then f.target.Parent=nil
+  else authorized=false end
+  assert(not f.isCurrent())
+  f.run(2)
+  assert(f.ok and f.result==false and accepted==0 and f.held==nil and not f.adapter.Busy())
+  assert(f.nativeCalls==1 and f.calls==0 and f.remoteReads==0)
+  if kind=='character' then assert(f.root.Position.x==900 and #f.root.moves==0) end
+ end
+end)
+check('native interaction failures and refusals restore home and release the movement lease',function()
+ for _,throws in ipairs({false,true}) do
+  local f=visitFixture(true)
+  f.onInteract=function(isCurrent)
+   assert(isCurrent())
+   if throws then error('Talk prompt unavailable') end
+   return false
+  end
+  f.start();f.run(1)
+  assert(f.ok==not throws and f.root.Position.x==0 and f.held==nil and not f.adapter.Busy())
+  assert(f.nativeCalls==1 and f.calls==0 and f.remoteReads==0 and #f.root.moves==2)
+  if throws then assert(tostring(f.result):find('Talk prompt unavailable',1,true))
+  else assert(f.result==false) end
+ end
+end)
+check('nearby native dialogue holds a lease without unnecessarily moving the player',function()
+ local f=visitFixture(true);f.root=f.makeRoot(8)
+ f.onInteract=function(isCurrent)
+  f.wait(1);assert(f.held and isCurrent() and f.root.Position.x==8);return true
+ end
+ f.start();f.run(.3)
+ assert(f.nativeCalls==1 and f.adapter.Busy() and f.held and #f.root.moves==0)
+ f.run(2)
+ assert(f.ok and f.result==true and f.root.Position.x==8 and #f.root.moves==0)
+ assert(f.held==nil and not f.adapter.Busy() and f.calls==0 and f.remoteReads==0)
 end)
 print('PASS NPC quest adapter cases: '..cases)
 '''

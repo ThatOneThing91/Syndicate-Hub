@@ -341,6 +341,15 @@ check('unknown same-quest snapshots do not renew an exhausted retry budget',func
  f:run(120);assert(#f.calls==3 and record(c,'Surfer').attempts==3)
 end)
 
+check('actual lookup and dialogue failures remain visible during bounded retries',function()
+ local f,c=fixture();c:SetEnabled(true);c:OnMark('Sam',true)
+ f.onPrompt=function() error('Quest dialogue did not appear',0) end
+ f:run(60)
+ assert(#f.calls==3 and not c.busy and f.lease==nil)
+ assert(string.find(f.reports[#f.reports],'Quest dialogue did not appear',1,true))
+ assert(string.find(f.reports[#f.reports],'Toggle off/on to retry.',1,true))
+end)
+
 print('PASS all-NPC quest lifecycle cases: '..cases)
 '''
 with tempfile.TemporaryDirectory() as temporary:
