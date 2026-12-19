@@ -216,7 +216,7 @@ local function fixture(options)
  node('Humanoid','Humanoid',npc)
  node('Part','HumanoidRootPart',npc,{CFrame=cf(100)})
  local talk=node('ProximityPrompt','NPCQuestPrompt',npc,{ActionText='Talk'})
- local mark=node('BillboardGui','QuestMarker',npc)
+ local mark=node('BillboardGui','QuestMarker',npc,{Enabled=not options.initialReady})
  local markLabel=node('TextLabel','Exclamation',mark,{Text='!'})
  local replicated=node('Folder','ReplicatedStorage',world)
  local events=node('Folder','Events',replicated)
@@ -260,6 +260,7 @@ local function fixture(options)
   mark.Enabled=value;emit('ExclamationMarkUpdate',npcName,value)
  end
  local questDialog,choice,rewardPopup
+ local bindAcceptance
  local function hideDialogue(dialog)
   dialog.Visible=false;dialog.Enabled=false
  end
@@ -273,7 +274,17 @@ local function fixture(options)
   else questDialog=node('Frame',options.genericDialogue and 'Dialogue' or 'QuestDialog',parent) end
   local body=options.mimeOffer and 'Welcome to the carnival! I have a job for you.'
    or ('The job: '..(text=='Thanks!' and 'As promised, your reward.' or 'Win auctions for the next quest.'))
-  node('TextLabel','Body',questDialog,{Text=body})
+  local bodyLabel=node('TextLabel','Body',questDialog,{Text=body})
+  if options.typingDuration then
+   bodyLabel.MaxVisibleGraphemes=0;f.typingDoneAt=clock+options.typingDuration
+   for tick=1,math.ceil(options.typingDuration*10) do
+    task.delay(tick*.1,function() bodyLabel.MaxVisibleGraphemes=tick end)
+   end
+  end
+  if options.continueBeforeOffer and text~='Thanks!' then
+   local advance=node('TextButton','Continue',questDialog,{Text='Continue'})
+   advance.MouseButton1Click:Connect(function() f.dialogContinues=(f.dialogContinues or 0)+1 end)
+  end
   choice=node('TextButton','Choice',questDialog,{Text=text})
   node('TextButton','Reject',questDialog,{Text='Maybe later.'})
   if options.mimeOffer then
@@ -283,6 +294,11 @@ local function fixture(options)
    end
   end
   f.dialog=questDialog;return choice
+ end
+ local function showInlineOffer()
+  choice.Parent=nil
+  choice=node('TextButton','Choice',questDialog,{Text="I'll do it."})
+  f.stage='offer';bindAcceptance(choice);setMark(true)
  end
  local function showReward()
   rewardPopup=node('Frame','RewardPopup',parent)
@@ -295,10 +311,32 @@ local function fixture(options)
    local function finishPopup()
     f.continueAt=clock;rewardPopup.Visible=false
     f.stage=options.noNext and 'none' or 'offer'
+    if options.inlineNextOffer and not options.noNext then
+     showInlineOffer()
+    end
     setMark(not options.noNext)
    end
    if options.popupCloseDelay then task.delay(options.popupCloseDelay,finishPopup) else finishPopup() end
   end)
+ end
+ bindAcceptance=function(accept)
+   f.choiceAt=clock
+   if options.offerDelay then
+    accept.Visible=false;f.choiceAt=nil;task.delay(options.offerDelay,function() accept.Visible=true;f.choiceAt=clock end)
+   end
+   if options.lateOldFalse then task.delay(.05,function() f.oldFalseAt=clock;setMark(false) end) end
+   accept.MouseButton1Click:Connect(function()
+    f.accepts+=1;f.acceptClickAt=clock
+    if options.acceptCallbackDelay then task.wait(options.acceptCallbackDelay) end
+    hideDialogue(questDialog);f.stage='accepted'
+    task.delay(options.acceptDelay or .1,function()
+     f.acceptedAt=clock
+     local sync={[npcName]={QuestIndex=2,QuestName='Pillar of the Bay',RequiredTasks={{Key='wins',Target=15}},TaskProgress={wins=0}}}
+     if options.syncFirst then emit('QuestStateSync',sync);emit('NewQuestAccepted','Pillar of the Bay');setMark(false)
+     else emit('NewQuestAccepted','Pillar of the Bay');setMark(false);emit('QuestStateSync',sync) end
+    end)
+    if options.acceptPostConfirmDelay then task.wait(options.acceptPostConfirmDelay) end
+   end)
  end
  talk.Triggered:Connect(function()
   f.talkAttempts=(f.talkAttempts or 0)+1
@@ -311,9 +349,14 @@ local function fixture(options)
    thanks.MouseButton1Click:Connect(function()
     f.thanks+=1;f.rewardAt=clock;f.stage='popup'
     local completedDialogue=questDialog
-    if options.dialogueHideDelay then task.delay(options.dialogueHideDelay,function() hideDialogue(completedDialogue) end)
+    if options.inlineNextOffer then
+     -- Native dialogue reuses this panel for the next offer after reward Continue.
+    elseif options.dialogueHideDelay then task.delay(options.dialogueHideDelay,function() hideDialogue(completedDialogue) end)
     else hideDialogue(completedDialogue) end
     if options.markBeforeComplete then setMark(false) end
+    if options.progressResetBeforeComplete then
+     emit('QuestStateSync',{[npcName]={QuestIndex=1,QuestName='Sam Reward',RequiredTasks={{Key='wins',Target=1}},TaskProgress={wins=0}}})
+    end
     local function finishReward()
      emit('QuestCompleted',npcName,1,'Sam Reward')
      if not options.markBeforeComplete then setMark(false) end
@@ -328,25 +371,14 @@ local function fixture(options)
        end)
       end)
      end
-     task.delay(options.popupDelay or .1,showReward)
+     if options.noRewardPopup then showInlineOffer()
+     else task.delay(options.popupDelay or .1,showReward) end
     end
     if options.completionDelay then task.delay(options.completionDelay,finishReward) else finishReward() end
    end)
   elseif f.stage=='offer' then
    local accept=makeDialogue(options.mimeOffer and "I'll do it." or 'For sure.')
-   if options.offerDelay then
-    accept.Visible=false;task.delay(options.offerDelay,function() accept.Visible=true;f.choiceAt=clock end)
-   end
-   if options.lateOldFalse then task.delay(.05,function() f.oldFalseAt=clock;setMark(false) end) end
-   accept.MouseButton1Click:Connect(function()
-    f.accepts+=1;f.acceptClickAt=clock;hideDialogue(questDialog);f.stage='accepted'
-    task.delay(options.acceptDelay or .1,function()
-     f.acceptedAt=clock
-     local sync={[npcName]={QuestIndex=2,QuestName='Pillar of the Bay',RequiredTasks={{Key='wins',Target=15}},TaskProgress={wins=0}}}
-     if options.syncFirst then emit('QuestStateSync',sync);emit('NewQuestAccepted','Pillar of the Bay');setMark(false)
-     else emit('NewQuestAccepted','Pillar of the Bay');setMark(false);emit('QuestStateSync',sync) end
-    end)
-   end)
+   bindAcceptance(accept)
   elseif f.stage=='none' then
    setMark(false)
   else
@@ -382,6 +414,9 @@ local function fixture(options)
  f.controller=MimeQuests.All;f.adapter=adapter;f.status=npcStatus
  function f.enable(value) toggleSetters['Auto NPC Quests'](value) end
  function f.shutdown() gui.Destroying:Fire();gui.Parent=nil end
+ if options.initialReady then
+  emit('QuestStateSync',{[npcName]={QuestIndex=1,QuestName='Sam Reward',RequiredTasks={{Key='wins',Target=1}},TaskProgress={wins=1}}})
+ end
  f.enable(true)
  if options.initialCompletion then
   f.blocked=true;f.stage='popup';setMark(false)
@@ -435,12 +470,15 @@ check('a completion queued during other activity waits for its popup before the 
  assert(f.acceptClickAt>=f.continueAt and f.moves[2].at>=f.acceptedAt)
  assert(#f.moves==2 and f.root.Position.x==0 and not f.held and not f.controller.busy)
 end)
-check('a reward that closes after its gate timeout recovers on the automatic retry',function()
- local f=fixture({popupCloseDelay=9});f.advance(35)
+check('a slow reward popup closes without a return and revisit',function()
+ local f=fixture({popupCloseDelay=18});f.advance(14)
+ assert(#f.moves==1 and f.root.Position.x>90 and f.held and f.controller.busy,'reward popup timeout returned before closure')
+ assert(f.accepts==0 and f.continues==1 and f.nativeTalks==1)
+ f.advance(20)
  assert(f.thanks==1 and f.continues==1 and f.accepts==1 and f.acceptedAt~=nil)
  assert(f.nativeTalks==2 and f.talkAttempts==2,'timed-out gate sent extra or premature Talk prompts')
  assert(f.acceptClickAt>=f.continueAt and f.moves[#f.moves].at>=f.acceptedAt)
- assert(#f.moves<=4 and f.root.Position.x==0 and not f.held and not f.controller.busy)
+ assert(#f.moves==2 and f.root.Position.x==0 and not f.held and not f.controller.busy)
 end)
 check('an available quest without a reward needs one Talk and one return',function()
  local f=fixture({startOffer=true});f.advance(15)
@@ -463,14 +501,16 @@ check('busy gameplay defers the entire visit until idle',function()
  assert(f.nativeTalks==0 and #f.moves==0)
  f.blocked=false;complete(f)
 end)
-check('an unconfirmed next quest returns safely without inventing acceptance or endless retries',function()
+check('an unconfirmed next quest stays at its NPC without inventing acceptance until OFF',function()
  local f=fixture({noNext=true});f.advance(150)
  assert(f.thanks==1 and f.continues==1 and f.accepts==0 and f.acceptedAt==nil)
- assert(f.nativeTalks>=2 and f.nativeTalks<=4,'unconfirmed next quest exceeded its bounded retry budget')
- assert(f.moves[#f.moves].at>=f.continueAt and f.root.Position.x==0 and not f.held and not f.controller.busy)
+ assert(f.nativeTalks==2,'unconfirmed next quest repeated Talk')
+ assert(#f.moves==1 and f.root.Position.x>90 and f.held and f.controller.busy,'unconfirmed quest returned without cancellation')
  assert(not f.controller.records.sam.acceptedSinceCompletion,'marker false invented next-quest acceptance')
  local calls,moves=f.nativeTalks,#f.moves;f.advance(30)
- assert(f.nativeTalks==calls and #f.moves==moves,'exhausted unconfirmed quest continued polling')
+ assert(f.nativeTalks==calls and #f.moves==moves,'unconfirmed quest replayed native actions')
+ f.enable(false);f.advance(1)
+ assert(#f.moves==2 and f.root.Position.x==0 and not f.held and not f.controller.busy)
 end)
 check('map-wide toggle discovers quest NPCs outside Areas and returns after accepting',function()
  for _,location in ipairs({'nested','npcfolder','world'}) do
@@ -514,13 +554,14 @@ check('OFF during late offer typing returns without accepting a later choice',fu
  assert(f.nativeTalks==1 and f.accepts==0 and not f.acceptedAt)
  assert(#f.moves==2 and f.root.Position.x==0 and not f.held and not f.controller.busy)
 end)
-check('an offer appearing after dialogue timeout resumes automatically without a second Talk',function()
- local f=fixture({startOffer=true,mimeOffer=true,offerDelay=34,npcName='Mime',location='nested'});f.advance(32)
- assert(f.nativeTalks==1 and f.accepts==0 and f.root.Position.x==0 and not f.held,'timed-out visit did not return safely')
- f.advance(25)
- assert(f.accepts==1 and f.nativeTalks==1 and f.talkAttempts==1,'retry reopened Talk instead of resuming owned offer')
- assert(f.acceptClickAt>=f.choiceAt and f.acceptedAt and f.moves[#f.moves].at>=f.acceptedAt)
- assert(#f.moves==4 and f.root.Position.x==0 and not f.held and not f.controller.busy)
+check('an offer appearing after thirty-five seconds keeps the same uninterrupted visit',function()
+ local f=fixture({startOffer=true,mimeOffer=true,offerDelay=45,npcName='Mime',location='nested'});f.advance(40)
+ assert(f.nativeTalks==1 and f.accepts==0 and f.root.Position.x>90 and f.held,'dialogue timeout returned before the choice was available')
+ assert(#f.moves==1 and f.controller.busy,'slow dialogue lost its physical visit')
+ f.advance(12)
+ assert(f.accepts==1 and f.nativeTalks==1 and f.talkAttempts==1,'waiting reopened Talk instead of continuing owned offer')
+ assert(f.acceptClickAt>=f.choiceAt and f.acceptedAt and f.moves[2].at>=f.acceptedAt)
+ assert(#f.moves==2 and f.root.Position.x==0 and not f.held and not f.controller.busy)
 end)
 check('one toggle accepts both an area NPC and a distant world NPC without overlapping visits',function()
  local f=fixture({startOffer=true,extraNpc=true});f.advance(20)
@@ -544,6 +585,87 @@ check('a hidden marker cannot erase a next quest queued while other gameplay is 
  f.blocked=false;f.advance(12)
  assert(f.accepts==1 and f.nativeTalks==1 and f.thanks==0 and f.moves[2].at>=f.acceptedAt)
  assert(#f.moves==2 and f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('a ready positive choice accepts while the NPC text is still typing',function()
+ local f=fixture({startOffer=true,mimeOffer=true,genericDialogue=true,typingDuration=25,offerDelay=.2})
+ f.advance(2)
+ assert(f.accepts==1 and f.acceptedAt and not f.helpClicks,'ready acceptance choice was not selected')
+ assert(f.acceptClickAt-f.choiceAt<=.2,'ready choice waited for typing or an unnecessary delay')
+ assert(f.acceptClickAt<f.typingDoneAt and #f.moves==2 and f.moves[2].at>=f.acceptedAt)
+ assert(f.nativeTalks==1 and not f.held and not f.controller.busy)
+end)
+check('a slow server acceptance reply retains the visit without resubmitting',function()
+ local f=fixture({startOffer=true,mimeOffer=true,acceptDelay=45})
+ f.advance(40)
+ assert(f.accepts==1 and not f.acceptedAt and f.nativeTalks==1,'pending acceptance was resubmitted or Talk was reopened')
+ assert(#f.moves==1 and f.root.Position.x>90 and f.held and f.controller.busy,'visit returned before server acceptance')
+ f.advance(12)
+ assert(f.acceptedAt and f.accepts==1 and f.nativeTalks==1 and #f.moves==2)
+ assert(f.moves[2].at>=f.acceptedAt and f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('a yielding native acceptance handler keeps its lease until the result arrives',function()
+ local f=fixture({startOffer=true,mimeOffer=true,acceptCallbackDelay=45})
+ f.advance(40)
+ assert(f.accepts==1 and not f.acceptedAt and #f.moves==1 and f.held and f.controller.busy,'native handler timeout returned early')
+ f.advance(12)
+ assert(f.acceptedAt and f.accepts==1 and f.nativeTalks==1 and #f.moves==2)
+ assert(f.moves[2].at>=f.acceptedAt and f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('OFF during a long pending server acceptance returns once without more actions',function()
+ local f=fixture({startOffer=true,mimeOffer=true,acceptDelay=80})
+ f.advance(40)
+ assert(f.accepts==1 and #f.moves==1 and f.held,'pending server reply did not retain the trip')
+ f.enable(false);f.advance(50)
+ assert(f.accepts==1 and f.nativeTalks==1 and #f.moves==2 and f.root.Position.x==0)
+ assert(not f.held and not f.controller.busy,'OFF did not release the waiting visit')
+end)
+check('respawn during a long pending choice never returns the replacement character',function()
+ local f=fixture({startOffer=true,mimeOffer=true,offerDelay=70});f.advance(40)
+ assert(f.nativeTalks==1 and f.accepts==0 and #f.moves==1 and f.held)
+ local old=f.root;f.player.Character,f.root=f.newRoot(900);f.advance(1)
+ assert(f.root.Position.x==900 and #f.moves==1 and old.Position.x>90 and f.accepts==0)
+ assert(not f.held and not f.controller.busy,'respawn did not release the waiting visit')
+ -- Cancel new visits before the controller's separate respawn retry; the old
+ -- dialogue becoming ready later must never act on the replacement character.
+ f.enable(false);f.advance(40)
+ assert(f.root.Position.x==900 and #f.moves==1 and f.accepts==0)
+end)
+check('the next offer in the same native dialogue accepts without reopening Talk',function()
+ local f=fixture({inlineNextOffer=true});f.advance(10)
+ assert(f.thanks==1 and f.continues==1 and f.accepts==1 and f.acceptedAt,'same-panel next offer did not finish')
+ assert(f.nativeTalks==1 and f.talkAttempts==1,'same-panel offer unnecessarily reopened Talk')
+ assert(f.acceptClickAt>=f.continueAt and #f.moves==2 and f.moves[2].at>=f.acceptedAt)
+ assert(f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('ready acceptance takes priority over a lingering Continue while body text is typing',function()
+ local f=fixture({startOffer=true,mimeOffer=true,typingDuration=25,continueBeforeOffer=true})
+ f.advance(2)
+ assert(f.accepts==1 and f.acceptedAt and not f.dialogContinues,'ready choice lost priority to an unnecessary Continue')
+ assert(f.acceptClickAt-f.choiceAt<=.2 and f.acceptClickAt<f.typingDoneAt)
+ assert(f.nativeTalks==1 and #f.moves==2 and not f.held and not f.controller.busy)
+end)
+check('a ready next offer does not wait for an optional absent reward popup',function()
+ local f=fixture({inlineNextOffer=true,noRewardPopup=true});f.advance(3)
+ assert(f.thanks==1 and f.continues==0 and f.accepts==1 and f.acceptedAt,'owned next offer waited for an absent popup')
+ assert(f.acceptClickAt-f.rewardAt<1,'ready next offer waited through a fixed popup timeout')
+ assert(f.nativeTalks==1 and #f.moves==2 and f.moves[2].at>=f.acceptedAt)
+ assert(f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('a turn-in progress reset waits for delayed completion and next acceptance before returning',function()
+ local f=fixture({initialReady=true,progressResetBeforeComplete=true,completionDelay=2})
+ f.advance(1.5)
+ assert(f.thanks==1 and f.accepts==0 and f.nativeTalks==1 and #f.moves==1 and f.held,'progress reset returned before reward confirmation')
+ f.advance(15)
+ assert(f.thanks==1 and f.continues==1 and f.accepts==1 and f.acceptedAt)
+ assert(f.nativeTalks==2 and #f.moves==2 and f.moves[2].at>=f.acceptedAt)
+ assert(f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('confirmed acceptance returns promptly while its native animation handler is still running',function()
+ local f=fixture({startOffer=true,mimeOffer=true,acceptPostConfirmDelay=45});f.advance(2)
+ assert(f.accepts==1 and f.acceptedAt and #f.moves==2,'confirmed acceptance waited for the remaining native animation')
+ assert(f.moves[2].at-f.acceptedAt<=.25 and f.root.Position.x==0 and not f.held and not f.controller.busy)
+ f.advance(50)
+ assert(f.accepts==1 and f.nativeTalks==1 and #f.moves==2,'late animation completion replayed the quest or movement')
 end)
 print('PASS full production NPC quest cycle cases: '..cases)
 '''.replace('-- ACTUAL_HELPERS', helpers).replace('-- ACTUAL_WIRING', wiring)

@@ -62,7 +62,8 @@ local function fixture()
   popup=function(npc,name) table.insert(f.popups,{npc,name}) end,
   cancelPopup=function() f.cancelled+=1 end,
   cancelTravel=function() f.cancelled+=1;f.lease=nil end,
-  prompt=function(npc,shouldSend,continueVisit)
+  prompt=function(npc,shouldSend,continueVisit,reason)
+   f.lastReason=reason
    if f.beforePrompt then f.beforePrompt(npc) end
    if not shouldSend() then return false end
    table.insert(f.calls,npc)
@@ -662,6 +663,23 @@ check('withdrawn unsent markers do not fabricate acceptance or cancel scoped rea
  c:OnStateSync(state('Mime',22,'Encore',{wins=5,finds=65}))
  c:OnMark('Mime',true);c:OnMark('Mime',false)
  assert(record(c,'Mime').need and record(c,'Mime').ready,'marker hiding erased scoped turn-in readiness')
+end)
+check('progress reset during a claim waits for delayed completion before the next acceptance',function()
+ local f,c=fixture();c:SetEnabled(true)
+ c:OnStateSync(state('Mime',22,'Encore',{wins=5,finds=65}))
+ f.onPrompt=function(npc,continueVisit,shouldSend)
+  c:OnMark(npc,false)
+  c:OnStateSync(state(npc,22,'Encore',{wins=0,finds=0}))
+  assert(record(c,npc).need and shouldSend(),'progress reset cancelled the unfinished reward claim')
+  f.wait(2)
+  assert(shouldSend() and #f.popups==0,'claim completed without a completion event')
+  c:OnCompleted(npc,22,'Encore')
+  local nextSend=continueVisit(function() return true end);assert(nextSend and nextSend())
+  c:OnAccepted('Encore');c:OnStateSync(state(npc,22,'Encore'));c:OnMark(npc,false)
+ end
+ f:run(6)
+ assert(#f.calls==1 and #f.popups==1 and not record(c,'Mime').need)
+ assert(f.lastReason=='ready','physical visit did not receive its initial quest purpose')
 end)
 print('PASS all-NPC quest lifecycle cases: '..cases)
 '''

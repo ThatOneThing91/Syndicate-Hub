@@ -468,6 +468,174 @@ do
  print('PASS late Continue activation remains observed through the reward handoff')
 end
 
+do
+ local value,pg,hg,popup=rewardFixture()
+ local panel=popup('Sam');local clicks=0;local began=now
+ value.Arm('Sam Reward','Sam',true)
+ task.delay(14,function()
+  node('TextButton','Continue',panel,{Text='Continue'}).MouseButton1Click:Connect(function()
+   clicks+=1;panel.Visible=false
+  end)
+ end)
+ assert(value.Wait(function() return true end,{stayUntilClosed=true}))
+ assert(clicks==1 and now-began>=14 and now-began<14.5,'late Continue returned before native reward closure')
+ assert(not pg.DescendantAdded.connections[#pg.DescendantAdded.connections].Enabled,'completed wait leaked observer')
+ value.Destroy()
+ print('PASS held reward waits for Continue appearing after the old eight-second limit')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local panel=popup('Sam');local clicks=0;local finished=false;local began=now
+ node('TextButton','Continue',panel,{Text='Continue'}).MouseButton1Click:Connect(function()
+  clicks+=1;panel.Visible=false;coroutine.yield(20);finished=true
+ end)
+ value.Arm('Sam Reward','Sam',true)
+ assert(value.Wait(function() return true end,{stayUntilClosed=true}))
+ assert(finished and clicks==1 and now-began>=20,'held reward raced long native handler')
+ value.Destroy()
+ print('PASS held reward waits for a long native close handler without another click')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local panel=popup('Sam');local clicks=0
+ node('TextButton','Continue',panel,{Text='Continue'}).MouseButton1Click:Connect(function() clicks+=1 end)
+ value.Arm('Sam Reward','Sam',true)
+ advance(now+9)
+ local began=now
+ task.delay(3,function() panel.Visible=false end)
+ assert(value.Wait(function() return true end,{stayUntilClosed=true}))
+ assert(clicks==1 and now-began>=3,'revived observers replayed an already-dispatched reward')
+ value.Destroy()
+ print('PASS held reward can resume expired observers while preserving dispatched-click identity')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local panel=popup('Sam');local clicks=0;local current=true;local began=now
+ node('TextButton','Continue',panel,{Text='Continue'}).MouseButton1Click:Connect(function() clicks+=1 end)
+ local before=activeConnections()
+ value.Arm('Sam Reward','Sam',true)
+ task.delay(13,function() current=false end)
+ local ok,reason=value.Wait(function() return current end,{stayUntilClosed=true})
+ assert(not ok and reason:find('cancelled',1,true) and now-began>=13 and now-began<13.1)
+ assert(panel.Visible and clicks==1 and activeConnections()==before,'cancelled held reward hid popup or leaked observers')
+ value.Destroy()
+ print('PASS held reward cancellation cleans observers without forcing dismissal')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local began=now
+ value.Arm('Sam Reward','Sam',true)
+ assert(value.Wait(function() return true end,{stayUntilClosed=true}))
+ assert(now-began>=8 and now-began<8.1,'missing popup became an indefinite held visit')
+ value.Destroy()
+ print('PASS absent reward remains bounded when no next-offer evidence is available')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local clicks=0;local began=now
+ value.Arm('Sam Reward','Sam',true)
+ assert(value.Wait(function() return true end,{stayUntilClosed=true,readyForNext=function() return true end}))
+ assert(now-began<.1,'known next offer paid the optional-popup delay')
+ task.delay(.3,function()
+  local panel=popup('Sam')
+  node('TextButton','Continue',panel,{Text='Continue'}).MouseButton1Click:Connect(function() clicks+=1;panel.Visible=false end)
+ end)
+ advance(now+8.2)
+ assert(clicks==1,'early next-offer handoff lost the late native reward observer')
+ assert(not pg.DescendantAdded.connections[#pg.DescendantAdded.connections].Enabled,'early next-offer observer leaked after its original window')
+ value.Destroy()
+ print('PASS explicit next offer skips absent-popup wait while retaining bounded late-popup cleanup')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local panel=popup('Sam');local clicks=0;local began=now
+ node('TextButton','Continue',panel,{Text='Continue'}).MouseButton1Click:Connect(function()
+  clicks+=1;task.delay(11,function() panel.Visible=false end)
+ end)
+ value.Arm('Sam Reward','Sam',true)
+ assert(value.Wait(function() return true end,{stayUntilClosed=true,readyForNext=function() return true end}))
+ assert(clicks==1 and now-began>=11,'next-offer evidence bypassed an already-rendered reward')
+ value.Destroy()
+ print('PASS explicit next offer cannot override a visible reward or native close action')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local panel=popup('Sam');local clicks=0;local activated=0
+ local button=node('TextButton','Continue',panel,{Text='Continue'})
+ button.MouseButton1Click:Connect(function() clicks+=1;task.delay(11,function() panel.Visible=false end) end)
+ button.Activated:Connect(function() activated+=1 end)
+ local oldGetConnections=getconnections;getconnections=nil
+ value.Arm('Sam Reward','Sam',true)
+ assert(value.Wait(function() return true end,{stayUntilClosed=true}))
+ getconnections=oldGetConnections
+ assert(clicks==1 and activated==0,'a pending native signal submitted a second event')
+ value.Destroy()
+ print('PASS held signal-only reward does not submit Activated while Click awaits confirmation')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ value.Arm('Sam Reward','Sam',true)
+ local options={stayUntilClosed=true,readyForNext=function() return true end}
+ assert(value.Wait(function() return true end,options))
+ assert(value.Wait(function() return true end,options))
+ advance(now+9)
+ assert(not pg.DescendantAdded.connections[#pg.DescendantAdded.connections].Enabled,'repeated cached readiness retained late-popup observers indefinitely')
+ value.Destroy()
+ print('PASS repeated next-offer readiness does not extend the bounded observer lifetime')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ value.Arm('Sam Reward','Sam',true)
+ local options={stayUntilClosed=true,readyForNext=function() return true end}
+ assert(value.Wait(function() return true end,options))
+ local panel=popup('Sam');local clicks=0;local began=now
+ node('TextButton','Continue',panel,{Text='Continue'}).MouseButton1Click:Connect(function()
+  clicks+=1;task.delay(10,function() panel.Visible=false end)
+ end)
+ assert(value.Wait(function() return true end,options))
+ assert(clicks==1 and now-began>=10,'cached early handoff ignored a subsequently rendered reward')
+ value.Destroy()
+ print('PASS later reward overrides cached next-offer readiness on the next phase')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local panel=popup('Sam');local clicks=0
+ node('TextButton','Continue',panel,{Text='Continue'}).MouseButton1Click:Connect(function() clicks+=1 end)
+ value.Arm('Sam Reward','Sam',true)
+ assert(not value.Wait(function() return true end))
+ assert(clicks==1 and panel.Visible)
+ local began=now;task.delay(4,function() panel.Visible=false end)
+ assert(value.Wait(function() return true end,{stayUntilClosed=true}))
+ assert(clicks==1 and now-began>=4,'upgrading a failed bounded wait replayed the native reward action')
+ value.Destroy()
+ print('PASS held recovery from a failed bounded wait preserves its native submission')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local panel=node('Frame','QuestCompleteFrame',pg)
+ node('TextLabel','Title',panel,{Text='Sam gave you your reward'})
+ node('TextButton','Continue',panel,{Text='Continue'}).MouseButton1Click:Connect(function() end)
+ value.Arm('Sam Reward','Sam')
+ advance(now+.5)
+ assert(not panel.Visible)
+ local began=now
+ local ok,reason=value.Wait(function() return true end,{stayUntilClosed=true})
+ assert(not ok and reason:find('not confirmed',1,true) and now-began<.1,'held mode treated a forced hide as a pending native close')
+ value.Destroy()
+ print('PASS held mode rejects an earlier legacy forced hide without waiting indefinitely')
+end
+
 local baseline=activeConnections()
 closer.Arm('Encore')
 advance(now+.1)

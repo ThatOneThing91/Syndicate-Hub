@@ -560,7 +560,7 @@ local CFrame={lookAt=function(position) return cf(position.x) end}
 local function visitFixture(useInteraction)
  local clock,sequence=0,0
  local queue={}
- local f={live=true,idle=true,calls=0,nativeCalls=0,remoteReads=0,reports={},invokeWait=0,held=nil,reserved=nil,acquires=0,releases=0}
+ local f={live=true,idle=true,pending=true,calls=0,nativeCalls=0,remoteReads=0,reports={},invokeWait=0,held=nil,reserved=nil,acquires=0,releases=0}
  local function schedule(at,thread)
   sequence+=1;table.insert(queue,{at=at,sequence=sequence,thread=thread})
  end
@@ -617,11 +617,11 @@ local function visitFixture(useInteraction)
    assert(actual==f.npc and f.held,'native Talk must own the NPC visit lease')
    f.nativeCalls+=1;f.isCurrent=isCurrent
    if f.onInteract then return f.onInteract(isCurrent) end
-   return isCurrent()
+   local authorized=isCurrent();f.pending=false;return authorized
   end or nil,
-  beforeNext=function(npc,isCurrent)
+  beforeNext=function(npc,isCurrent,nextQuest)
    assert(npc==f.npc and f.held)
-   if f.beforeNext then return f.beforeNext(isCurrent) end
+   if f.beforeNext then return f.beforeNext(isCurrent,nextQuest) end
    return true
   end,
   wait=wait,delay=delay,
@@ -637,8 +637,8 @@ local function visitFixture(useInteraction)
    if f.reserved==owner then f.reserved=nil end
   end,
  })
- f.start=function(shouldSend,continueVisit)
-  spawn(function() f.ok,f.result=pcall(f.adapter.Prompt,'Beach Captain',shouldSend or function() return true end,continueVisit) end)
+ f.start=function(shouldSend,continueVisit,initialReason)
+  spawn(function() f.ok,f.result=pcall(f.adapter.Prompt,'Beach Captain',shouldSend or function() return f.pending end,continueVisit,initialReason) end)
  end
  return f
 end
@@ -732,7 +732,7 @@ check('native dialogue holds NPC position and lease through confirmation without
   assert(isCurrent() and f.root.Position.x==13.5 and f.held)
   f.wait(2)
   assert(isCurrent() and f.root.Position.x==13.5 and f.held)
-  return {confirmed=true}
+  f.pending=false;return {confirmed=true}
  end
  f.start();f.run(.3)
  assert(f.nativeCalls==1 and f.adapter.Busy() and f.held and f.root.Position.x==13.5)
@@ -757,20 +757,20 @@ check('native dialogue cancellation restores home immediately and prevents late 
  assert(f.ok and f.result==false and accepted==0 and f.nativeCalls==1 and f.calls==0)
  assert(#f.root.moves==2 and not f.adapter.Busy() and f.remoteReads==0)
 end)
-check('native dialogue timeout restores home and invalidates interaction without overlapping visits',function()
+check('native dialogue stays at the NPC past the old watchdog until actual confirmation',function()
  local f=visitFixture(true);local accepted=0
  f.onInteract=function(isCurrent)
-  f.wait(20)
-  if isCurrent() then accepted+=1;return true end
+  f.wait(70)
+  if isCurrent() then accepted+=1;f.pending=false;return true end
   return false
  end
- f.start();f.run(13)
- assert(f.root.Position.x==0 and f.held==nil and not f.isCurrent() and f.adapter.Busy())
- assert(#f.reports==1 and not f.adapter.CanTravel())
+ f.start();f.run(40)
+ assert(f.root.Position.x==13.5 and f.held and f.isCurrent() and f.adapter.Busy())
+ assert(#f.reports==0 and #f.root.moves==1 and not f.adapter.CanTravel())
  assert(f.adapter.Prompt('Beach Captain',function() return true end)==false)
- f.run(10)
- assert(f.ok and f.result==false and accepted==0 and f.nativeCalls==1 and f.calls==0)
- assert(#f.root.moves==2 and not f.adapter.Busy() and f.remoteReads==0)
+ f.run(32)
+ assert(f.ok and f.result==true and accepted==1 and f.nativeCalls==1 and f.calls==0)
+ assert(#f.root.moves==2 and not f.adapter.Busy() and f.remoteReads==0 and not f.held)
 end)
 check('native dialogue cancelled while settling is never opened',function()
  local f=visitFixture(true)
@@ -801,7 +801,7 @@ check('native confirmation is cancelled by competing activity, respawn, removal,
   if kind=='character' then assert(f.root.Position.x==900 and #f.root.moves==0) end
  end
 end)
-check('native interaction failures and refusals restore home and release the movement lease',function()
+check('native refusals and transient errors stay in place until cancelled or confirmed',function()
  for _,throws in ipairs({false,true}) do
   local f=visitFixture(true)
   f.onInteract=function(isCurrent)
@@ -809,17 +809,18 @@ check('native interaction failures and refusals restore home and release the mov
    if throws then error('Talk prompt unavailable') end
    return false
   end
-  f.start();f.run(1)
-  assert(f.ok==not throws and f.root.Position.x==0 and f.held==nil and not f.adapter.Busy())
-  assert(f.nativeCalls==1 and f.calls==0 and f.remoteReads==0 and #f.root.moves==2)
-  if throws then assert(tostring(f.result):find('Talk prompt unavailable',1,true))
-  else assert(f.result==false) end
+  f.start();f.run(3)
+  assert(f.ok==nil and f.root.Position.x==13.5 and f.held and f.adapter.Busy())
+  assert(f.calls==0 and f.remoteReads==0 and #f.root.moves==1 and #f.reports==1)
+  if throws then assert(f.nativeCalls>1 and f.nativeCalls<=4) else assert(f.nativeCalls==1) end
+  f.adapter.Cancel();f.run(1)
+  assert(f.ok and f.root.Position.x==0 and not f.held and not f.adapter.Busy() and #f.root.moves==2)
  end
 end)
 check('nearby native dialogue holds a lease without unnecessarily moving the player',function()
  local f=visitFixture(true);f.root=f.makeRoot(8)
  f.onInteract=function(isCurrent)
-  f.wait(1);assert(f.held and isCurrent() and f.root.Position.x==8);return true
+  f.wait(1);assert(f.held and isCurrent() and f.root.Position.x==8);f.pending=false;return true
  end
  f.start();f.run(.3)
  assert(f.nativeCalls==1 and f.adapter.Busy() and f.held and #f.root.moves==0)
@@ -831,41 +832,49 @@ check('reward and next acceptance share one lease and original return position',
  local f=visitFixture(true);local continued=0
  f.onInteract=function(isCurrent)
   assert(isCurrent() and #f.root.moves==1 and f.held)
-  f.wait(.4);return true
+  f.wait(.4);f.pending=false;return true
  end
  f.beforeNext=function(isCurrent)
   if f.nativeCalls==0 then return true end
   f.wait(2);assert(isCurrent() and f.held and #f.root.moves==1);return true
  end
- f.start(function() return true end,function(physicalCurrent)
-  continued+=1;assert(physicalCurrent());return function() return true end
+ f.start(nil,function(physicalCurrent)
+  continued+=1;assert(physicalCurrent());f.pending=true;return function() return f.pending end
  end)
  f.run(1);assert(f.nativeCalls==1 and f.held and #f.root.moves==1)
  f.run(4)
  assert(f.ok and f.nativeCalls==2 and continued==1 and #f.root.moves==2 and f.root.Position.x==0 and not f.held)
 end)
-check('popup gate failure and cancellation restore once without starting the next Talk',function()
- for _,cancel in ipairs({false,true}) do
-  local f=visitFixture(true)
-  f.beforeNext=function(isCurrent)
-   if f.nativeCalls==0 then return true end
-   f.wait(1)
-   if cancel then f.adapter.Cancel();assert(not isCurrent()) end
-   return false,'Reward popup remained open'
-  end
-  f.start(nil,function() return function() return true end end);f.run(3)
-  assert(f.nativeCalls==1 and #f.root.moves==2 and f.root.Position.x==0 and not f.held and not f.adapter.Busy())
-  if not cancel then assert(not f.ok and tostring(f.result):find('Reward popup remained open',1,true)) end
+check('pending reward popup holds the visit without another Talk until it closes',function()
+ local f=visitFixture(true);local ready=false
+ f.beforeNext=function(isCurrent)
+  if f.nativeCalls==0 then return true end
+  assert(isCurrent());return ready,'Reward popup remained open'
  end
+ f.start(nil,function() f.pending=true;return function() return f.pending end end)
+ f.run(20)
+ assert(f.ok==nil and f.nativeCalls==1 and #f.root.moves==1 and f.held and f.adapter.Busy())
+ assert(#f.reports==1)
+ ready=true;f.run(1)
+ assert(f.ok and f.nativeCalls==2 and #f.root.moves==2 and f.root.Position.x==0 and not f.held)
 end)
-check('per-phase watchdog does not restore during a valid longer reward cycle',function()
+check('OFF during a pending reward popup restores once without another Talk',function()
  local f=visitFixture(true)
- f.onInteract=function(isCurrent) f.wait(6);assert(isCurrent() and f.held and #f.root.moves==1);return true end
+ f.beforeNext=function(isCurrent)
+  if f.nativeCalls==0 then return true end
+  f.wait(1);f.adapter.Cancel();assert(not isCurrent());return false,'Reward popup remained open'
+ end
+ f.start(nil,function() f.pending=true;return function() return f.pending end end);f.run(3)
+ assert(f.ok and f.nativeCalls==1 and #f.root.moves==2 and f.root.Position.x==0 and not f.held and not f.adapter.Busy())
+end)
+check('native reward and acceptance hold one trip through longer phases',function()
+ local f=visitFixture(true)
+ f.onInteract=function(isCurrent) f.wait(6);assert(isCurrent() and f.held and #f.root.moves==1);f.pending=false;return true end
  f.beforeNext=function(isCurrent)
   if f.nativeCalls==0 then return true end
   f.wait(5);assert(isCurrent());return true
  end
- f.start(nil,function() return function() return true end end)
+ f.start(nil,function() f.pending=true;return function() return f.pending end end)
  f.run(13);assert(f.nativeCalls==2 and f.held and #f.root.moves==1 and #f.reports==0)
  f.run(6);assert(f.ok and #f.root.moves==2 and not f.held)
 end)
@@ -878,6 +887,73 @@ check('an already queued completion gates the first Talk until its popup closes'
  assert(f.nativeCalls==0 and #f.root.moves==1 and f.held)
  f.run(3)
  assert(f.ok and f.nativeCalls==1 and #f.root.moves==2 and not f.held)
+end)
+check('a successful native callback alone never authorizes return or a second Talk',function()
+ local f=visitFixture(true)
+ f.onInteract=function(isCurrent) assert(isCurrent());return true end
+ f.start();f.run(40)
+ assert(f.ok==nil and f.held and f.adapter.Busy() and #f.root.moves==1 and f.nativeCalls==1)
+ assert(#f.reports==1)
+ f.pending=false;f.run(.2)
+ assert(f.ok and f.result==true and not f.held and #f.root.moves==2 and not f.adapter.Busy())
+end)
+check('physical invalidation releases a yielded native callback without waiting for its return',function()
+ for _,kind in ipairs({'npc','root','character','idle'}) do
+  local f=visitFixture(true)
+  f.onInteract=function(isCurrent) f.wait(30);assert(not isCurrent());return false end
+  f.start();f.run(.4)
+  if kind=='npc' then f.npc.Parent=nil
+  elseif kind=='root' then f.root.Parent=nil
+  elseif kind=='character' then f.root=f.makeRoot(900);f.character={}
+  else f.idle=false end
+  f.run(.3)
+  assert(not f.held and f.adapter.Busy() and not f.isCurrent(),kind)
+  if kind=='character' then assert(f.root.Position.x==900 and #f.root.moves==0) end
+  f.run(31);assert(f.ok and not f.adapter.Busy() and f.nativeCalls==1)
+ end
+end)
+check('missing Talk can recover in place with bounded retry cadence',function()
+ local f=visitFixture(true)
+ f.onInteract=function(isCurrent)
+  assert(isCurrent() and f.held and #f.root.moves==1)
+  if f.nativeCalls<4 then error('Talk prompt is still streaming') end
+  f.pending=false;return true
+ end
+ f.start();f.run(5)
+ assert(f.ok and f.result==true and f.nativeCalls==4 and #f.reports==1 and #f.root.moves==2 and not f.held)
+end)
+check('queued next and continuation popup gates receive explicit next-quest intent',function()
+ local f=visitFixture(true);local values={}
+ f.beforeNext=function(isCurrent,nextQuest) table.insert(values,nextQuest);return true end
+ f.start(nil,function() f.pending=true;return function() return f.pending end end,'next')
+ f.run(2)
+ assert(f.ok and #values==2 and values[1]==true and values[2]==true and f.nativeCalls==2)
+ local initial=visitFixture(true);local first
+ initial.beforeNext=function(_,nextQuest) first=nextQuest;return true end
+ initial.start();initial.run(1);assert(initial.ok and first==false)
+end)
+check('transient popup gate exceptions and pending results never return before settling',function()
+ local f=visitFixture(true);local gateCalls=0;local ready=false
+ f.beforeNext=function(isCurrent)
+  gateCalls+=1;assert(isCurrent() and f.held and #f.root.moves==1)
+  if gateCalls==1 then error('Reward UI is still replicating') end
+  if not ready then return false,'Reward popup remained open' end
+  return true
+ end
+ f.start();f.run(15)
+ assert(f.ok==nil and f.nativeCalls==0 and f.held and f.adapter.Busy() and #f.root.moves==1)
+ assert(#f.reports==2 and gateCalls>2)
+ ready=true;f.run(1)
+ assert(f.ok and f.nativeCalls==1 and #f.root.moves==2 and f.root.Position.x==0 and not f.held)
+end)
+check('repeated native popup gate errors back off while cancellation remains prompt',function()
+ local f=visitFixture(true);local calls=0
+ f.beforeNext=function() calls+=1;error('Reward UI unavailable') end
+ f.start();f.run(20)
+ assert(f.ok==nil and calls>=5 and calls<=8 and #f.reports==1)
+ assert(f.nativeCalls==0 and #f.root.moves==1 and f.held)
+ f.adapter.Cancel();f.run(.2)
+ assert(f.ok and not f.held and not f.adapter.Busy() and #f.root.moves==2)
 end)
 print('PASS NPC quest adapter cases: '..cases)
 '''

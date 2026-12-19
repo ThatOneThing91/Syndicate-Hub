@@ -50,7 +50,7 @@ local CFrame={lookAt=function(position) return cf(position.x) end}
 local function fixture()
  local clock,sequence=0,0
  local queue={}
- local f={nativeCalls=0,cancelCalls=0,releases=0,idle=true,reports={}}
+ local f={nativeCalls=0,cancelCalls=0,releases=0,idle=true,reports={},pending=true}
  local function schedule(at,thread)
   sequence+=1;table.insert(queue,{at=at,sequence=sequence,thread=thread})
  end
@@ -100,17 +100,26 @@ local function fixture()
   Run=function(actual,isCurrent)
    assert(actual==npc and f.held,'native dialogue must hold the movement lease')
    f.nativeCalls+=1;f.isCurrent=isCurrent
-   if f.onInteract then return f.onInteract(isCurrent,task.wait) end
-   return isCurrent()
+   if f.onInteract then
+    local result=f.onInteract(isCurrent,task.wait)
+    if result~=false and f.autoConfirm~=false then f.pending=false end
+    return result
+   end
+   if f.autoConfirm~=false then f.pending=false end
+   return true
   end,
   Cancel=function() f.cancelCalls+=1 end,
   WaitClear=function(actual,isCurrent) assert(actual==npc);return isCurrent() end,
+  ReadyForNext=function() return false end,
  }
  -- Popup/UI adapters are service boundaries here; the complete UI cycle has
  -- its own production-wired suite. Keep the character binding unmodified.
  local function getNpcCloser(name)
   assert(name=='Sam')
-  return {Wait=function(isCurrent) return isCurrent() end}
+  return {Wait=function(isCurrent)
+   if f.onPopupWait then return f.onPopupWait(isCurrent,task.wait) end
+   return isCurrent()
+  end}
  end
  local travelPreparation={Prepare=function(actual,isCurrent)
   assert(actual==npc and f.held,'preparation requires the visit lease')
@@ -136,8 +145,10 @@ local function fixture()
 ''' + helper + '\n' + idle + '\n' + binding + r'''
  f.adapter=adapter
  f.start=function(shouldSend)
-  task.spawn(function() f.ok,f.result=pcall(adapter.Prompt,'Sam',shouldSend or function() return true end) end)
+  f.pending=true
+  task.spawn(function() f.ok,f.result=pcall(adapter.Prompt,'Sam',shouldSend or function() return f.pending end) end)
  end
+ function f.confirm() f.pending=false end
  return f
 end
 check('actual production binding reaches native Talk and restores the character without backend locals',function()
@@ -243,6 +254,40 @@ check('production interaction watchdog allows delayed twenty-second quest choice
  assert(f.held and f.nativeCalls==1 and #f.root.moves==1 and f.adapter.Busy())
  f.run(10)
  assert(f.ok and f.result and #f.root.moves==2 and f.root.Position.x==0 and f.held==nil)
+end)
+check('production native interaction remains at the NPC beyond the old watchdog',function()
+ local f=fixture()
+ f.onInteract=function(isCurrent,wait)
+  wait(45);assert(isCurrent(),'watchdog returned before long native completion');return true
+ end
+ f.start();f.run(40)
+ assert(f.held and f.nativeCalls==1 and #f.root.moves==1 and f.adapter.Busy())
+ f.run(10)
+ assert(f.ok and #f.root.moves==2 and f.root.Position.x==0 and not f.held and not f.adapter.Busy())
+end)
+check('returning from native Talk is not acceptance confirmation',function()
+ local f=fixture();f.autoConfirm=false
+ f.start();f.run(40)
+ assert(f.nativeCalls==1 and #f.root.moves==1 and f.held and f.adapter.Busy(),'Talk result returned before confirmed quest action')
+ f.confirm();f.run(1)
+ assert(f.ok and #f.root.moves==2 and f.root.Position.x==0 and not f.held and not f.adapter.Busy())
+end)
+check('production popup wait retains the visit through delayed native close',function()
+ local f=fixture()
+ f.onPopupWait=function(isCurrent,wait)
+  wait(18);assert(isCurrent(),'reward gate watchdog returned early');return true
+ end
+ f.start();f.run(14)
+ assert(f.nativeCalls==0 and #f.root.moves==1 and f.held and f.adapter.Busy())
+ f.run(10)
+ assert(f.ok and f.nativeCalls==1 and #f.root.moves==2 and not f.held and not f.adapter.Busy())
+end)
+check('cancellation releases an indefinitely unconfirmed native result exactly once',function()
+ local f=fixture();f.autoConfirm=false
+ f.start();f.run(40)
+ assert(f.nativeCalls==1 and #f.root.moves==1 and f.held)
+ f.adapter.Cancel();f.run(2)
+ assert(f.nativeCalls==1 and #f.root.moves==2 and f.root.Position.x==0 and not f.held and not f.adapter.Busy())
 end)
 print('PASS production NPC quest wiring cases: '..cases)
 '''

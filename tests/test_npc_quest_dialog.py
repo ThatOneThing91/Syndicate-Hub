@@ -577,6 +577,193 @@ check('logical retry remains resumable after the previous physical visit ends',f
  assert(f.dialog.Run(f.npc,function() return pending end,function() return pending end))
  assert(f.pressed==1 and f.triggered==1,'physical restore caused Talk to restart instead of resuming the owned offer')
 end)
+
+check('ready final choice outranks an earlier already-used Continue without a throttle delay',function()
+ local f=fixture();local root,button;local readyAt
+ f.onTrigger=function() root,button=f:AddDialog(nil,'Continue') end
+ f.onPress=function(chosen)
+  if f.pressed==1 then
+   assert(chosen==button);readyAt=f.time
+   node('TextButton','AcceptNewQuest',root,{Text="I'll do it."})
+  else
+   assert(chosen.Text=="I'll do it." and f.time-readyAt<=0.11,'final acceptance waited behind Continue')
+   f.current=false
+  end
+ end
+ assert(f:Run() and f.pressed==2 and f.triggered==1)
+end)
+check('visible final choice accepts while body text and visible graphemes are still animating',function()
+ local f=fixture();local root,body,readyAt
+ f.onTrigger=function() root=node('Frame','Dialog',f.pg);body=node('TextLabel','Body',root,{Text='I have a job for you.',MaxVisibleGraphemes=1}) end
+ f.onWait=function()
+  body.Text='I have a job for you. '..tostring(f.time);body.MaxVisibleGraphemes+=1
+  if f.time>=.8 and not readyAt then readyAt=f.time;node('TextButton','Choice',root,{Text="I'll do it."}) end
+ end
+ f.onPress=function() assert(f.time-readyAt<=.11 and body.MaxVisibleGraphemes<30);f.current=false end
+ assert(f:Run() and f.pressed==1)
+end)
+check('persistent visit waits beyond the old deadline for a delayed acceptance option',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true;local root,readyAt
+ f.onTrigger=function() root=node('Frame','Dialog',f.pg);node('TextLabel','Body',root,{Text='I have a job for you.'}) end
+ f.onWait=function()
+  assert(f.time<50,'persistent dialogue did not finish')
+  if f.time>=42 and not readyAt then readyAt=f.time;node('TextButton','Choice',root,{Text="I'll do it."}) end
+ end
+ f.onPress=function() assert(f.time-readyAt<=.11);f.current=false end
+ assert(f:Run() and f.pressed==1 and f.triggered==1 and f.time>=42)
+end)
+check('persistent submitted quest waits for actual confirmation without submitting twice',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true;local reports={}
+ f.deps.report=function(message) reports[#reports+1]=message end
+ f.onTrigger=function() f:AddDialog(nil,"I'll do it.") end
+ f.onWait=function() assert(f.time<60);if f.time>=48 then f.current=false end end
+ assert(f:Run() and f.time>=48 and f.pressed==1 and f.triggered==1 and #reports>=1)
+end)
+check('persistent pending dialogue still cancels promptly without another action',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true
+ f.onTrigger=function() local root=node('Frame','Dialog',f.pg);node('TextLabel','Body',root,{Text='I have a job for you.'}) end
+ f.onWait=function() if f.time>=42 then f.dialog.Cancel() end end
+ assert(f:Run() and f.time>=42 and f.time<42.2 and f.pressed==0 and f.triggered==1)
+end)
+check('confirmed reward can advance into an owned next offer without another Talk',function()
+ local f=fixture();local root,button
+ f.onTrigger=function() root,button=f:AddDialog(nil,'Thanks!') end
+ f.onPress=function() f.current=false end
+ assert(f:Run() and f.pressed==1)
+ assert(not f.dialog.ReadyForNext(f.npc),'stale Thanks was mistaken for next acceptance')
+ button.Text="I'll do it."
+ assert(f.dialog.ReadyForNext(f.npc))
+ assert(f.dialog.WaitClear(f.npc,function() return true end,true))
+ f.current=true
+ assert(f:Run() and f.pressed==2 and f.triggered==1,'owned next page restarted Talk')
+end)
+check('next-offer readiness ignores stale reward buttons before the real acceptance choice',function()
+ local f=fixture();local root
+ f.onTrigger=function() root=f:AddDialog(nil,'Thanks!') end
+ f.onPress=function() f.current=false end
+ assert(f:Run())
+ node('TextButton','AcceptQuest',root,{Text='For sure.'})
+ assert(f.dialog.ReadyForNext(f.npc))
+ assert(f.dialog.WaitClear(f.npc,function() return true end,true))
+ f.current=true
+ f.onPress=function(button) assert(button.Text=='For sure.','old Thanks was repeated');f.current=false end
+ assert(f:Run() and f.pressed==2 and f.triggered==1)
+end)
+check('next-offer shortcut cannot authorize a foreign or preexisting conversation',function()
+ local f=fixture();local root=f:AddDialog(nil,"I'll do it.")
+ assert(not f.dialog.ReadyForNext(f.npc))
+ assert(f.dialog.WaitClear(f.npc,function() return true end,true))
+ assert(not pcall(function() f:Run() end) and f.triggered==0 and f.pressed==0)
+end)
+check('post-trigger activation failure retries the owned dialogue without another Talk or duplicate submit',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true
+ f.onTrigger=function() f:AddDialog(nil,"I'll do it.") end
+ f.deps.press=function() f.pressed+=1;error('native handler failed after dispatch') end
+ assert(not pcall(function() f:Run() end));assert(f.triggered==1 and f.pressed==1)
+ f.onWait=function() if f.time>=1 then f.current=false end end
+ assert(f:Run() and f.triggered==1 and f.pressed==1)
+end)
+check('native final handler confirmation is not delayed by remaining yielded animation code',function()
+ local f=nativeFixture();f.deps.stayUntilConfirmed=true;local jobs={};local callbackFinished=false
+ f.deps.spawn=function(fn) jobs[#jobs+1]={at=f.time,thread=coroutine.create(fn)} end
+ getconnections=function(sig)
+  if sig.kind~='click' then return {} end
+  return {{Enabled=true,Fire=function()
+   f.pressed+=1;f.current=false;coroutine.yield(40);callbackFinished=true
+  end}}
+ end
+ f.onWait=function()
+  for _,job in ipairs(jobs) do
+   if job.at<=f.time and coroutine.status(job.thread)~='dead' then
+    local ok,delay=coroutine.resume(job.thread);assert(ok,delay);job.at=f.time+(type(delay)=='number' and delay or 0)
+   end
+  end
+ end
+ assert(f:Run() and f.pressed==1 and f.triggered==1 and f.time<=.11 and not callbackFinished)
+ getconnections=nil;firesignal=nil;fireproximityprompt=nil
+end)
+
+
+check('failed Talk resumes its previously quiet surface when it renders during retry backoff',function()
+ local f=fixture();local root,button=f:AddDialog(nil,"I'll do it.");root.Visible=false
+ f.onTrigger=function() error('Talk yielded before the UI appeared') end
+ assert(not pcall(function() f:Run() end) and f.triggered==1)
+ root.Visible=true
+ f.onPress=function() f.current=false end
+ assert(f:Run() and f.pressed==1 and f.triggered==1)
+end)
+check('failed Talk resumes a late surface explicitly identifying the same NPC',function()
+ local f=fixture()
+ f.onTrigger=function() error('Talk dispatch failed after sending') end
+ assert(not pcall(function() f:Run() end))
+ local root=f:AddDialog(nil,"I'll do it.")
+ node('TextLabel','NPCName',root,{Text='Sam'})
+ f.onPress=function() f.current=false end
+ assert(f:Run() and f.pressed==1 and f.triggered==1)
+end)
+check('failed Talk does not claim a late unidentified or foreign NPC dialogue',function()
+ for _,name in ipairs({'unknown','Other'}) do
+  local f=fixture()
+  f.onTrigger=function() error('Talk dispatch failed after sending') end
+  assert(not pcall(function() f:Run() end))
+  local root=f:AddDialog(nil,"I'll do it.")
+  if name~='unknown' then node('TextLabel','NPCName',root,{Text=name}) end
+  local ok,err=pcall(function() f:Run() end)
+  assert(not ok and tostring(err):find('Close the current',1,true) and f.pressed==0 and f.triggered==1)
+ end
+end)
+check('failed Talk resumes a late owned NPC billboard without retriggering its prompt',function()
+ local f=fixture()
+ f.onTrigger=function() error('Talk dispatch failed after sending') end
+ assert(not pcall(function() f:Run() end))
+ local root=node('BillboardGui','Conversation',f.npc)
+ node('TextLabel','Body',root,{Text='I have a job for you.'})
+ node('TextButton','Choice',root,{Text="I'll do it."})
+ f.onPress=function() f.current=false end
+ assert(f:Run() and f.pressed==1 and f.triggered==1)
+end)
+
+
+check('one native click starts both confirmation and UI-close handlers despite a yielded callback',function()
+ local f=nativeFixture();f.deps.stayUntilConfirmed=true
+ local jobs={};local confirmations,closes=0,0;local finished=false
+ f.deps.spawn=function(fn) jobs[#jobs+1]={at=f.time,thread=coroutine.create(fn)} end
+ getconnections=function(sig)
+  if sig.kind~='click' then return {} end
+  return {
+   {Enabled=true,Fire=function() confirmations+=1;f.current=false;coroutine.yield(45);finished=true end},
+   {Enabled=true,Fire=function() closes+=1;f.button.Parent.Visible=false end},
+  }
+ end
+ f.onWait=function()
+  local i=1
+  while i<=#jobs do
+   local job=jobs[i]
+   if job.at<=f.time and coroutine.status(job.thread)~='dead' then
+    local ok,delay=coroutine.resume(job.thread);assert(ok,delay);job.at=f.time+(type(delay)=='number' and delay or 0)
+   end
+   i+=1
+  end
+ end
+ assert(f:Run() and confirmations==1 and closes==1 and not finished and f.time<=.11)
+ assert(not f.button.Parent.Visible,'native UI-close handler was suppressed by confirmation')
+ getconnections=nil;firesignal=nil;fireproximityprompt=nil
+end)
+check('cancellation before a queued native click starts prevents all of its callbacks',function()
+ local f=nativeFixture();local jobs={};local callbacks=0
+ f.deps.spawn=function(fn) jobs[#jobs+1]=coroutine.create(fn) end
+ getconnections=function(sig)
+  if sig.kind~='click' then return {} end
+  return {{Enabled=true,Fire=function() callbacks+=1 end},{Enabled=true,Fire=function() callbacks+=1 end}}
+ end
+ f.onWait=function()
+  f.current=false
+  for _,thread in ipairs(jobs) do if coroutine.status(thread)~='dead' then local ok,err=coroutine.resume(thread);assert(ok,err) end end
+ end
+ assert(f:Run() and callbacks==0 and f.triggered==1)
+ getconnections=nil;firesignal=nil;fireproximityprompt=nil
+end)
+
 print('NPC quest dialogue cases: '..cases)
 '''
 with tempfile.TemporaryDirectory() as tmp:
