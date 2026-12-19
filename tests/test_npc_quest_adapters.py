@@ -27,7 +27,7 @@ def extract(start, ending):
     return source[offset:source.index(ending, offset) + len(ending)]
 
 
-directory = extract('local function createNpcQuestDirectory(areas,onMark)',
+directory = extract('local function createNpcQuestDirectory(',
                     ' return {Find=find,Seed=seed,Destroy=destroy}\nend')
 adapter = extract('local function createNpcQuestVisitAdapter(deps)',
                   ' return {CanTravel=canTravel,Prompt=prompt,Cancel=cancel,Busy=function() return busy end}\nend')
@@ -301,6 +301,77 @@ check('missing Areas yields an inert directory',function()
  assert(dir.Find('Mime')==nil);dir.Seed();dir.Destroy();assert(count==0)
 end)
 
+check('candidate availability fires once without treating discovery as a quest marker',function()
+ local areas=node('Folder','Areas');local area=node('Folder','Lucky Beach',areas)
+ local sam=node('Model','Sam',area);node('Humanoid','Humanoid',sam)
+ local available,marks={},{}
+ local dir=createNpcQuestDirectory(areas,function(name,value) table.insert(marks,{name,value}) end,
+  function(name) table.insert(available,name) end)
+ assert(#available==1 and available[1]=='Sam' and #marks==0)
+ node('Part','HumanoidRootPart',sam);node('Part','Hand',sam)
+ node('TextLabel','Name',sam,{Text='Sam'})
+ dir.Seed();dir.Seed()
+ assert(#available==1 and #marks==0,'ordinary descendants or seeding renewed availability')
+ dir.Destroy()
+end)
+check('late Humanoid qualification announces availability only after becoming a valid NPC',function()
+ local areas=node('Folder','Areas');local area=node('Folder','Lucky Beach',areas)
+ local sam=node('Model','Sam',area);local bill=node('BillboardGui','Quest',sam)
+ node('TextLabel','Status',bill,{Text='!'})
+ local available,marks={},{}
+ local dir=createNpcQuestDirectory(areas,function(name,value) table.insert(marks,{name,value}) end,
+  function(name) table.insert(available,name) end)
+ assert(#available==0 and #marks==0)
+ node('Humanoid','Humanoid',sam)
+ assert(#available==1 and available[1]=='Sam' and #marks==1 and dir.Find('Sam')==sam)
+ node('Part','Arm',sam);dir.Seed()
+ assert(#available==1)
+ dir.Destroy()
+end)
+check('streamed replacement announces availability again while marker-only changes do not',function()
+ local areas=node('Folder','Areas');local area=node('Folder','Lucky Beach',areas)
+ local sam=node('Model','Sam',area);node('Humanoid','Humanoid',sam)
+ local available,marks={},{}
+ local dir=createNpcQuestDirectory(areas,function(name,value) table.insert(marks,{name,value}) end,
+  function(name) table.insert(available,name) end)
+ local bill=node('BillboardGui','Quest',sam)
+ local label=node('TextLabel','Status',bill,{Text='!'})
+ label.Visible=false;label.Visible=true
+ assert(#available==1)
+ sam:Remove();assert(dir.Find('Sam')==nil and #available==1)
+ local replacement=node('Model','Sam',area);node('Humanoid','Humanoid',replacement)
+ assert(#available==2 and available[2]=='Sam' and dir.Find('Sam')==replacement)
+ assert(#marks==2,'reloading an NPC without a marker must not create new quest availability')
+ dir.Destroy()
+end)
+check('Humanoid reload renews candidate availability once and cleanup ends callbacks',function()
+ local areas=node('Folder','Areas');local area=node('Folder','Lucky Beach',areas)
+ local sam=node('Model','Sam',area);local humanoid=node('Humanoid','Humanoid',sam)
+ local count=0
+ local dir=createNpcQuestDirectory(areas,function() end,function(name) assert(name=='Sam');count+=1 end)
+ assert(count==1)
+ humanoid:Remove();assert(dir.Find('Sam')==nil)
+ node('Humanoid','Humanoid',sam);assert(count==2 and dir.Find('Sam')==sam)
+ node('Part','Leg',sam);assert(count==2)
+ dir.Destroy()
+ sam:Remove();local replacement=node('Model','Sam',area);node('Humanoid','Humanoid',replacement)
+ assert(count==2)
+end)
+check('folder NPC availability is optional and independent of children or marker broadcasts',function()
+ local areas=node('Folder','Areas');local area=node('Folder','Carnival',areas);local folder=node('Folder','NPC',area)
+ local count,marks=0,0
+ local dir=createNpcQuestDirectory(areas,function() marks+=1 end,function(name) assert(name=='Mime');count+=1 end)
+ local mime=node('Model','Mime',folder)
+ node('Part','Head',mime);node('Humanoid','Humanoid',mime)
+ assert(count==1 and marks==0)
+ node('BillboardGui','ExclamationMark',mime);assert(count==1 and marks==1)
+ dir.Seed();assert(count==1 and marks==2)
+ dir.Destroy()
+ -- Existing two-argument callers remain valid.
+ local legacy=createNpcQuestDirectory(areas,function() end)
+ assert(legacy.Find('Mime')==mime);legacy.Destroy()
+end)
+
 local vectorMeta={}
 local function vec(x) return setmetatable({x=x,Magnitude=math.abs(x)},vectorMeta) end
 vectorMeta.__add=function(a,b) return vec(a.x+b.x) end
@@ -372,6 +443,11 @@ local function visitFixture(useInteraction)
    if f.onInteract then return f.onInteract(isCurrent) end
    return isCurrent()
   end or nil,
+  beforeNext=function(npc,isCurrent)
+   assert(npc==f.npc and f.held)
+   if f.beforeNext then return f.beforeNext(isCurrent) end
+   return true
+  end,
   wait=wait,delay=delay,
   report=function(text) table.insert(f.reports,text) end,
   acquire=function(owner)
@@ -385,8 +461,8 @@ local function visitFixture(useInteraction)
    if f.reserved==owner then f.reserved=nil end
   end,
  })
- f.start=function(shouldSend)
-  spawn(function() f.ok,f.result=pcall(f.adapter.Prompt,'Beach Captain',shouldSend or function() return true end) end)
+ f.start=function(shouldSend,continueVisit)
+  spawn(function() f.ok,f.result=pcall(f.adapter.Prompt,'Beach Captain',shouldSend or function() return true end,continueVisit) end)
  end
  return f
 end
@@ -574,6 +650,58 @@ check('nearby native dialogue holds a lease without unnecessarily moving the pla
  f.run(2)
  assert(f.ok and f.result==true and f.root.Position.x==8 and #f.root.moves==0)
  assert(f.held==nil and not f.adapter.Busy() and f.calls==0 and f.remoteReads==0)
+end)
+check('reward and next acceptance share one lease and original return position',function()
+ local f=visitFixture(true);local continued=0
+ f.onInteract=function(isCurrent)
+  assert(isCurrent() and #f.root.moves==1 and f.held)
+  f.wait(.4);return true
+ end
+ f.beforeNext=function(isCurrent)
+  if f.nativeCalls==0 then return true end
+  f.wait(2);assert(isCurrent() and f.held and #f.root.moves==1);return true
+ end
+ f.start(function() return true end,function(physicalCurrent)
+  continued+=1;assert(physicalCurrent());return function() return true end
+ end)
+ f.run(1);assert(f.nativeCalls==1 and f.held and #f.root.moves==1)
+ f.run(4)
+ assert(f.ok and f.nativeCalls==2 and continued==1 and #f.root.moves==2 and f.root.Position.x==0 and not f.held)
+end)
+check('popup gate failure and cancellation restore once without starting the next Talk',function()
+ for _,cancel in ipairs({false,true}) do
+  local f=visitFixture(true)
+  f.beforeNext=function(isCurrent)
+   if f.nativeCalls==0 then return true end
+   f.wait(1)
+   if cancel then f.adapter.Cancel();assert(not isCurrent()) end
+   return false,'Reward popup remained open'
+  end
+  f.start(nil,function() return function() return true end end);f.run(3)
+  assert(f.nativeCalls==1 and #f.root.moves==2 and f.root.Position.x==0 and not f.held and not f.adapter.Busy())
+  if not cancel then assert(not f.ok and tostring(f.result):find('Reward popup remained open',1,true)) end
+ end
+end)
+check('per-phase watchdog does not restore during a valid longer reward cycle',function()
+ local f=visitFixture(true)
+ f.onInteract=function(isCurrent) f.wait(6);assert(isCurrent() and f.held and #f.root.moves==1);return true end
+ f.beforeNext=function(isCurrent)
+  if f.nativeCalls==0 then return true end
+  f.wait(5);assert(isCurrent());return true
+ end
+ f.start(nil,function() return function() return true end end)
+ f.run(13);assert(f.nativeCalls==2 and f.held and #f.root.moves==1 and #f.reports==0)
+ f.run(6);assert(f.ok and #f.root.moves==2 and not f.held)
+end)
+check('an already queued completion gates the first Talk until its popup closes',function()
+ local f=visitFixture(true)
+ f.beforeNext=function(isCurrent)
+  assert(f.nativeCalls==0);f.wait(2);assert(isCurrent() and f.held);return true
+ end
+ f.start();f.run(1)
+ assert(f.nativeCalls==0 and #f.root.moves==1 and f.held)
+ f.run(3)
+ assert(f.ok and f.nativeCalls==1 and #f.root.moves==2 and not f.held)
 end)
 print('PASS NPC quest adapter cases: '..cases)
 '''

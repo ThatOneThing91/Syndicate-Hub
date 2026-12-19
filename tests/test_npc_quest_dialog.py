@@ -20,8 +20,8 @@ else:
     key = b'SYNDICATE40'
     source = bytes((b-key[i % len(key)]-(i+1) % 251) % 256 for i,b in enumerate(raw)).decode()
 start = source.index('local function createNpcQuestDialogue(deps)')
-end = source.index(' return {Run=run,Cancel=cancel,Busy=function() return active end}\nend', start)
-helper = source[start:end] + ' return {Run=run,Cancel=cancel,Busy=function() return active end}\nend'
+end = source.index('\nend', source.index(' return {Run=run', start)) + len('\nend')
+helper = source[start:end]
 harness = r'''
 local cases=0
 local function check(name,fn) fn();cases+=1;print('PASS '..name) end
@@ -360,6 +360,39 @@ check('Thanks does not activate an unrelated generic dialogue',function()
  local f=fixture()
  f.onTrigger=function() local _,_,body=f:AddDialog('Dialog','Thanks!');body.Text='Here is your purchase.' end
  assert(not pcall(function() f:Run() end));assert(f.pressed==0)
+end)
+check('handoff waits for the owned Thanks panel to finish closing without clicking again',function()
+ local f=fixture();local root
+ f.onTrigger=function() root=f:AddDialog(nil,'Thanks!') end
+ f.onPress=function() f.current=false end
+ assert(f:Run() and f.pressed==1)
+ local hideAt=f.time+1.2
+ f.onWait=function() if f.time>=hideAt then root.Visible=false end end
+ assert(f.dialog.WaitClear(f.npc,function() return true end))
+ assert(f.time>=hideAt and f.pressed==1 and f.triggered==1)
+end)
+check('handoff reports a still-open owned dialogue and stops on cancellation',function()
+ for _,cancel in ipairs({false,true}) do
+  local f=fixture();f.onTrigger=function() f:AddDialog(nil,'Thanks!') end
+  f.onPress=function() f.current=false end;assert(f:Run())
+  local start=f.time
+  f.onWait=cancel and function() f.dialog.Cancel() end or nil
+  local ok,reason=f.dialog.WaitClear(f.npc,function() return true end)
+  assert(not ok and type(reason)=='string' and f.pressed==1)
+  assert(f.time-start<=3.2)
+ end
+end)
+check('a fresh acceptance phase can reuse the prior reward choice button',function()
+ local f=fixture();local root,button
+ f.onTrigger=function()
+  if not root then root,button=f:AddDialog(nil,'Thanks!')
+  else root.Visible=true;button.Text='For sure.' end
+ end
+ f.onPress=function() root.Visible=false;f.current=false end
+ assert(f:Run() and f.pressed==1)
+ assert(f.dialog.WaitClear(f.npc,function() return true end))
+ f.current=true
+ assert(f:Run() and f.pressed==2 and f.triggered==2)
 end)
 print('NPC quest dialogue cases: '..cases)
 '''

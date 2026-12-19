@@ -21,12 +21,13 @@ else:
     source = bytes((b-key[i % len(key)]-(i+1) % 251) % 256 for i, b in enumerate(raw)).decode()
 
 start = source.index('local function createMimePopupCloser(playerGui, hubGui)')
-ending = '\n return {Arm=arm,Cancel=cancel,Destroy=destroy}\nend'
+ending = '\n return {Arm=arm,Cancel=cancel,Destroy=destroy,Wait=waitForPopup}\nend'
 helper = source[start:source.index(ending, start)+len(ending)]
 
 harness = r'''
 local tasks={}
 local now=0
+local os={clock=function() return now end}
 local serial=0
 local task={}
 function task.delay(delay,callback)
@@ -42,12 +43,19 @@ local function advance(to)
   if not nextTask or nextTask.at>to then break end
   table.remove(tasks,1)
   now=nextTask.at
-  nextTask.callback()
+  local thread=nextTask.thread or coroutine.create(nextTask.callback)
+  local ok,delay=coroutine.resume(thread)
+  assert(ok,delay)
+  if coroutine.status(thread)~='dead' then
+   serial=serial+1
+   tasks[#tasks+1]={at=now+(delay or 0),thread=thread,id=serial}
+  end
   limit=limit-1
   assert(limit>0,'event loop did not quiesce')
  end
- now=to
+ now=math.max(now,to)
 end
+function task.wait(seconds) advance(now+seconds) end
 local allSignals={}
 local function signal()
  local value={connections={}}
@@ -307,6 +315,158 @@ advance(now+.5)
 assert(samClicks==1 and samReward.Visible,'expired reward closer clicked a later popup')
 samReward.Visible=false
 print('PASS reward popup cancellation and bounded timeout preserve later user interactions')
+
+
+local function rewardFixture()
+ local pg=node('PlayerGui','PlayerGui',world)
+ local hubGui=node('ScreenGui','Hub',pg)
+ local hudGui=node('ScreenGui','GameHUD',pg)
+ local value=createMimePopupCloser(pg,hubGui)
+ local function popup(npc,title)
+  local panel=node('Frame','RewardPopup',hudGui)
+  node('TextLabel','Title',panel,{Text=title or (npc..' gave you your reward')})
+  return panel
+ end
+ return value,pg,hubGui,popup
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local began=now;local clicked=0
+ value.Arm('Sam Reward','Sam',true)
+ task.delay(1,function()
+  local panel=popup('Sam')
+  task.delay(.8,function()
+   local button=node('TextButton','Continue',panel,{Text='Continue'})
+   button.MouseButton1Click:Connect(function()
+    clicked+=1
+    task.delay(.7,function() panel.Visible=false end)
+   end)
+  end)
+ end)
+ assert(value.Wait(function() return true end))
+ assert(clicked==1 and now-began>=2.5 and now-began<3,'handoff did not await delayed popup/button/native close')
+ value.Destroy()
+ print('PASS reward handoff waits for delayed popup and Continue before next Talk')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local began=now;local clicked=0;local finished=false
+ local panel=popup('Sam')
+ local button=node('TextButton','Continue',panel,{Text='Continue'})
+ button.MouseButton1Click:Connect(function()
+  clicked+=1;panel.Visible=false;coroutine.yield(.8);finished=true
+ end)
+ value.Arm('Sam Reward','Sam',true)
+ assert(value.Wait(function() return true end))
+ assert(clicked==1 and finished and now-began>=.8,'handoff raced a yielding native close callback')
+ value.Destroy()
+ print('PASS reward handoff retains its wait through a yielding native close action')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local began=now;local panel=popup('Bob');local clicks=0
+ node('TextButton','Continue',panel,{Text='Continue'}).MouseButton1Click:Connect(function() clicks+=1 end)
+ value.Arm('Sam Reward','Sam',true)
+ assert(value.Wait(function() return true end))
+ assert(now-began>=8 and now-began<8.1 and clicks==0 and panel.Visible,'optional missing reward window touched another NPC')
+ assert(pg.DescendantAdded.connections[1].Enabled==false,'watch timeout leaked handoff connection')
+ value.Destroy()
+ print('PASS no reward popup permits continuation after bounded window without touching another NPC')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local panel=popup('Sam');local clicks=0
+ node('TextButton','Continue',panel,{Text='Continue'}).MouseButton1Click:Connect(function() clicks+=1 end)
+ value.Arm('Sam Reward','Sam',true)
+ local ok,reason=value.Wait(function() return true end)
+ assert(not ok and reason:find('still waiting',1,true) and clicks==1 and panel.Visible)
+ -- Expired observation remains available instead of being cleared by timeout cleanup.
+ local again,againReason=value.Wait(function() return true end)
+ assert(not again and againReason==reason)
+ value.Destroy()
+ print('PASS failed reward close blocks next Talk and retains its timeout result')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local panel=popup('Sam');local clicks=0;local finished=false
+ node('TextButton','Continue',panel,{Text='Continue'}).MouseButton1Click:Connect(function()
+  clicks+=1;coroutine.yield(9);panel.Visible=false;finished=true
+ end)
+ value.Arm('Sam Reward','Sam',true)
+ local ok,reason=value.Wait(function() return true end)
+ assert(not ok and reason:find('still waiting',1,true) and not finished and panel.Visible)
+ advance(now+1.5)
+ assert(finished and not panel.Visible)
+ assert(value.Wait(function() return true end),'late native close could not recover on the next wait')
+ assert(clicks==1,'recovering handoff re-clicked the reward choice')
+ value.Destroy()
+ print('PASS a late native close recovers on a later handoff without another click')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local panel=node('Frame','QuestCompleteFrame',pg)
+ node('TextLabel','Title',panel,{Text='Sam gave you your reward'})
+ local button=node('TextButton','Continue',panel,{Text='Continue'})
+ local clicks=0;button.MouseButton1Click:Connect(function() clicks+=1 end)
+ value.Arm('Sam Reward','Sam',true)
+ local ok=value.Wait(function() return true end)
+ assert(not ok and panel.Visible and clicks==1,'gated known popup was force-hidden and falsely released')
+ value.Destroy()
+ print('PASS gated known completion requires native dismissal instead of forced hiding')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local panel=node('Frame','QuestCompleteFrame',pg)
+ node('TextLabel','Title',panel,{Text='Sam gave you your reward'})
+ node('TextButton','Continue',panel,{Text='Continue'}).MouseButton1Click:Connect(function() end)
+ value.Arm('Sam Reward','Sam')
+ advance(now+.5)
+ assert(not panel.Visible)
+ local ok,reason=value.Wait(function() return true end)
+ assert(not ok and reason:find('not confirmed',1,true),'legacy forced hiding was mistaken for a native close')
+ value.Destroy()
+ print('PASS pre-handoff forced hide never becomes confirmed native dismissal')
+end
+
+do
+ for _,kind in ipairs({'cancel','respawn','conflict'}) do
+  local value,pg,hg,popup=rewardFixture()
+  local current=true;local began=now;local clicks=0
+  value.Arm('Sam Reward','Sam',true)
+  task.delay(.2,function()
+   if kind=='cancel' then value.Cancel() else current=false end
+  end)
+  task.delay(.4,function()
+   local panel=popup('Sam')
+   node('TextButton','Continue',panel,{Text='Continue'}).MouseButton1Click:Connect(function() clicks+=1 end)
+  end)
+  local ok,reason=value.Wait(function() return current end)
+  assert(not ok and reason:find('cancelled',1,true) and now-began<.3)
+  advance(now+.4)
+  assert(clicks==0,'cancelled handoff acted on later UI')
+  value.Destroy()
+ end
+ print('PASS cancellation respawn and activity conflicts abort reward handoff without later clicks')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture()
+ local panel=popup('Sam');local clicks=0
+ local button=node('TextButton','Continue',panel,{Text='Continue',Active=false})
+ button.MouseButton1Click:Connect(function() clicks+=1;panel.Visible=false end)
+ value.Arm('Sam Reward','Sam',true)
+ task.delay(4.5,function() button.Active=true end)
+ assert(value.Wait(function() return true end) and clicks==1,'late enabled Continue was not observed')
+ value.Destroy()
+ print('PASS late Continue activation remains observed through the reward handoff')
+end
 
 local baseline=activeConnections()
 closer.Arm('Encore')

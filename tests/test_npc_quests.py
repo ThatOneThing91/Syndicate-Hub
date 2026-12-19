@@ -62,11 +62,11 @@ local function fixture()
   popup=function(npc,name) table.insert(f.popups,{npc,name}) end,
   cancelPopup=function() f.cancelled+=1 end,
   cancelTravel=function() f.cancelled+=1;f.lease=nil end,
-  prompt=function(npc,shouldSend)
+  prompt=function(npc,shouldSend,continueVisit)
    if f.beforePrompt then f.beforePrompt(npc) end
    if not shouldSend() then return false end
    table.insert(f.calls,npc)
-   if f.onPrompt then return f.onPrompt(npc) end
+   if f.onPrompt then return f.onPrompt(npc,continueVisit,shouldSend) end
    return true
   end,
  })
@@ -152,7 +152,7 @@ check('multiple NPC completions queue while a physical prompt is yielding',funct
  local f,c=fixture();c:SetEnabled(true)
  f.onPrompt=function(npc)
   if #f.calls==1 then f.wait(4) end
-  c:OnMark(npc,false)
+  c:OnAccepted(npc..' next quest');c:OnMark(npc,false)
  end
  c:OnCompleted('Surfer',1,'Beach Captain');f:run(1)
  c:OnCompleted('Miner',2,'Dig');c:OnCompleted('Mime',22,'Encore');f:run(30)
@@ -348,6 +348,264 @@ check('actual lookup and dialogue failures remain visible during bounded retries
  assert(#f.calls==3 and not c.busy and f.lease==nil)
  assert(string.find(f.reports[#f.reports],'Quest dialogue did not appear',1,true))
  assert(string.find(f.reports[#f.reports],'Toggle off/on to retry.',1,true))
+end)
+
+check('reward collection and next acceptance retain one physical visit',function()
+ local f,c=fixture();c:OnStateSync(state('Sam',1,'Old Quest',{wins=5,finds=65}));c:SetEnabled(true)
+ local phases=0
+ f.onPrompt=function(npc,continueVisit,firstSend)
+  phases+=1
+  c:OnCompleted(npc,1,'Old Quest')
+  assert(not firstSend(),'completed phase must stop its own dialogue')
+  local nextSend=continueVisit(function() return f.live end)
+  assert(type(nextSend)=='function' and f.lease=='held' and #f.calls==1)
+  assert(c.pending and c.pending.reason=='next' and not c.pending.sent)
+  assert(nextSend());phases+=1
+  c:OnAccepted('New Quest');c:OnStateSync(state(npc,2,'New Quest'));c:OnMark(npc,false)
+  assert(not nextSend() and continueVisit(function() return true end)==nil)
+  assert(f.lease=='held','controller released the physical visit between phases')
+ end
+ f:run(10)
+ assert(phases==2 and #f.calls==1 and #f.popups==1 and not c.busy and f.lease==nil)
+ assert(not record(c,'Sam').need and record(c,'Sam').activeKey=='2|New Quest')
+end)
+
+check('completion arriving just after marker false chains before returning',function()
+ local f,c=fixture();c:SetEnabled(true);c:OnMark('Sam',true)
+ f.onPrompt=function(npc,continueVisit)
+  c:OnMark(npc,false)
+  f.delay(.2,function() c:OnCompleted(npc,1,'Old Quest') end)
+  local nextSend=continueVisit(function() return true end)
+  assert(nextSend and nextSend() and #f.calls==1 and f.lease=='held')
+  c:OnStateSync(state(npc,2,'New Quest'));c:OnMark(npc,false)
+ end
+ f:run(10)
+ assert(#f.calls==1 and #f.popups==1 and not record(c,'Sam').need and f.lease==nil)
+end)
+
+check('late reward marker false cannot erase an unsent next-quest phase',function()
+ for _,beforePhase in ipairs({true,false}) do
+  local f,c=fixture();c:SetEnabled(true);c:OnMark('Sam',true)
+  f.onPrompt=function(npc,continueVisit)
+   c:OnCompleted(npc,1,'Old Quest');c:OnMark(npc,true)
+   if beforePhase then f.delay(.1,function() c:OnMark(npc,false) end) end
+   local nextSend=continueVisit(function() return true end)
+   assert(nextSend and record(c,npc).need)
+   if not beforePhase then c:OnMark(npc,false) end
+   f.wait(.2) -- Reward-popup dismissal gate owned by the physical adapter.
+   assert(record(c,npc).need and not c.pending.sent,'old false marker cancelled unsent acceptance')
+   assert(nextSend());c:OnStateSync(state(npc,2,'New Quest'));c:OnMark(npc,false)
+  end
+  f:run(10);assert(#f.calls==1 and not record(c,'Sam').need and f.lease==nil)
+ end
+end)
+
+check('manual scoped acceptance during popup handoff prevents another Talk',function()
+ local f,c=fixture();c:OnStateSync(state('Sam',1,'Old Quest'));c:SetEnabled(true);c:OnMark('Sam',true)
+ f.onPrompt=function(npc,continueVisit)
+  c:OnCompleted(npc,1,'Old Quest')
+  local nextSend=continueVisit(function() return true end)
+  assert(nextSend and not c.pending.sent)
+  c:OnAccepted('New Quest');c:OnStateSync(state(npc,2,'New Quest'));c:OnMark(npc,false)
+  assert(not nextSend(),'manual acceptance should cancel the queued native Talk')
+ end
+ f:run(10);assert(#f.calls==1 and not record(c,'Sam').need)
+end)
+
+check('late reward marker false after second Talk opens cannot confirm next acceptance alone',function()
+ for _,acceptedFirst in ipairs({true,false}) do
+  local f,c=fixture();c:OnStateSync(state('Sam',1,'Old Quest'));c:SetEnabled(true);c:OnMark('Sam',true)
+  f.onPrompt=function(npc,continueVisit)
+   c:OnCompleted(npc,1,'Old Quest')
+   local nextSend=continueVisit(function() return true end);assert(nextSend and nextSend())
+   c:OnMark(npc,false)
+   assert(record(c,npc).need and nextSend(),'late reward marker falsely completed the new Talk')
+   f.wait(.2);assert(record(c,npc).need)
+   if acceptedFirst then
+    c:OnAccepted('New Quest')
+   else
+    c:OnStateSync(state(npc,2,'New Quest'))
+   end
+   assert(not nextSend(),'actual acceptance evidence did not finish the next quest')
+  end
+  f:run(10);assert(#f.calls==1 and not record(c,'Sam').need and f.lease==nil)
+ end
+end)
+
+check('same-identity manual acceptance during handoff needs fresh scoped corroboration',function()
+ local f,c=fixture();c:OnStateSync(state('Mime',22,'Encore'));c:SetEnabled(true);c:OnMark('Mime',true)
+ f.onPrompt=function(npc,continueVisit)
+  c:OnCompleted(npc,22,'Encore')
+  local nextSend=continueVisit(function() return true end)
+  assert(nextSend and not c.pending.sent)
+  c:OnAccepted('Encore');assert(record(c,npc).need)
+  c:OnStateSync(state(npc,22,'Encore'))
+  assert(not nextSend(),'fresh scoped repeatable acceptance was not recognized')
+ end
+ f:run(10);assert(#f.calls==1 and not record(c,'Mime').need)
+end)
+
+check('same-identity manual acceptance during the initial handoff delay avoids duplicate Talk',function()
+ local f,c=fixture();c:OnStateSync(state('Mime',22,'Encore'));c:SetEnabled(true);c:OnMark('Mime',true)
+ f.onPrompt=function(npc,continueVisit)
+  c:OnCompleted(npc,22,'Encore')
+  f.delay(.1,function()
+   c:OnAccepted('Encore');c:OnStateSync(state(npc,22,'Encore'));c:OnMark(npc,false)
+  end)
+  assert(continueVisit(function() return true end)==nil)
+ end
+ f:run(10);assert(#f.calls==1 and not record(c,'Mime').need)
+end)
+
+check('OFF during same-visit handoff prevents next acceptance and releases reservation',function()
+ local f,c=fixture();c:SetEnabled(true);c:OnMark('Sam',true)
+ f.onPrompt=function(npc,continueVisit)
+  c:OnCompleted(npc,1,'Old Quest')
+  f.delay(.1,function() c:SetEnabled(false) end)
+  assert(continueVisit(function() return true end)==nil)
+ end
+ f:run(10);assert(#f.calls==1 and not c.busy and f.lease==nil)
+end)
+
+check('one next-accept continuation is bounded and other NPCs retain queue order',function()
+ local f,c=fixture();c:SetEnabled(true);c:OnMark('Sam',true);c:OnMark('Miner',true)
+ f.onPrompt=function(npc,continueVisit)
+  if npc=='Sam' and #f.calls==1 then
+   c:OnCompleted(npc,1,'Old Quest')
+   local nextSend=continueVisit(function() return true end);assert(nextSend and nextSend())
+   c:OnCompleted(npc,2,'Immediately Finished')
+   assert(continueVisit(function() return true end)==nil,'visit chained more than one acceptance')
+  else c:OnAccepted(npc..' next quest');c:OnMark(npc,false) end
+ end
+ f:run(10)
+ assert(#f.calls==3 and f.calls[1]=='Sam' and f.calls[2]=='Miner' and f.calls[3]=='Sam')
+end)
+
+check('late first completion after scoped new quest closes reward once without reopening acceptance',function()
+ local f,c=fixture();c:OnStateSync(state('Sam',1,'Old Quest'));c:SetEnabled(true);c:OnMark('Sam',true)
+ f.onPrompt=function(npc) c:OnStateSync(state(npc,2,'New Quest'));c:OnMark(npc,false) end
+ f:run(5);assert(#f.calls==1 and not record(c,'Sam').need)
+ c:OnCompleted('Sam',1,'Old Quest');c:OnCompleted('Sam',1,'Old Quest')
+ f:run(5)
+ assert(#f.calls==1 and #f.popups==1 and not record(c,'Sam').need)
+ assert(record(c,'Sam').activeKey=='2|New Quest' and record(c,'Sam').lastCompleted==nil)
+end)
+
+check('NPC reload renews exhausted known work once without requiring a toggle',function()
+ local f,c=fixture();c:SetEnabled(true);c:OnMark('Sam',true)
+ f.beforePrompt=function() error('NPC not loaded') end
+ f:run(90);assert(record(c,'Sam').attempts==3 and #f.calls==0)
+ c:OnMark('Sam',true);f:run(30);assert(record(c,'Sam').attempts==3)
+ assert(c:OnNpcAvailable('SAM'));assert(not c:OnNpcAvailable('Sam'))
+ f.beforePrompt=nil;f.onPrompt=function(npc) c:OnMark(npc,false) end
+ f:run(10);assert(#f.calls==1 and not record(c,'Sam').need)
+end)
+
+check('NPC discovery cannot invent quests or disturb nonexhausted work',function()
+ local f,c=fixture();c:SetEnabled(true)
+ assert(not c:OnNpcAvailable('Decoration') and c.records.decoration==nil)
+ c:OnMark('Sam',true)
+ local before=record(c,'Sam').readyAt
+ assert(not c:OnNpcAvailable('Sam') and record(c,'Sam').readyAt==before)
+ f.onPrompt=function(npc) c:OnMark(npc,false) end
+ f:run(5);assert(not c:OnNpcAvailable('Sam') and #f.calls==1)
+end)
+
+check('NPC reload while off only readies existing work for the next enable',function()
+ local f,c=fixture();c:SetEnabled(true);c:OnMark('Sam',true)
+ f.beforePrompt=function() error('NPC not loaded') end
+ f:run(90);c:SetEnabled(false)
+ assert(c:OnNpcAvailable('Sam'));f:run(10);assert(#f.calls==0)
+ f.beforePrompt=nil;f.onPrompt=function(npc) c:OnMark(npc,false) end
+ c:SetEnabled(true);f:run(10);assert(#f.calls==1)
+end)
+
+check('NPC discovery during the third active attempt cannot reset or overlap it',function()
+ local f,c=fixture();c:SetEnabled(true);c:OnMark('Sam',true)
+ f.onPrompt=function() if #f.calls==3 then f.wait(5) end end
+ f:run(23)
+ assert(c.busy and record(c,'Sam').attempts==3 and #f.calls==3)
+ assert(not c:OnNpcAvailable('Sam') and record(c,'Sam').attempts==3)
+ f:run(60);assert(#f.calls==3 and not c.busy)
+end)
+
+check('optional indices match delayed superseded completions in either direction',function()
+ for _,oldIndex in ipairs({false,1,'1'}) do
+  for _,newIndex in ipairs({false,2}) do
+   for _,completedIndex in ipairs({false,1,'1'}) do
+    local f,c=fixture();c:SetEnabled(true)
+    c:OnStateSync(state('Sam',oldIndex or nil,'Old | Quest',{wins=0,finds=0}))
+    c:OnStateSync(state('Sam',newIndex or nil,'New | Quest',{wins=0,finds=0}))
+    c:OnCompleted('Sam',completedIndex or nil,'Old | Quest')
+    local replayIndex
+    if not completedIndex then replayIndex=1 end
+    c:OnCompleted('Sam',replayIndex,'Old | Quest')
+    assert(not record(c,'Sam').need and record(c,'Sam').completionRevision==0)
+    assert(record(c,'Sam').active.QuestName=='New | Quest' and #f.popups==1)
+    f:run(2);assert(#f.calls==0)
+   end
+  end
+ end
+end)
+
+check('optional-index enrichment is not evidence of new acceptance',function()
+ local f,c=fixture();c:SetEnabled(true)
+ c:OnStateSync(state('Sam',nil,'Repeatable',{wins=0,finds=0}));c:OnMark('Sam',true)
+ local key=record(c,'Sam').activeKey
+ c:OnStateSync(state('Sam',7,'Repeatable',{wins=0,finds=0}))
+ assert(record(c,'Sam').need and record(c,'Sam').activeKey==key)
+ assert(record(c,'Sam').activeIdentity.index=='7' and next(record(c,'Sam').supersededKeys)==nil)
+ c:OnStateSync({Sam={QuestName='Repeatable'}})
+ assert(record(c,'Sam').need and record(c,'Sam').activeIdentity.index=='7')
+ assert(record(c,'Sam').activeKey==key,'indexless snapshot invented a quest transition')
+end)
+
+check('known index survives partial same-quest snapshots and preserves readiness',function()
+ local f,c=fixture();f.travel=false;c:SetEnabled(true)
+ c:OnStateSync(state('Sam',8,'Ready Quest',{wins=5,finds=65}))
+ local cycle,key=record(c,'Sam').cycle,record(c,'Sam').activeKey
+ c:OnStateSync({Sam={QuestName='Ready Quest'}})
+ assert(record(c,'Sam').ready and record(c,'Sam').need and record(c,'Sam').cycle==cycle)
+ assert(record(c,'Sam').activeKey==key and record(c,'Sam').activeIdentity.index=='8')
+ c:OnCompleted('Sam',nil,'Ready Quest')
+ assert(record(c,'Sam').lastCompleted=='8|Ready Quest')
+ c:OnCompleted('Sam',8,'Ready Quest')
+ assert(#f.popups==1,'optional index duplicated the same completion')
+end)
+
+check('explicit conflicting indices distinguish same-name quests while current optional completion wins',function()
+ local f,c=fixture();c:SetEnabled(true)
+ c:OnStateSync(state('Sam',1,'Repeatable',{wins=0,finds=0}))
+ c:OnStateSync(state('Sam',2,'Repeatable',{wins=0,finds=0}))
+ c:OnStateSync({Sam={QuestName='Repeatable'}})
+ c:OnCompleted('Sam',1,'Repeatable')
+ assert(not record(c,'Sam').need and record(c,'Sam').completionRevision==0 and #f.popups==1)
+ c:OnCompleted('Sam',nil,'Repeatable')
+ assert(record(c,'Sam').need and record(c,'Sam').reason=='next')
+ assert(record(c,'Sam').lastCompleted=='2|Repeatable' and record(c,'Sam').completionRevision==1)
+ c:OnCompleted('Sam',2,'Repeatable')
+ assert(#f.popups==2,'current repeatable completion was swallowed or duplicated')
+end)
+
+check('unmatched explicit index is not discarded merely for a superseded same-name quest',function()
+ local f,c=fixture();c:SetEnabled(true)
+ c:OnStateSync(state('Sam',1,'Repeatable',{wins=0,finds=0}))
+ c:OnStateSync(state('Sam',2,'Repeatable',{wins=0,finds=0}))
+ c:OnCompleted('Sam',3,'Repeatable')
+ assert(record(c,'Sam').need and record(c,'Sam').lastCompleted=='3|Repeatable' and #f.popups==1)
+end)
+
+check('same-name repeatable acceptance remains completable across optional-index snapshots',function()
+ for _,initialIndex in ipairs({false,22}) do
+  local f,c=fixture();c:OnStateSync(state('Mime',initialIndex or nil,'Encore'));c:SetEnabled(true)
+  f.onPrompt=function(npc)
+   c:OnAccepted('Encore');c:OnStateSync(state(npc,nil,'Encore'));c:OnMark(npc,false)
+  end
+  c:OnCompleted('Mime',22,'Encore');f:run(5)
+  assert(#f.calls==1 and not record(c,'Mime').need)
+  c:OnCompleted('Mime',nil,'Encore');f:run(5)
+  assert(#f.calls==2 and #f.popups==2 and not record(c,'Mime').need)
+ end
 end)
 
 print('PASS all-NPC quest lifecycle cases: '..cases)

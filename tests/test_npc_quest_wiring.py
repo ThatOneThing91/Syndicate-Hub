@@ -92,7 +92,7 @@ local function fixture()
  f.makeRoot=makeRoot;f.character=character;f.root=makeRoot(0)
  local player={Character=character(f.root)};f.player=player
  local gui={Parent=true};f.gui=gui
- local npc={Parent=true,IsA=function(_,kind) return kind=='Model' end}
+ local npc={Name='Sam',Parent=true,IsA=function(_,kind) return kind=='Model' end}
  local target={Parent=true,Position=vec(10),CFrame=cf(10)}
  function npc:FindFirstChild(name) if name=='HumanoidRootPart' then return target end end
  local directory={Find=function(name) assert(name=='Sam');return npc end}
@@ -104,7 +104,14 @@ local function fixture()
    return isCurrent()
   end,
   Cancel=function() f.cancelCalls+=1 end,
+  WaitClear=function(actual,isCurrent) assert(actual==npc);return isCurrent() end,
  }
+ -- Popup/UI adapters are service boundaries here; the complete UI cycle has
+ -- its own production-wired suite. Keep the character binding unmodified.
+ local function getNpcCloser(name)
+  assert(name=='Sam')
+  return {Wait=function(isCurrent) return isCurrent() end}
+ end
  local Backend={
   TryAcquireQuestTravel=function(owner)
    if f.blocked then return false end
