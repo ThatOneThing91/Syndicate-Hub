@@ -33,9 +33,9 @@ def extract_factory(begin, return_prefix):
     return frontend[a:b]
 helpers = '\n'.join([
     extract('local function questRoot()', '\nend'),
-    extract_factory('local function createMimePopupCloser(playerGui, hubGui)', '\n return {Arm=arm'),
+    extract_factory('local function createMimePopupCloser(', '\n return {Arm=arm'),
     extract('local function createNpcQuestController(deps)', '\n return self\nend'),
-    extract('local function createNpcQuestDirectory(', '\n return {Find=find,Seed=seed,Destroy=destroy}\nend'),
+    extract_factory('local function createNpcQuestDirectory(', '\n return {Find=find'),
     extract_factory('local function createNpcQuestDialogue(deps)', '\n return {Run=run'),
     *( [extract_factory('local function createNpcQuestTravelPreparation(deps)', '\n return {Prepare=')] if 'local function createNpcQuestTravelPreparation(deps)' in frontend else [] ),
     extract('local function createNpcQuestVisitAdapter(deps)', '\n return {CanTravel=canTravel,Prompt=prompt,Cancel=cancel,Busy=function() return busy end}\nend'),
@@ -216,6 +216,7 @@ local function fixture(options)
  node('Humanoid','Humanoid',npc)
  node('Part','HumanoidRootPart',npc,{CFrame=cf(100)})
  local talk=node('ProximityPrompt',options.promptName or 'NPCQuestPrompt',npc,{ActionText='Talk'})
+ f.talk=talk;f.npcParent=npcParent
  local mark
  if not options.noMarker then
   mark=node('BillboardGui','QuestMarker',npc,{Enabled=not options.initialReady and not options.hiddenMarker})
@@ -254,6 +255,24 @@ local function fixture(options)
  local function connect(sig,fn) return sig:Connect(fn) end
  local toggleSetters={}
  local function toggle(_,name,_,_,callback) toggleSetters[name]=callback end
+ local function dropdown(_,name,_,values,callback,initial,multi)
+  assert(not multi,'NPC target must use a single selection')
+  local control={name=name,options=table.clone(values or {}),current=initial}
+  if control.current==nil or not table.find(control.options,control.current) then control.current=control.options[1] end
+  function control:Get() return self.current end
+  function control:Set(value,fire)
+   if not table.find(self.options,value) then return false end
+   self.current=value
+   if fire and callback then callback(value) end
+   return true
+  end
+  function control:SetOptions(values,selected)
+   self.options=table.clone(values or {})
+   if selected~=nil and table.find(self.options,selected) then self.current=selected
+   elseif not table.find(self.options,self.current) then self.current=self.options[1] end
+  end
+  f.targetControl=control;return control
+ end
  local function emit(name,...)
   f.events[#f.events+1]={at=clock,name=name}
   return remotes[name].OnClientEvent:Fire(...)
@@ -307,9 +326,10 @@ local function fixture(options)
   f.stage='offer';bindAcceptance(choice);setMark(true)
  end
  local function showReward()
-  rewardPopup=node('Frame','RewardPopup',parent)
-  node('TextLabel','Title',rewardPopup,{Text=npcName..' gave you your reward'})
-  local cont=node('TextButton','Continue',rewardPopup,{Text='Continue'})
+  rewardPopup=node('Frame',options.rewardDialogOkay and 'QuestDialog' or 'RewardPopup',parent)
+  node('TextLabel','Title',rewardPopup,{Text=options.rewardOkay and 'You finished the quest!' or npcName..' gave you your reward'})
+  if options.rewardOkay then node('TextLabel','NPCName',rewardPopup,{Text=npcName}) end
+  local cont=node('TextButton',options.rewardOkay and 'OK' or 'Continue',rewardPopup,{Text=options.rewardOkay and 'OK' or 'Continue'})
   f.rewardPopup=rewardPopup
   cont.MouseButton1Click:Connect(function()
    if not f.held then f.popupWithoutLease=true end
@@ -352,6 +372,7 @@ local function fixture(options)
   assert(not rewardPopup or not rewardPopup.Visible,'next Talk started before reward popup was dismissed')
   assert(not dialogueOpen(),'next Talk started before the prior dialogue closed')
   f.nativeTalks+=1
+  if options.disablePromptOnTalk then talk.Enabled=false end
   if options.syncOnTalk then
    local state=type(options.syncOnTalk)=='table' and options.syncOnTalk
     or {QuestIndex=1,QuestName='Sam Reward',RequiredTasks={{Key='wins',Target=1}},TaskProgress={wins=1}}
@@ -360,6 +381,13 @@ local function fixture(options)
   end
   local function showNativeReply()
   if f.stage=='reward' then
+   if options.rewardOkay then
+    f.rewardAt=clock;f.stage='popup'
+    if not options.completionPredatesHub then emit('QuestCompleted',npcName,1,'Sam Reward') end
+    setMark(false)
+    task.delay(options.popupDelay or .1,showReward)
+    return
+   end
    local thanks=makeDialogue('Thanks!')
    thanks.MouseButton1Click:Connect(function()
     f.thanks+=1;f.rewardAt=clock;f.stage='popup'
@@ -413,6 +441,7 @@ local function fixture(options)
  local function addExtraNpc()
   local extraParent=node('Folder','NPCs',node('Model','Remote Island',workspace))
   local extra=node('Model','Miner',extraParent)
+  f.extraNpc=extra
   node('Humanoid','Humanoid',extra)
   node('Part','HumanoidRootPart',extra,{CFrame=cf(200)})
   local extraPrompt=node('ProximityPrompt','NPCQuestPrompt',extra,{ActionText='Talk'})
@@ -435,11 +464,19 @@ local function fixture(options)
  end
  f.addExtraNpc=addExtraNpc
  if options.extraNpc then addExtraNpc() end
- local fireproximityprompt=function(prompt) return prompt.Triggered:Fire() end
+ local fireproximityprompt=function(prompt)
+  local ok,result=pcall(function() return prompt.Triggered:Fire() end)
+  if not ok then f.errors[#f.errors+1]=tostring(result);error(result,0) end
+  return result
+ end
 -- ACTUAL_HELPERS
 -- ACTUAL_WIRING
  f.controller=MimeQuests.All;f.adapter=adapter;f.status=npcStatus
  function f.enable(value) toggleSetters['Auto NPC Quests'](value) end
+ function f.select(value)
+  assert(f.targetControl,'NPC target dropdown is missing from production wiring')
+  return f.targetControl:Set(value,true)
+ end
  function f.finishRepeatedQuest()
   assert(options.repeatQuest and f.stage=='accepted','repeat cycle must start after acceptance')
   f.stage='reward';f.acceptedAt=nil
@@ -452,6 +489,9 @@ local function fixture(options)
    RequiredTasks={{Key='wins',Target=1}},TaskProgress={wins=1}}})
  end
  if options.initialState then emit('QuestStateSync',{[npcName]=options.initialState}) end
+ if options.initialRewardPopup then f.stage='popup';f.rewardAt=clock;showReward() end
+ f.advance(0)
+ if not options.noSelection then f.select(options.selectedNpc or npcName) end
  f.enable(true)
  if options.initialCompletion then
   f.blocked=true;f.stage='popup';setMark(false)
@@ -480,10 +520,10 @@ check('a delayed old marker false cannot end the next phase before acceptance',f
  complete(f)
  assert(f.oldFalseAt<f.acceptedAt and f.moves[2].at>=f.acceptedAt)
 end)
-check('another NPC completion cannot replace the active NPC reward gate',function()
+check('an unselected NPC completion cannot replace the active NPC reward gate or dismiss its popup',function()
  local f=fixture({otherCompletion=true,popupDelay=1})
  complete(f)
- assert(f.otherContinues==1,'other confirmed reward popup was not independently handled')
+ assert(not f.otherContinues,'unselected NPC reward popup was handled by the selected-NPC toggle')
 end)
 check('next Talk waits for the old reward dialogue fade to finish',function()
  complete(fixture({dialogueHideDelay=1.5}))
@@ -598,8 +638,10 @@ check('an offer appearing after thirty-five seconds keeps the same uninterrupted
  assert(f.acceptClickAt>=f.choiceAt and f.acceptedAt and f.moves[2].at>=f.acceptedAt)
  assert(#f.moves==2 and f.root.Position.x==0 and not f.held and not f.controller.busy)
 end)
-check('one toggle accepts both an area NPC and a distant world NPC without overlapping visits',function()
- local f=fixture({startOffer=true,extraNpc=true});f.advance(20)
+check('changing the selected NPC accepts a distant world NPC without overlapping visits',function()
+ local f=fixture({startOffer=true,extraNpc=true});f.advance(10)
+ assert(f.accepts==1 and not f.extraTalks,'unselected NPC was visited')
+ assert(f.select('Miner'));f.advance(10)
  assert(f.accepts==1 and f.extraAccepts==1 and f.nativeTalks==1 and f.extraTalks==1)
  assert(#f.moves==4 and f.root.Position.x==0 and not f.held and not f.controller.busy)
  assert(f.controller.records.sam.acceptedSinceCompletion and f.controller.records.miner.acceptedSinceCompletion)
@@ -724,6 +766,8 @@ check('a late completed-progress sync starts a cycle while its marker remains hi
  assert(f.nativeTalks==0 and #f.moves==0,'fixture must wait for scoped state before starting')
  f.emit('QuestStateSync',{Sam={QuestIndex=1,QuestName='Sam Reward',RequiredTasks={
   {Key='wins',Target=3},{Key='tickets_any',Target=150}},TaskProgress={wins=3,tickets_any=200}}})
+ f.advance(0)
+ assert(f.select('Sam'),'known quest state should make its interactable NPC selectable')
  complete(f)
 end)
 check('marker withdrawal cannot erase a complete-progress turn-in queued before travel',function()
@@ -731,20 +775,18 @@ check('marker withdrawal cannot erase a complete-progress turn-in queued before 
  f.setMark(false)
  complete(f)
 end)
-check('a known unfinished quest does not probe its NPC until its remaining task completes',function()
+check('explicitly selecting Sam refreshes stale unfinished progress through one NPC interaction',function()
  local state={QuestIndex=1,QuestName='Sam Reward',RequiredTasks={{Key='wins',Target=3},{Key='tickets_any',Target=150}},
   TaskProgress={wins=3,tickets_any=149}}
  local f=fixture({noMarker=true,initialState=state})
- f.advance(8)
- assert(f.nativeTalks==0 and #f.moves==0 and not f.held,'unfinished scoped progress started an unnecessary NPC visit')
- state.TaskProgress.tickets_any=150
- f.emit('QuestStateSync',{Sam=state})
  complete(f)
 end)
 check('an initial discovery with no quest action releases movement so another NPC can finish',function()
  local f=fixture({hiddenMarker=true,initiallyInactive=true,extraNpc=true})
- f.advance(90)
+ f.advance(45)
  assert(f.nativeTalks==1 and f.thanks==0 and f.accepts==0,'inactive discovery repeated or fabricated a quest action')
+ assert(not f.extraTalks,'inactive discovery changed to an unselected NPC')
+ assert(f.select('Miner'));f.advance(45)
  assert(f.extraTalks==1 and f.extraAccepts==1,'inactive discovery stranded the next NPC')
  assert(#f.moves==4 and f.root.Position.x==0 and not f.held and not f.controller.busy,'inactive discovery stranded travel')
  assert(not f.controller.records.sam.acceptedSinceCompletion,'inactive discovery invented acceptance')
@@ -771,9 +813,9 @@ check('a late scoped discovery offer resumes on a new marker without a second Ta
  local f=fixture({startOffer=true,hiddenMarker=true,replyDelay=12,identifyDialogue=true})
  f.advance(10)
  assert(f.nativeTalks==1 and f.accepts==0 and #f.moves==2 and not f.held,'silent discovery did not release its first visit')
- f.addExtraNpc();f.advance(1.5)
+ f.addExtraNpc();f.advance(.1);assert(f.select('Miner'));f.advance(1.4)
  assert(f.extraAccepts==1 and f.extraTalks==1 and #f.moves==4 and not f.held,'intervening NPC did not complete before late discovery retry')
- f.advance(1.5);f.setMark(true);f.advance(15)
+ f.advance(1.5);assert(f.select('Sam'));f.setMark(true);f.advance(15)
  assert(f.nativeTalks==1 and f.talkAttempts==1 and f.accepts==1 and f.acceptedAt,'late owned UI was treated as foreign or Talk repeated')
  assert(#f.moves==6 and f.moves[6].at>=f.acceptedAt and f.root.Position.x==0 and not f.held and not f.controller.busy)
 end)
@@ -787,7 +829,9 @@ check('OFF and ON after deferred discovery can resume its late scoped offer with
 end)
 check('an explicit no-next reply ends its completed cycle and lets the second NPC proceed',function()
  local f=fixture({noNext=true,explicitNoNext=true,extraNpc=true})
- f.advance(30)
+ f.advance(15)
+ assert(not f.extraTalks,'terminal no-next reply automatically chose a different NPC')
+ assert(f.select('Miner'));f.advance(15)
  assert(f.thanks==1 and f.continues==1 and f.accepts==0 and f.nativeTalks==2,'terminal next-quest reply repeated the completed cycle')
  assert(f.closedUnavailable==1 and f.extraTalks==1 and f.extraAccepts==1,'terminal no-next reply blocked another NPC')
  assert(not f.controller.records.sam.acceptedSinceCompletion and not f.controller.records.sam.need,'no-next reply invented acceptance')
@@ -801,6 +845,104 @@ check('a marker visit cannot mistake its first delayed unfinished-state snapshot
  f.advance(10)
  assert(f.accepts==1 and f.acceptedAt and f.nativeTalks==1 and #f.moves==2,'visit did not finish after genuine next-quest acceptance')
  assert(f.moves[2].at>=f.acceptedAt and f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('Auto NPC Quests waits for an explicit dropdown selection before moving',function()
+ local f=fixture({noSelection=true,extraNpc=true,startOffer=true})
+ f.advance(30)
+ assert(f.targetControl:Get()=='Choose NPC','picker must start with no NPC selected')
+ assert(f.nativeTalks==0 and not f.extraTalks and #f.moves==0 and not f.held)
+ assert(f.select('Sam'));f.advance(10)
+ assert(f.accepts==1 and not f.extraTalks and #f.moves==2 and not f.held)
+end)
+check('selected Sam alone runs while another available NPC stays listed and untouched',function()
+ local f=fixture({extraNpc=true})
+ complete(f)
+ assert(table.find(f.targetControl.options,'Sam') and table.find(f.targetControl.options,'Miner'),'interactable quest NPCs missing from picker')
+ assert(f.targetControl:Get()=='Sam' and not f.extraTalks and not f.extraAccepts,'single target silently rotated to another NPC')
+end)
+check('changing target cancels a pending reply without replaying it or confusing the new NPC',function()
+ local f=fixture({extraNpc=true,startOffer=true,acceptDelay=8})
+ f.advance(2)
+ assert(f.accepts==1 and not f.acceptedAt and #f.moves==1 and f.held,'old target must have a submitted pending reply')
+ assert(f.select('Miner'));f.advance(3)
+ assert(f.extraAccepts==1 and f.extraTalks==1 and f.accepts==1 and #f.moves==4,'target switch overlapped, stalled, or replayed an NPC action')
+ local moves=#f.moves;f.advance(15)
+ assert(f.accepts==1 and f.nativeTalks==1 and #f.moves==moves,'late old confirmation restarted the previous target')
+ assert(f.targetControl:Get()=='Miner' and f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('removing the selected NPC clears selection without choosing a remaining quest NPC',function()
+ local f=fixture({extraNpc=true,startOffer=true})
+ f.npc.Parent=nil;f.advance(20)
+ assert(not table.find(f.targetControl.options,'Sam') and table.find(f.targetControl.options,'Miner'),'removed NPC remained in the live picker')
+ assert(f.targetControl:Get()=='Choose NPC' and f.nativeTalks==0 and not f.extraTalks and #f.moves==0,'removed target caused an automatic fallback')
+ f.npc.Parent=f.npcParent;f.advance(5)
+ assert(table.find(f.targetControl.options,'Sam') and f.targetControl:Get()=='Choose NPC','streamed target should return as an option without being reselected')
+ assert(f.nativeTalks==0 and not f.extraTalks)
+ assert(f.select('Sam'));f.advance(10)
+ assert(f.accepts==1 and not f.extraTalks and #f.moves==2)
+end)
+check('an NPC temporarily disabling its own Talk prompt does not cancel the pending selected visit',function()
+ local f=fixture({startOffer=true,acceptDelay=3,disablePromptOnTalk=true,extraNpc=true})
+ f.advance(2)
+ assert(f.accepts==1 and not f.acceptedAt and #f.moves==1 and f.held and f.controller.busy,'native prompt disable canceled its current interaction')
+ assert(not table.find(f.targetControl.options,'Sam'),'disabled Talk should be absent from interactable options')
+ f.advance(5)
+ assert(f.acceptedAt and #f.moves==2 and f.moves[2].at>=f.acceptedAt and not f.extraTalks)
+ assert(f.root.Position.x==0 and not f.held and not f.controller.busy)
+ f.talk.Enabled=true;f.advance(.2)
+ assert(f.targetControl:Get()=='Sam' and table.find(f.targetControl.options,'Sam'),'temporary prompt disable lost the explicit selection')
+end)
+check('Sam reward OK closes then talks again and accepts the next quest before returning',function()
+ local f=fixture({rewardOkay=true,initialReady=true,acceptDelay=1})
+ f.advance(20)
+ assert(f.thanks==0 and f.continues==1 and f.accepts==1 and f.acceptedAt,
+  'Sam completion OK did not advance: OK='..f.continues..' accept='..f.accepts..' talk='..f.nativeTalks..' status='..f.status.Text..' errors='..table.concat(f.errors,' | '))
+ assert(f.nativeTalks==2 and f.talkAttempts==2 and f.acceptClickAt>=f.continueAt,'Sam did not finish OK before the next Talk')
+ assert(#f.moves==2 and f.moves[2].at>=f.acceptedAt and f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('Sam completion dialogue from before hub launch acknowledges OK and accepts without a new completion packet',function()
+ local f=fixture({rewardOkay=true,rewardDialogOkay=true,completionPredatesHub=true,hiddenMarker=true,
+  initialState={QuestIndex=1,QuestName='Sam Reward',RequiredTasks={{Key='wins',Target=1}},TaskProgress={wins=0}}})
+ f.advance(20)
+ assert(f.thanks==0 and f.continues==1 and f.accepts==1 and f.acceptedAt,
+  'predated completion did not advance: OK='..f.continues..' accept='..f.accepts..' talk='..f.nativeTalks..' status='..f.status.Text)
+ for _,event in ipairs(f.events) do assert(event.name~='QuestCompleted','fixture must not supply a new completion packet') end
+ assert(f.nativeTalks==2 and f.talkAttempts==2 and f.acceptClickAt>=f.continueAt)
+ assert(#f.moves==2 and f.moves[2].at>=f.acceptedAt and f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('reenabling selected Sam Talk wakes completed work queued while the live picker was unavailable',function()
+ local f=fixture({noSelection=true,hiddenMarker=true,extraNpc=true,
+  initialState={QuestIndex=1,QuestName='Sam Reward',RequiredTasks={{Key='wins',Target=1}},TaskProgress={wins=0}}})
+ assert(f.select('Sam'))
+ f.talk.Enabled=false;f.advance(0)
+ f.emit('QuestStateSync',{Sam={QuestIndex=1,QuestName='Sam Reward',RequiredTasks={{Key='wins',Target=1}},TaskProgress={wins=1}}})
+ f.advance(5)
+ assert(f.controller:GetTarget()=='Sam' and not table.find(f.targetControl.options,'Sam'),'temporary unavailable target was not retained correctly')
+ assert(f.controller.records.sam.need and f.nativeTalks==0 and not f.extraTalks and #f.moves==0 and not f.held,
+  'unavailable selected NPC moved or lost its queued turn-in')
+ f.talk.Enabled=true
+ complete(f)
+ assert(f.targetControl:Get()=='Sam' and not f.extraTalks,'availability recovery switched to another NPC')
+end)
+check('Sam ordinary reward popup acknowledges OK when its completion event predates the hub',function()
+ local f=fixture({rewardOkay=true,completionPredatesHub=true,hiddenMarker=true,
+  initialState={QuestIndex=1,QuestName='Sam Reward',RequiredTasks={{Key='wins',Target=1}},TaskProgress={wins=0}}})
+ f.advance(20)
+ assert(f.continues==1 and f.accepts==1 and f.acceptedAt,
+  'missed-event ordinary popup stalled: OK='..f.continues..' accept='..f.accepts..' talk='..f.nativeTalks..' status='..f.status.Text)
+ for _,event in ipairs(f.events) do assert(event.name~='QuestCompleted','fixture must not supply a new completion packet') end
+ assert(f.nativeTalks==2 and f.talkAttempts==2 and f.acceptClickAt>=f.continueAt)
+ assert(#f.moves==2 and f.moves[2].at>=f.acceptedAt and f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('Sam reward popup already visible before enabling is acknowledged before the first new Talk',function()
+ local f=fixture({rewardOkay=true,completionPredatesHub=true,initialRewardPopup=true,hiddenMarker=true,
+  initialState={QuestIndex=1,QuestName='Sam Reward',RequiredTasks={{Key='wins',Target=1}},TaskProgress={wins=0}}})
+ f.advance(20)
+ assert(f.continues==1 and f.accepts==1 and f.acceptedAt,
+  'preexisting scoped popup stalled: OK='..f.continues..' accept='..f.accepts..' talk='..f.nativeTalks..' status='..f.status.Text)
+ for _,event in ipairs(f.events) do assert(event.name~='QuestCompleted','fixture must not supply a new completion packet') end
+ assert(f.nativeTalks==1 and f.talkAttempts==1 and f.acceptClickAt>=f.continueAt,'Talk restarted before acknowledging the preexisting popup')
+ assert(#f.moves==2 and f.moves[2].at>=f.acceptedAt and f.root.Position.x==0 and not f.held and not f.controller.busy)
 end)
 print('PASS full production NPC quest cycle cases: '..cases)
 '''.replace('-- ACTUAL_HELPERS', helpers).replace('-- ACTUAL_WIRING', wiring)

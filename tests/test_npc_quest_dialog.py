@@ -1011,6 +1011,168 @@ check('reused shared surface requires explicit matching NPC identity before late
  assert(f.dialog.Run(f.npc,function() return fresh end,nil,'marker')==true)
  assert(f.pressed==2 and not fresh)
 end)
+
+check('Sam completion OK with no current completion packet closes then talks again before acceptance',function()
+ local f=fixture();local root;local okButton;local ackAt;local accepted=false
+ f.onTrigger=function()
+  if f.triggered==1 then
+   root,okButton=f:AddDialog('Dialog','OK');root.children[1].Text='You finished the quest!'
+  else
+   assert(ackAt and not root.Visible and not accepted)
+   root=f:AddDialog('Dialog',"I'll do it.")
+  end
+ end
+ f.onPress=function(button)
+  if f.pressed==1 then assert(button==okButton);ackAt=f.time;root.Visible=false
+  else accepted=true;f.current=false end
+ end
+ assert(f:Run() and f.triggered==2 and f.pressed==2 and accepted)
+end)
+check('Sam completion OK waits for real UI closure before the next Talk',function()
+ local f=fixture();local root;local hideAt
+ f.onTrigger=function()
+  if f.triggered==1 then root=f:AddDialog('QuestDialog','OK');root.children[1].Text='You have completed the quest!'
+  else assert(hideAt and f.time>=hideAt);f:AddDialog() end
+ end
+ f.onPress=function()
+  if f.pressed==1 then hideAt=f.time+1.5 else f.current=false end
+ end
+ f.onWait=function() if hideAt and f.time>=hideAt then root.Visible=false end end
+ assert(f:Run() and f.triggered==2 and f.pressed==2)
+end)
+check('completion acknowledgment also waits for its native callback after the UI hides',function()
+ local f=fixture();local root;local receipt;local finishAt
+ f.onTrigger=function()
+  if f.triggered==1 then root=f:AddDialog('Dialog','OK');root.children[1].Text='You finished the quest!'
+  else assert(finishAt and f.time>=finishAt);f:AddDialog() end
+ end
+ f.deps.press=function(button)
+  f.pressed+=1
+  if f.pressed==1 then
+   root.Visible=false;receipt={pending=true};finishAt=f.time+1.3;return true,receipt
+  end
+  f.current=false;return true
+ end
+ f.onWait=function() if finishAt and f.time>=finishAt then receipt.pending=false end end
+ assert(f:Run() and f.triggered==2 and f.pressed==2)
+end)
+check('QuestCompleted arriving during OK leaves the next phase to the controller without double Talk',function()
+ local f=fixture();local root,button
+ f.onTrigger=function() root,button=f:AddDialog('Dialog','OK');root.children[1].Text='You finished the quest!' end
+ f.onPress=function() assert(f.dialog.Acknowledging(button));f.current=false end
+ assert(f:Run() and f.triggered==1 and f.pressed==1)
+ assert(f.dialog.Acknowledging(button),'reward closer lost the in-flight OK identity')
+ root.Visible=false
+ assert(not f.dialog.Acknowledging(button))
+end)
+check('QuestCompleted arriving after OK but before UI closure prevents a competing next Talk',function()
+ local f=fixture();local root;local clicked
+ f.onTrigger=function() root=f:AddDialog('Dialog','OK');root.children[1].Text='You finished the quest!' end
+ f.onPress=function() clicked=true end
+ f.onWait=function() if clicked and f.time>=.5 then f.current=false end end
+ assert(f:Run() and f.triggered==1 and f.pressed==1 and root.Visible)
+end)
+check('OK alone and future or negative quest messages never become completion acknowledgments',function()
+ for _,body in ipairs({'Do you want to buy an item?','When you finish the quest, come back.',
+  'You have not completed the quest.','If you completed the quest, show me the items.'}) do
+  local f=fixture()
+  f.onTrigger=function() local root=f:AddDialog('QuestDialog','OK');root.children[1].Text=body end
+  assert(not pcall(function() f:Run() end))
+  assert(f.pressed==0 and f.triggered==1)
+ end
+end)
+check('another NPC completion OK is never acknowledged for Sam',function()
+ local f=fixture()
+ f.onTrigger=function()
+  local root=f:AddDialog('QuestDialog','OK');root.children[1].Text='You finished the quest!'
+  node('TextLabel','NPCName',root,{Text='Other'})
+ end
+ assert(not pcall(function() f:Run() end))
+ assert(f.pressed==0 and f.triggered==1)
+end)
+check('completion acknowledgment supports a visible child OK over hidden default button text',function()
+ local f=fixture();local root
+ f.onTrigger=function()
+  if f.triggered==1 then
+   local button;root,button=f:AddDialog('QuestDialog','Button');button.TextTransparency=1
+   root.children[1].Text='You finished the quest!';node('TextLabel','Label',button,{Text='OK'})
+  else f:AddDialog() end
+ end
+ f.onPress=function() if f.pressed==1 then root.Visible=false else f.current=false end end
+ assert(f:Run() and f.pressed==2 and f.triggered==2)
+end)
+check('one phase cannot repeatedly acknowledge the same completion and reopen Talk',function()
+ local f=fixture();local root;f.deps.stayUntilConfirmed=true
+ f.onTrigger=function() root=f:AddDialog('QuestDialog','OK');root.children[1].Text='You finished the quest!' end
+ f.onPress=function() root.Visible=false end
+ f.onWait=function() assert(f.time<3);if f.time>=2 then f.current=false end end
+ assert(f:Run() and f.triggered==2 and f.pressed==1)
+end)
+
+check('already visible matching Sam completion receipt is acknowledged before any new Talk',function()
+ for _,name in ipairs({'QuestDialog','RewardPopup'}) do
+  local f=fixture();local root=f:AddDialog(name,'OK')
+  root.children[1].Text='You finished the quest!';node('TextLabel','NPCName',root,{Text='Sam'})
+  f.onPress=function()
+   if f.pressed==1 then assert(f.triggered==0);root.Visible=false else f.current=false end
+  end
+  f.onTrigger=function() assert(f.pressed==1 and not root.Visible);f:AddDialog() end
+  assert(f:Run() and f.triggered==1 and f.pressed==2)
+ end
+end)
+check('ordinary scoped RewardPopup after Talk can acknowledge completion without the article',function()
+ local f=fixture();local root
+ f.onTrigger=function()
+  if f.triggered==1 then
+   root=f:AddDialog('RewardPopup','OK');root.children[1].Text='You finished quest!'
+   node('TextLabel','NPCName',root,{Text='Sam'})
+  else f:AddDialog() end
+ end
+ f.onPress=function() if f.pressed==1 then root.Visible=false else f.current=false end end
+ assert(f:Run() and f.triggered==2 and f.pressed==2)
+end)
+check('ordinary reward popup observes identity and completion text replicated after its container',function()
+ local f=fixture();local root,title,speaker;local ready
+ f.onTrigger=function()
+  if f.triggered==1 then
+   root=node('Frame','RewardPopup',f.pg);title=node('TextLabel','Title',root)
+   speaker=node('TextLabel','NPCName',root);node('TextButton','OK',root,{Text='OK'})
+  else f:AddDialog() end
+ end
+ f.onWait=function()
+  if f.time>=1 and not ready then ready=true;title.Text='You finished the quest!';speaker.Text='Sam' end
+ end
+ f.onPress=function() if f.pressed==1 then assert(ready);root.Visible=false else f.current=false end end
+ assert(f:Run() and f.triggered==2 and f.pressed==2)
+end)
+check('ordinary foreign or unidentified reward popup cannot authorize nested completion OK',function()
+ for _,speaker in ipairs({'Other','unknown'}) do
+  local f=fixture()
+  f.onTrigger=function()
+   local root=node('Frame','RewardPopup',f.pg)
+   if speaker~='unknown' then node('TextLabel','NPCName',root,{Text=speaker}) end
+   local nested=f:AddDialog('QuestDialog','OK',root);nested.children[1].Text='You finished the quest!'
+  end
+  assert(not pcall(function() f:Run() end));assert(f.pressed==0 and f.triggered==1)
+ end
+end)
+check('a rebuilt OK button in the acknowledged completion root retains the duplicate-click guard',function()
+ local f=fixture();local root,original
+ f.onTrigger=function() root,original=f:AddDialog('Dialog','OK');root.children[1].Text='You finished the quest!' end
+ f.onPress=function() f.current=false end
+ assert(f:Run() and f.pressed==1)
+ original.Visible=false
+ local replacement=node('TextButton','OK',root,{Text='OK'})
+ assert(f.dialog.Acknowledging(replacement),'rebuilt completion OK lost its in-flight acknowledgement')
+ local unrelated=node('Frame','Popup',f.pg);local other=node('TextButton','OK',unrelated,{Text='OK'})
+ assert(not f.dialog.Acknowledging(other))
+ root.Visible=false;assert(not f.dialog.Acknowledging(replacement))
+end)
+check('quest-like words do not match the bounded completion sentence parser',function()
+ local f=fixture()
+ f.onTrigger=function() local root=f:AddDialog('QuestDialog','OK');root.children[1].Text='You finished questioning Sam.' end
+ assert(not pcall(function() f:Run() end));assert(f.pressed==0 and f.triggered==1)
+end)
 print('NPC quest dialogue cases: '..cases)
 '''
 with tempfile.TemporaryDirectory() as tmp:

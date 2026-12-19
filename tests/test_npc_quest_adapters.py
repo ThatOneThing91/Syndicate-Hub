@@ -27,8 +27,9 @@ def extract(start, ending):
     return source[offset:source.index(ending, offset) + len(ending)]
 
 
-directory = extract('local function createNpcQuestDirectory(',
-                    ' return {Find=find,Seed=seed,Destroy=destroy}\nend')
+directory_start = source.index('local function createNpcQuestDirectory(')
+directory_return = source.index(' return {Find=find', directory_start)
+directory = source[directory_start:source.index('\nend', directory_return) + len('\nend')]
 adapter = extract('local function createNpcQuestVisitAdapter(deps)',
                   ' return {CanTravel=canTravel,Prompt=prompt,Cancel=cancel,Busy=function() return busy end}\nend')
 

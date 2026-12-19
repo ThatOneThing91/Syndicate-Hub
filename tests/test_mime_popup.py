@@ -20,7 +20,7 @@ else:
     key = b'SYNDICATE40'
     source = bytes((b-key[i % len(key)]-(i+1) % 251) % 256 for i, b in enumerate(raw)).decode()
 
-start = source.index('local function createMimePopupCloser(playerGui, hubGui)')
+start = source.index('local function createMimePopupCloser(')
 ending = '\n return {Arm=arm,Cancel=cancel,Destroy=destroy,Wait=waitForPopup}\nend'
 helper = source[start:source.index(ending, start)+len(ending)]
 
@@ -636,6 +636,99 @@ do
  print('PASS held mode rejects an earlier legacy forced hide without waiting indefinitely')
 end
 
+
+do
+ for _,kind in ipairs({'text','image','transparent'}) do
+  local value,pg,hg,popup=rewardFixture();local clicks=0
+  local panel=popup('Sam','You finished the quest!')
+  node('TextLabel','NPCName',panel,{Text='Sam'})
+  local button=node(kind=='image' and 'ImageButton' or 'TextButton','Choice',panel,
+   {Text=kind=='text' and 'OK' or (kind=='transparent' and 'Button' or ''),TextTransparency=kind=='transparent' and 1 or 0})
+  if kind~='text' then node('TextLabel','Label',button,{Text='OK'}) end
+  button.MouseButton1Click:Connect(function() clicks+=1;panel.Visible=false end)
+  value.Arm('Sam Reward','Sam',true)
+  assert(value.Wait(function() return true end,{stayUntilClosed=true}))
+  assert(clicks==1 and not panel.Visible,'scoped completion sentence/OK was not handled: '..kind)
+  value.Destroy()
+ end
+ print('PASS Sam completed-quest sentences close through scoped native text or composite OK')
+end
+
+do
+ for _,body in ipairs({'When you finish the quest, come back.','You have not completed the quest.',
+  'If you completed the quest, show me the items.'}) do
+  local value,pg,hg,popup=rewardFixture();local clicks=0
+  local panel=popup('Sam',body);node('TextLabel','NPCName',panel,{Text='Sam'})
+  node('TextButton','OK',panel,{Text='OK'}).MouseButton1Click:Connect(function() clicks+=1 end)
+  value.Arm('Sam Reward','Sam',true);advance(now+.5)
+  assert(clicks==0 and panel.Visible,'future or negative message was mistaken for completion')
+  value.Destroy()
+ end
+ print('PASS future and negative quest sentences do not authorize arbitrary OK clicks')
+end
+
+do
+ for _,identity in ipairs({'unknown','Other'}) do
+  local value,pg,hg,popup=rewardFixture();local clicks=0
+  local panel=popup('Sam','You finished the quest!')
+  if identity~='unknown' then node('TextLabel','NPCName',panel,{Text=identity}) end
+  node('TextButton','OK',panel,{Text='OK'}).MouseButton1Click:Connect(function() clicks+=1 end)
+  value.Arm('Sam Reward','Sam',true);advance(now+.5)
+  assert(clicks==0 and panel.Visible,'unscoped/foreign OK was clicked')
+  value.Destroy()
+ end
+ print('PASS generic completion OK still requires matching NPC or quest identity')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture();local clicks=0
+ local panel=popup('Sam','You have completed the quest!');node('TextLabel','NPCName',panel,{Text='Sam'})
+ local button=node('TextButton','OK',panel,{Text='OK',Interactable=false})
+ button.MouseButton1Click:Connect(function() clicks+=1;panel.Visible=false end)
+ value.Arm('Sam Reward','Sam',true);advance(now+.2)
+ assert(clicks==0)
+ task.delay(.6,function() button.Interactable=true end)
+ assert(value.Wait(function() return true end,{stayUntilClosed=true}) and clicks==1)
+ value.Destroy()
+ print('PASS completion OK waits for Interactable and observes it becoming ready')
+end
+
+do
+ local pg=node('PlayerGui','PlayerGui',world);local hg=node('ScreenGui','Hub',pg)
+ local panel=node('Frame','Popup',pg);local duplicateClicks=0
+ node('TextLabel','Title',panel,{Text='You finished the quest!'})
+ node('TextLabel','NPCName',panel,{Text='Sam'})
+ local button=node('TextButton','OK',panel,{Text='OK'})
+ button.MouseButton1Click:Connect(function() duplicateClicks+=1 end)
+ local value=createMimePopupCloser(pg,hg,{acknowledging=function(candidate) return candidate==button end})
+ value.Arm('Sam Reward','Sam',true)
+ task.delay(.6,function() panel.Visible=false end)
+ assert(value.Wait(function() return true end,{stayUntilClosed=true}))
+ assert(duplicateClicks==0,'completion observer duplicated the dialogue native OK action')
+ value.Destroy()
+ print('PASS completion packet during native dialogue OK observes closure without a duplicate click')
+end
+
+
+do
+ local value,pg,hg,popup=rewardFixture();local clicks=0
+ local panel=popup('Sam','You finished quest!');node('TextLabel','NPCName',panel,{Text='Sam'})
+ node('TextButton','OK',panel,{Text='OK'}).MouseButton1Click:Connect(function() clicks+=1;panel.Visible=false end)
+ value.Arm('Sam Reward','Sam',true)
+ assert(value.Wait(function() return true end,{stayUntilClosed=true}) and clicks==1)
+ value.Destroy()
+ print('PASS scoped completion sentence without article still uses the native OK handler')
+end
+
+do
+ local value,pg,hg,popup=rewardFixture();local clicks=0
+ local panel=popup('Sam','You finished questioning Sam.');node('TextLabel','NPCName',panel,{Text='Sam'})
+ node('TextButton','OK',panel,{Text='OK'}).MouseButton1Click:Connect(function() clicks+=1 end)
+ value.Arm('Sam Reward','Sam',true);advance(now+.5)
+ assert(clicks==0 and panel.Visible);value.Destroy()
+ print('PASS quest-like words do not authorize a completion popup OK')
+end
+
 local baseline=activeConnections()
 closer.Arm('Encore')
 advance(now+.1)
@@ -665,3 +758,4 @@ with tempfile.TemporaryDirectory() as temporary:
     path.write_text(harness.replace('-- MIME_POPUP_HELPER', helper))
     subprocess.run([sys.argv[2], '--null', str(path)], check=True)
     subprocess.run([sys.argv[1], str(path)], check=True)
+

@@ -226,9 +226,25 @@ test('finishing an empty response removes loading state without selecting an ite
  assert(not f.text():find('Loading items',1,true))
  f.close();button.Activated:Fire();assert(not picker:IsOpen())
 end)
+test('NPC options refresh without selecting a different NPC or accepting stale clicks',function()
+ local f=fixture();local picker,button=f.new({'Choose NPC','Miner','Sam'},'Choose NPC')
+ assert(picker:Get()=='Choose NPC' and #f.changes==0)
+ button.Activated:Fire();f.options()[3].Activated:Fire()
+ assert(picker:Get()=='Sam' and #f.changes==1 and f.changes[1]=='Sam')
+ button.Activated:Fire();local stale=f.options()[3];local list=f.list()
+ picker:SetOptions({'Choose NPC','Miner'},'Choose NPC',true)
+ assert(picker:Get()=='Choose NPC' and f.list()==list and #f.options()==2)
+ assert(not f.text():find('Sam',1,true) and #f.changes==1)
+ stale.Activated:Fire();assert(#f.changes==1,'removed NPC option dispatched a stale visit')
+ picker:SetOptions({'Choose NPC','Event Giver','Miner'},'Choose NPC',true)
+ assert(picker:Get()=='Choose NPC' and #f.changes==1,'new event NPC was selected automatically')
+ f.options()[2].Activated:Fire()
+ assert(picker:Get()=='Event Giver' and #f.changes==2)
+end)
 print('PASS '..count..' actual dropdown UI scenarios')
 '''
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / 'live-dropdown.luau'
     path.write_text(harness)
     subprocess.run([sys.argv[1], str(path)], check=True)
+

@@ -25,10 +25,11 @@ start = source.index('local function createNpcQuestController(deps)')
 ending = '\n return self\nend'
 controller = source[start:source.index(ending, start)+len(ending)]
 harness = controller + r'''
-local function fixture()
+local function fixture(options)
+ options=options or {}
  local clock,sequence=0,0
  local queue={}
- local f={calls={},popups={},cancelled=0,reports={},live=true,travel=true}
+ local f={calls={},popups={},cancelled=0,reports={},live=true,travel=true,available={}}
  local function enqueue(at,thread)
   sequence+=1;table.insert(queue,{at=at,sequence=sequence,thread=thread})
  end
@@ -51,6 +52,11 @@ local function fixture()
  end
  f.wait=wait;f.delay=delay
  f.controller=createNpcQuestController({
+  requireSelection=options.requireSelection,
+  isAvailable=options.withAvailability and function(name)
+   if f.availabilityError then error('lookup failed') end
+   return f.available[string.lower(name)]~=false
+  end or nil,
   alive=function() return f.live end,
   now=function() return clock end,spawn=spawn,delay=delay,wait=wait,
   canTravel=function()
@@ -851,6 +857,134 @@ check('known completed identity distinguishes the next quest from an initial sta
   assert(not shouldSend(),'known old-to-new quest transition was lost')
  end
  f:run(2);assert(#f.calls==1 and not record(c,'Sam').need)
+end)
+
+check('selection-required controller never moves or closes popups without a choice',function()
+ local f,c=fixture({requireSelection=true});c:SetEnabled(true)
+ c:OnNpcAvailable('Sam',true);c:OnMark('Miner',true)
+ c:OnStateSync(state('Surfer',1,'Complete',{wins=5,finds=65}))
+ c:OnCompleted('Mime',22,'Encore');f:run(120)
+ assert(#f.calls==0 and #f.popups==0 and not c.busy and c:GetTarget()==nil)
+ assert(record(c,'Miner').need and record(c,'Mime').reason=='next','unselected state was discarded')
+ assert(f.reports[#f.reports]:find('Choose an NPC',1,true))
+end)
+
+check('only selected NPC receives queued interactions or completion popup actions',function()
+ local f,c=fixture({requireSelection=true});c:SetTarget('Sam');c:SetEnabled(true)
+ c:OnMark('Miner',true);c:OnCompleted('Mime',22,'Encore')
+ c:OnCompleted('Sam',1,'Old Quest')
+ f.onPrompt=function(npc) if npc=='Sam' then c:OnAccepted('New Quest');c:OnMark(npc,false) end end
+ f:run(20)
+ assert(#f.calls==1 and f.calls[1]=='Sam' and #f.popups==1 and f.popups[1][1]=='Sam')
+ assert(record(c,'Miner').need and record(c,'Mime').reason=='next')
+ assert(c:SetTarget('Mime'));f:run(40)
+ assert(#f.calls==4,'selected Mime should exhaust only its own bounded unconfirmed attempts')
+ for i=2,#f.calls do assert(f.calls[i]=='Mime') end
+end)
+
+check('selected Sam refreshes stale incomplete state once per enable without false acceptance',function()
+ local f,c=fixture({requireSelection=true})
+ c:OnStateSync(state('Sam',1,'Old Status',{wins=0,finds=0}))
+ c:SetTarget('Sam')
+ f.onPrompt=function(npc,_,shouldSend)
+  assert(npc=='Sam' and f.lastReason=='discover')
+  c:OnStateSync(state(npc,1,'Old Status',{wins=0,finds=0}))
+  assert(shouldSend() and not c.pending.confirmed,'old state ended selected refresh')
+  return 'unavailable'
+ end
+ c:SetEnabled(true);f:run(120)
+ assert(#f.calls==1 and record(c,'Sam').deferred)
+ assert(not c:SetTarget('sam') and not c:SetTarget(' Sam '))
+ for _=1,5 do c:OnNpcAvailable('Sam',true) end
+ f:run(120);assert(#f.calls==1,'repeated enabled prompt caused a refresh loop')
+ c:SetEnabled(false);c:SetEnabled(true);f:run(2);assert(#f.calls==2)
+end)
+
+check('selected refresh preserves ready and next phases rather than replacing the chain',function()
+ for _,reason in ipairs({'ready','next'}) do
+  local f,c=fixture({requireSelection=true})
+  c:OnStateSync(state('Sam',1,'Old Quest',{wins=5,finds=65}))
+  if reason=='next' then c:OnCompleted('Sam',1,'Old Quest') end
+  c:SetTarget('Sam');c:SetEnabled(true)
+  f.onPrompt=function(npc)
+   assert(f.lastReason==reason,'explicit refresh overwrote '..reason)
+   c:OnStateSync(state(npc,2,'New Quest',{wins=0,finds=0}))
+  end
+  f:run(2);assert(#f.calls==1 and not record(c,'Sam').need)
+  c:OnNpcAvailable('Sam',true);f:run(20)
+  assert(#f.calls==1,'prompt re-enabling after success repeated the visit')
+ end
+end)
+
+check('target switch invalidates the old phase while preserving its physical busy lock',function()
+ local f,c=fixture({requireSelection=true});c:SetTarget('Sam');c:SetEnabled(true)
+ local oldStopped=false
+ f.onPrompt=function(npc,_,shouldSend)
+  if npc=='Sam' then
+   f.wait(5);oldStopped=not shouldSend();return false
+  end
+  c:OnAccepted('Next Quest');c:OnMark(npc,false)
+ end
+ f:run(1);assert(#f.calls==1 and c.busy)
+ c:SetTarget('Miner');c:OnMark('Miner',true);f:run(1)
+ assert(#f.calls==1 and c.busy,'target switch overlapped yielding Talk requests')
+ c:OnCompleted('Sam',1,'Late Reward');assert(#f.popups==0,'old target reward was auto-dismissed')
+ f:run(10)
+ assert(oldStopped and #f.calls==2 and f.calls[2]=='Miner' and not c.busy)
+ assert(c:GetTarget()=='Miner')
+end)
+
+check('clearing selection cancels a visit and never falls back to queued NPCs',function()
+ local f,c=fixture({requireSelection=true});c:SetTarget('Sam');c:SetEnabled(true);c:OnMark('Miner',true)
+ f.onPrompt=function(_,_,shouldSend) f.wait(3);assert(not shouldSend());return false end
+ f:run(1);c:SetTarget(nil);f:run(20)
+ assert(#f.calls==1 and c:GetTarget()==nil and not c.busy)
+ c:OnCompleted('Miner',1,'Dig');f:run(120)
+ assert(#f.calls==1 and #f.popups==0)
+end)
+
+check('unavailable selected NPC never falls back or burns attempts and resumes on availability',function()
+ local f,c=fixture({requireSelection=true,withAvailability=true});f.available.sam=false
+ c:SetTarget('Sam');c:SetEnabled(true);c:OnMark('Sam',true);c:OnMark('Miner',true);f:run(120)
+ assert(#f.calls==0 and record(c,'Sam').attempts==0 and c:GetTarget()=='Sam')
+ f.available.sam=true
+ f.onPrompt=function(npc) assert(npc=='Sam');c:OnAccepted('Work');c:OnMark(npc,false) end
+ c:OnNpcAvailable('Sam',true);f:run(2)
+ assert(#f.calls==1 and not record(c,'Sam').need)
+end)
+
+check('native prompt disabling during selected dialogue does not cancel its reward chain',function()
+ local f,c=fixture({requireSelection=true,withAvailability=true})
+ c:OnStateSync(state('Sam',1,'Old Quest',{wins=5,finds=65}));c:SetTarget('Sam');c:SetEnabled(true)
+ f.onPrompt=function(npc,continueVisit,shouldSend)
+  f.available.sam=false
+  assert(shouldSend(),'native Talk disabling cancelled current phase')
+  c:OnCompleted(npc,1,'Old Quest')
+  local nextSend=continueVisit(function() return true end)
+  assert(nextSend and nextSend(),'disabled prompt cancelled same-visit acceptance')
+  c:OnStateSync(state(npc,2,'New Quest',{wins=0,finds=0}))
+ end
+ f:run(3)
+ assert(#f.calls==1 and #f.popups==1 and not record(c,'Sam').need and not c.busy)
+ f.available.sam=true;c:OnNpcAvailable('Sam',true);f:run(10)
+ assert(#f.calls==1)
+end)
+
+check('availability lookup failure prevents new travel without overriding selection',function()
+ local f,c=fixture({requireSelection=true,withAvailability=true});f.availabilityError=true
+ c:SetTarget('Sam');c:SetEnabled(true);c:OnMark('Sam',true);f:run(20)
+ assert(#f.calls==0 and c:GetTarget()=='Sam' and record(c,'Sam').attempts==0)
+ f.availabilityError=false
+ f.onPrompt=function() return 'unavailable' end
+ c:OnNpcAvailable('Sam',true);f:run(2);assert(#f.calls==1)
+end)
+
+check('target switched after lease acquisition cannot start the previous NPC',function()
+ local f,c=fixture({requireSelection=true});c:SetTarget('Sam');c:SetEnabled(true)
+ f.onCanTravel=function() f.onCanTravel=nil;c:SetTarget('Miner') end
+ f.onPrompt=function(npc) assert(npc=='Miner');c:OnAccepted('Dig');c:OnMark(npc,false) end
+ f:run(10)
+ assert(#f.calls==1 and f.calls[1]=='Miner' and not c.busy and f.lease==nil)
 end)
 print('PASS all-NPC quest lifecycle cases: '..cases)
 '''
