@@ -207,6 +207,45 @@ closer.Cancel()
 foreign.Enabled=false
 print('PASS explicit other NPC/quest identification blocks closing')
 
+local surfer=node('ScreenGui','QuestCompletedGui',playerGui)
+local surferPanel=node('Frame','Contents',surfer)
+node('TextLabel','NpcName',surferPanel,{Text='Surfer'})
+node('TextLabel','QuestName',surferPanel,{Text='Beach Captain'})
+local surferClose=node('TextButton','CloseButton',surferPanel,{Text='Close'})
+local surferClicks=0
+surferClose.MouseButton1Click:Connect(function() surferClicks+=1;surfer.Enabled=false end)
+local mimeOther=node('ScreenGui','QuestCompletedGui',playerGui)
+local mimePanel=node('Frame','Contents',mimeOther)
+node('TextLabel','NpcName',mimePanel,{Text='Mime'})
+node('TextLabel','QuestName',mimePanel,{Text='Beach Captain'})
+local mimeClose=node('TextButton','CloseButton',mimePanel,{Text='Close'})
+local mimeOtherClicks=0
+mimeClose.MouseButton1Click:Connect(function() mimeOtherClicks+=1 end)
+closer.Arm('Beach Captain','Surfer')
+advance(now+.5)
+assert(surferClicks==1 and not surfer.Enabled,'scoped Surfer completion did not close')
+assert(mimeOtherClicks==0 and mimeOther.Enabled,'same-title Mime completion closed for Surfer')
+closer.Cancel();mimeOther.Enabled=false
+print('PASS non-Mime completion closes only the explicitly scoped NPC')
+
+local surferGeneric=node('Frame','Popup',hud)
+node('TextLabel','Title',surferGeneric,{Text='Surfer Quest Completed'})
+node('TextLabel','NpcName',surferGeneric,{Text='Surfer'})
+local surferGenericClose=node('TextButton','Continue',surferGeneric,{Text='Continue'})
+local surferGenericClicks=0
+surferGenericClose.MouseButton1Click:Connect(function() surferGenericClicks+=1;surferGeneric.Visible=false end)
+closer.Arm('Beach Captain','Surfer')
+advance(now+.5)
+assert(surferGenericClicks==1 and not surferGeneric.Visible,'generic scoped NPC completion title was missed')
+closer.Cancel()
+-- Omitting the NPC must restore the original Mime semantics.
+surfer.Enabled=true
+closer.Arm('Beach Captain')
+advance(now+.5)
+assert(surferClicks==1 and surfer.Enabled,'default Mime arming leaked the previous NPC identity')
+closer.Cancel();surfer.Enabled=false
+print('PASS generic scoped title and default Mime identity restoration')
+
 local reusable=node('ScreenGui','QuestCompleteGui',playerGui,{Enabled=false})
 local reusablePanel=node('Frame','Contents',reusable)
 local reusableClose=node('TextButton','CloseButton',reusablePanel,{Text='Close'})
