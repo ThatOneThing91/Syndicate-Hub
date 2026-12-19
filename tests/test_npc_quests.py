@@ -89,7 +89,7 @@ end)
 check('initial visible markers and server changes cover arbitrary NPC names',function()
  local f,c=fixture()
  c:OnMark('Surfer',true);c:OnMark('Miner',true);c:OnMark('Future NPC',true)
- f.onPrompt=function(npc) c:OnMark(npc,false) end
+ f.onPrompt=function(npc) c:OnAccepted(npc..' accepted quest');c:OnMark(npc,false) end
  c:SetEnabled(true);f:run(30)
  assert(#f.calls==3 and #f.popups==0)
  assert(not record(c,'Future NPC').need)
@@ -98,7 +98,7 @@ end)
 check('same-NPC keys are case-insensitive and repeated markers are inert',function()
  local f,c=fixture();c:SetEnabled(true)
  c:OnMark('Surfer',true);c:OnMark('SURFER',true);c:OnMark('surfer',true)
- f.onPrompt=function(npc) c:OnMark(npc,false) end
+ f.onPrompt=function(npc) c:OnAccepted(npc..' accepted quest');c:OnMark(npc,false) end
  f:run(30);assert(#f.calls==1)
 end)
 
@@ -219,7 +219,7 @@ end)
 
 check('OFF/ON does not release the lock of a yielding InvokeServer',function()
  local f,c=fixture();c:SetEnabled(true);c:OnMark('Surfer',true)
- f.onPrompt=function(npc) if #f.calls==1 then f.wait(5) else c:OnMark(npc,false) end end
+ f.onPrompt=function(npc) if #f.calls==1 then f.wait(5) else c:OnAccepted(npc..' accepted quest');c:OnMark(npc,false) end end
  f:run(1);assert(#f.calls==1 and c.busy)
  c:SetEnabled(false);c:SetEnabled(true);f:run(1)
  assert(#f.calls==1 and c.busy)
@@ -240,7 +240,7 @@ end)
 check('busy gameplay defers travel without burning retry budget',function()
  local f,c=fixture();f.travel=false;c:SetEnabled(true);c:OnMark('Surfer',true);f:run(20)
  assert(#f.calls==0 and record(c,'Surfer').attempts==0)
- f.travel=true;f.onPrompt=function(npc) c:OnMark(npc,false) end;f:run(5)
+ f.travel=true;f.onPrompt=function(npc) c:OnAccepted(npc..' accepted quest');c:OnMark(npc,false) end;f:run(5)
  assert(#f.calls==1)
 end)
 
@@ -248,7 +248,7 @@ check('missing NPC attempts are bounded and cannot starve other NPCs',function()
  local f,c=fixture();c:SetEnabled(true)
  c:OnMark('Absent',true);c:OnMark('Surfer',true)
  f.beforePrompt=function(npc) if npc=='Absent' then error('NPC not loaded') end end
- f.onPrompt=function(npc) c:OnMark(npc,false) end
+ f.onPrompt=function(npc) c:OnAccepted(npc..' accepted quest');c:OnMark(npc,false) end
  f:run(120)
  assert(#f.calls==1 and f.calls[1]=='Surfer' and record(c,'Absent').attempts==3)
 end)
@@ -259,11 +259,11 @@ check('manually accepted quests while OFF remove stale pending actions',function
  assert(#f.calls==0)
 end)
 
-check('acquired lease releases when confirmation arrives before the spawned prompt',function()
+check('acquired lease releases when availability is withdrawn before the spawned prompt',function()
  local f,c=fixture();c:SetEnabled(true);c:OnMark('Surfer',true)
  f.onCanTravel=function() f.delay(0,function() c:OnMark('Surfer',false) end) end
  f:run(5)
- assert(#f.calls==0 and not c.busy and f.lease==nil,'pre-send confirmed action leaked acquired lease')
+ assert(#f.calls==0 and not c.busy and f.lease==nil,'pre-send withdrawn availability leaked acquired lease')
 end)
 
 check('deferred reservation releases when marker or state cancels the queue',function()
@@ -283,13 +283,13 @@ check('initial incomplete sync cannot erase an observed ready marker before send
  local f,c=fixture();c:SetEnabled(true);c:OnMark('Surfer',true)
  c:OnStateSync(state('Surfer',1,'Beach Captain'))
  assert(record(c,'Surfer').need,'unmatched initial state cancelled the visible marker')
- f.onPrompt=function(npc) c:OnMark(npc,false) end
+ f.onPrompt=function(npc) c:OnAccepted(npc..' accepted quest');c:OnMark(npc,false) end
  f:run(5);assert(#f.calls==1 and f.lease==nil)
 end)
 
 check('lease cleanup never releases the lease of a still-yielding physical worker',function()
  local f,c=fixture();c:SetEnabled(true);c:OnMark('Surfer',true)
- f.onPrompt=function(npc) c:OnMark(npc,false);f.wait(5) end
+ f.onPrompt=function(npc) c:OnAccepted(npc..' accepted quest');c:OnMark(npc,false);f.wait(5) end
  f:run(1);assert(c.busy and f.lease=='held')
  c:OnMark('Miner',true);c:OnMark('Miner',false)
  f:run(1);assert(c.busy and f.lease=='held')
@@ -372,9 +372,11 @@ end)
 
 check('completion arriving just after marker false chains before returning',function()
  local f,c=fixture();c:SetEnabled(true);c:OnMark('Sam',true)
- f.onPrompt=function(npc,continueVisit)
+ f.onPrompt=function(npc,continueVisit,firstSend)
   c:OnMark(npc,false)
+  assert(firstSend(),'marker hiding must not finish the reward dialogue')
   f.delay(.2,function() c:OnCompleted(npc,1,'Old Quest') end)
+  while firstSend() do f.wait(.05) end -- The native dialogue waits for completion.
   local nextSend=continueVisit(function() return true end)
   assert(nextSend and nextSend() and #f.calls==1 and f.lease=='held')
   c:OnStateSync(state(npc,2,'New Quest'));c:OnMark(npc,false)
@@ -497,7 +499,7 @@ check('NPC reload renews exhausted known work once without requiring a toggle',f
  f:run(90);assert(record(c,'Sam').attempts==3 and #f.calls==0)
  c:OnMark('Sam',true);f:run(30);assert(record(c,'Sam').attempts==3)
  assert(c:OnNpcAvailable('SAM'));assert(not c:OnNpcAvailable('Sam'))
- f.beforePrompt=nil;f.onPrompt=function(npc) c:OnMark(npc,false) end
+ f.beforePrompt=nil;f.onPrompt=function(npc) c:OnAccepted(npc..' accepted quest');c:OnMark(npc,false) end
  f:run(10);assert(#f.calls==1 and not record(c,'Sam').need)
 end)
 
@@ -507,7 +509,7 @@ check('NPC discovery cannot invent quests or disturb nonexhausted work',function
  c:OnMark('Sam',true)
  local before=record(c,'Sam').readyAt
  assert(not c:OnNpcAvailable('Sam') and record(c,'Sam').readyAt==before)
- f.onPrompt=function(npc) c:OnMark(npc,false) end
+ f.onPrompt=function(npc) c:OnAccepted(npc..' accepted quest');c:OnMark(npc,false) end
  f:run(5);assert(not c:OnNpcAvailable('Sam') and #f.calls==1)
 end)
 
@@ -516,7 +518,7 @@ check('NPC reload while off only readies existing work for the next enable',func
  f.beforePrompt=function() error('NPC not loaded') end
  f:run(90);c:SetEnabled(false)
  assert(c:OnNpcAvailable('Sam'));f:run(10);assert(#f.calls==0)
- f.beforePrompt=nil;f.onPrompt=function(npc) c:OnMark(npc,false) end
+ f.beforePrompt=nil;f.onPrompt=function(npc) c:OnAccepted(npc..' accepted quest');c:OnMark(npc,false) end
  c:SetEnabled(true);f:run(10);assert(#f.calls==1)
 end)
 
@@ -608,6 +610,59 @@ check('same-name repeatable acceptance remains completable across optional-index
  end
 end)
 
+
+check('first Talk marker hiding never confirms acceptance before a real quest update',function()
+ for _,viaState in ipairs({false,true}) do
+  local f,c=fixture();c:SetEnabled(true);c:OnMark('Mime',true)
+  f.onPrompt=function(npc,_,shouldSend)
+   c:OnMark(npc,false)
+   assert(record(c,npc).need and shouldSend(),'Talk marker hiding stopped first acceptance')
+   assert(not record(c,npc).acceptedSinceCompletion and not c.pending.confirmed)
+   f.wait(2)
+   assert(shouldSend(),'dialogue must wait for its delayed acceptance choice')
+   if viaState then c:OnStateSync(state(npc,22,'Encore'))
+   else c:OnAccepted('Encore') end
+   assert(not shouldSend(),'accepted quest did not finish the first Talk')
+  end
+  f:run(5)
+  assert(#f.calls==1 and not record(c,'Mime').need and not c.busy)
+ end
+end)
+
+check('ready reward dialogue survives bare marker hiding until scoped completion',function()
+ local f,c=fixture();c:SetEnabled(true)
+ c:OnStateSync(state('Mime',22,'Encore',{wins=5,finds=65}))
+ f.onPrompt=function(npc,continueVisit,shouldSend)
+  c:OnMark(npc,false);f.wait(.2)
+  assert(record(c,npc).need and shouldSend() and #f.popups==0)
+  c:OnCompleted(npc,22,'Encore')
+  assert(not shouldSend(),'scoped completion did not finish reward phase')
+  local nextSend=continueVisit(function() return true end);assert(nextSend and nextSend())
+  c:OnAccepted('Encore');c:OnStateSync(state(npc,22,'Encore'));c:OnMark(npc,false)
+ end
+ f:run(5)
+ assert(#f.calls==1 and #f.popups==1 and not record(c,'Mime').need)
+end)
+
+check('a marker false cannot erase queued next acceptance before a visit starts',function()
+ local f,c=fixture();f.travel=false;c:SetEnabled(true)
+ c:OnCompleted('Mime',22,'Encore');c:OnMark('Mime',true);c:OnMark('Mime',false)
+ f:run(2)
+ assert(record(c,'Mime').need and record(c,'Mime').reason=='next' and #f.calls==0)
+ f.travel=true
+ f.onPrompt=function(npc) c:OnAccepted('Encore');c:OnMark(npc,false) end
+ f:run(5)
+ assert(#f.calls==1 and not record(c,'Mime').need)
+end)
+
+check('withdrawn unsent markers do not fabricate acceptance or cancel scoped readiness',function()
+ local f,c=fixture();c:SetEnabled(true);c:OnMark('Mime',true);c:OnMark('Mime',false)
+ assert(not record(c,'Mime').need and not record(c,'Mime').acceptedSinceCompletion)
+ for _,message in ipairs(f.reports) do assert(not message:find('action confirmed',1,true)) end
+ c:OnStateSync(state('Mime',22,'Encore',{wins=5,finds=65}))
+ c:OnMark('Mime',true);c:OnMark('Mime',false)
+ assert(record(c,'Mime').need and record(c,'Mime').ready,'marker hiding erased scoped turn-in readiness')
+end)
 print('PASS all-NPC quest lifecycle cases: '..cases)
 '''
 with tempfile.TemporaryDirectory() as temporary:

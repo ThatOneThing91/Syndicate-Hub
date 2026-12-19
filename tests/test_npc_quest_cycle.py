@@ -37,6 +37,7 @@ helpers = '\n'.join([
     extract('local function createNpcQuestController(deps)', '\n return self\nend'),
     extract('local function createNpcQuestDirectory(', '\n return {Find=find,Seed=seed,Destroy=destroy}\nend'),
     extract_factory('local function createNpcQuestDialogue(deps)', '\n return {Run=run'),
+    *( [extract_factory('local function createNpcQuestTravelPreparation(deps)', '\n return {Prepare=')] if 'local function createNpcQuestTravelPreparation(deps)' in frontend else [] ),
     extract('local function createNpcQuestVisitAdapter(deps)', '\n return {CanTravel=canTravel,Prompt=prompt,Cancel=cancel,Busy=function() return busy end}\nend'),
 ])
 a = frontend.index(" section(misc,'NPC QUESTS')")
@@ -162,6 +163,7 @@ local function fixture(options)
      local a=value;while a do a.DescendantAdded:Fire(n);a=a.Parent end
     end
     if key=='CFrame' and f.root==n then
+     assert(not f.mountActive,'quest movement started while still mounted')
      f.moves[#f.moves+1]={at=clock,x=value.Position.x,accepted=f.acceptedAt~=nil,held=f.held~=nil}
     end
     if n.signals[key] then n.signals[key]:Fire() end
@@ -176,16 +178,41 @@ local function fixture(options)
  local parent=node('PlayerGui','PlayerGui',world)
  local gui=node('ScreenGui','SyndicateHub',parent)
  local player={Character=node('Model','Player',workspace)}
+ local Players={GetPlayerFromCharacter=function(_,model) if model==player.Character then return player end end}
  local function newRoot(x)
   local character=node('Model','Player',workspace)
+  node('Humanoid','Humanoid',character,{Health=100,Sit=false})
   local root=node('Part','HumanoidRootPart',character,{CFrame=cf(x)})
   return character,root
  end
  player.Character,f.root=newRoot(0)
- f.player=player;f.gui=gui;f.pg=parent;f.newRoot=newRoot
+ f.player=player;f.gui=gui;f.pg=parent;f.newRoot=newRoot;f.workspace=workspace
+ local humanoid=player.Character:FindFirstChildOfClass('Humanoid')
+ if options.mounted then
+  f.mountActive=true;f.dismounts=0
+  if options.mounted=='seat' then humanoid.SeatPart={};humanoid.Sit=true end
+  local mountUi=node('ScreenGui','MountUI',parent)
+  local dismount=node('TextButton','Dismount',mountUi,{Text='DISMOUNT'})
+  dismount.MouseButton1Click:Connect(function()
+   assert(f.held,'dismount must hold the quest movement lease')
+   f.dismounts+=1;f.dismountClickAt=clock
+   task.delay(options.dismountDelay or .2,function()
+    f.mountActive=false;dismount.Visible=false;humanoid.SeatPart=nil;humanoid.Sit=false;f.dismountedAt=clock
+   end)
+  end)
+  f.dismountButton=dismount
+ end
  local areas=node('Folder','Areas',workspace)
  local beach=node('Folder','Lucky Beach',areas)
- local npc=node('Model','Sam',beach)
+ local npcParent=beach
+ if options.location=='nested' then
+  npcParent=node('Folder','EventRoom',node('Model','Festival',node('Folder','Map',workspace)))
+ elseif options.location=='npcfolder' then
+  npcParent=node('Folder','NPCs',node('Model','MovingShip',workspace))
+ elseif options.location=='world' then npcParent=workspace end
+ local npcName=options.npcName or 'Sam'
+ local npc=node('Model',npcName,npcParent)
+ f.npc=npc
  node('Humanoid','Humanoid',npc)
  node('Part','HumanoidRootPart',npc,{CFrame=cf(100)})
  local talk=node('ProximityPrompt','NPCQuestPrompt',npc,{ActionText='Talk'})
@@ -200,8 +227,8 @@ local function fixture(options)
  end
  local game={GetService=function(_,name) assert(name=='ReplicatedStorage');return replicated end}
  local Backend={
-  TryAcquireQuestTravel=function(owner)
-   if f.blocked then return false end
+  TryAcquireQuestTravel=function(owner,allowSeated)
+   if f.blocked or (humanoid.SeatPart and not allowSeated) then return false end
    assert(not f.held or f.held==owner,'overlapping quest owner');f.held=owner;return true
   end,
   ReleaseQuestTravel=function(owner)
@@ -230,20 +257,36 @@ local function fixture(options)
  end
  f.emit=emit
  local function setMark(value)
-  mark.Enabled=value;emit('ExclamationMarkUpdate','Sam',value)
+  mark.Enabled=value;emit('ExclamationMarkUpdate',npcName,value)
  end
  local questDialog,choice,rewardPopup
+ local function hideDialogue(dialog)
+  dialog.Visible=false;dialog.Enabled=false
+ end
+ local function dialogueOpen()
+  return questDialog and questDialog.Visible~=false and questDialog.Enabled~=false
+ end
  local function makeDialogue(text)
-  if questDialog then questDialog.Visible=false end
-  questDialog=node('Frame','QuestDialog',parent)
-  node('TextLabel','Body',questDialog,{Text='The job: '..(text=='Thanks!' and 'As promised, your reward.' or 'Win auctions for the next quest.')})
+  if questDialog then hideDialogue(questDialog) end
+  if options.worldDialogue then
+   questDialog=node('BillboardGui','Dialogue',npc,{Adornee=npc:FindFirstChild('HumanoidRootPart')})
+  else questDialog=node('Frame',options.genericDialogue and 'Dialogue' or 'QuestDialog',parent) end
+  local body=options.mimeOffer and 'Welcome to the carnival! I have a job for you.'
+   or ('The job: '..(text=='Thanks!' and 'As promised, your reward.' or 'Win auctions for the next quest.'))
+  node('TextLabel','Body',questDialog,{Text=body})
   choice=node('TextButton','Choice',questDialog,{Text=text})
   node('TextButton','Reject',questDialog,{Text='Maybe later.'})
+  if options.mimeOffer then
+   for _,text in ipairs({'How do I get Carnival Tokens?','What can I play here?'}) do
+    local help=node('TextButton','Help',questDialog,{Text=text})
+    help.MouseButton1Click:Connect(function() f.helpClicks=(f.helpClicks or 0)+1 end)
+   end
+  end
   f.dialog=questDialog;return choice
  end
  local function showReward()
   rewardPopup=node('Frame','RewardPopup',parent)
-  node('TextLabel','Title',rewardPopup,{Text='Sam gave you your reward'})
+  node('TextLabel','Title',rewardPopup,{Text=npcName..' gave you your reward'})
   local cont=node('TextButton','Continue',rewardPopup,{Text='Continue'})
   f.rewardPopup=rewardPopup
   cont.MouseButton1Click:Connect(function()
@@ -261,18 +304,18 @@ local function fixture(options)
   f.talkAttempts=(f.talkAttempts or 0)+1
   assert(f.held and f.root.Position.x>90,'native Talk must happen at the NPC with a movement lease')
   assert(not rewardPopup or not rewardPopup.Visible,'next Talk started before reward popup was dismissed')
-  assert(not questDialog or not questDialog.Visible,'next Talk started before the prior dialogue closed')
+  assert(not dialogueOpen(),'next Talk started before the prior dialogue closed')
   f.nativeTalks+=1
   if f.stage=='reward' then
    local thanks=makeDialogue('Thanks!')
    thanks.MouseButton1Click:Connect(function()
     f.thanks+=1;f.rewardAt=clock;f.stage='popup'
     local completedDialogue=questDialog
-    if options.dialogueHideDelay then task.delay(options.dialogueHideDelay,function() completedDialogue.Visible=false end)
-    else completedDialogue.Visible=false end
+    if options.dialogueHideDelay then task.delay(options.dialogueHideDelay,function() hideDialogue(completedDialogue) end)
+    else hideDialogue(completedDialogue) end
     if options.markBeforeComplete then setMark(false) end
     local function finishReward()
-     emit('QuestCompleted','Sam',1,'Sam Reward')
+     emit('QuestCompleted',npcName,1,'Sam Reward')
      if not options.markBeforeComplete then setMark(false) end
      if options.otherCompletion then
       task.delay(.05,function()
@@ -290,13 +333,16 @@ local function fixture(options)
     if options.completionDelay then task.delay(options.completionDelay,finishReward) else finishReward() end
    end)
   elseif f.stage=='offer' then
-   local accept=makeDialogue('For sure.')
+   local accept=makeDialogue(options.mimeOffer and "I'll do it." or 'For sure.')
+   if options.offerDelay then
+    accept.Visible=false;task.delay(options.offerDelay,function() accept.Visible=true;f.choiceAt=clock end)
+   end
    if options.lateOldFalse then task.delay(.05,function() f.oldFalseAt=clock;setMark(false) end) end
    accept.MouseButton1Click:Connect(function()
-    f.accepts+=1;f.acceptClickAt=clock;questDialog.Visible=false;f.stage='accepted'
+    f.accepts+=1;f.acceptClickAt=clock;hideDialogue(questDialog);f.stage='accepted'
     task.delay(options.acceptDelay or .1,function()
      f.acceptedAt=clock
-     local sync={Sam={QuestIndex=2,QuestName='Pillar of the Bay',RequiredTasks={{Key='wins',Target=15}},TaskProgress={wins=0}}}
+     local sync={[npcName]={QuestIndex=2,QuestName='Pillar of the Bay',RequiredTasks={{Key='wins',Target=15}},TaskProgress={wins=0}}}
      if options.syncFirst then emit('QuestStateSync',sync);emit('NewQuestAccepted','Pillar of the Bay');setMark(false)
      else emit('NewQuestAccepted','Pillar of the Bay');setMark(false);emit('QuestStateSync',sync) end
     end)
@@ -307,7 +353,30 @@ local function fixture(options)
    error('Talk occurred in unfinished quest stage '..f.stage)
   end
  end)
- local fireproximityprompt=function(prompt) assert(prompt==talk);return prompt.Triggered:Fire() end
+ if options.extraNpc then
+  local extraParent=node('Folder','NPCs',node('Model','Remote Island',workspace))
+  local extra=node('Model','Miner',extraParent)
+  node('Humanoid','Humanoid',extra)
+  node('Part','HumanoidRootPart',extra,{CFrame=cf(200)})
+  local extraPrompt=node('ProximityPrompt','NPCQuestPrompt',extra,{ActionText='Talk'})
+  local extraMark=node('BillboardGui','QuestMarker',extra)
+  node('TextLabel','Exclamation',extraMark,{Text='!'})
+  extraPrompt.Triggered:Connect(function()
+   assert(f.held and f.root.Position.x>190,'second quest NPC was not reached')
+   f.extraTalks=(f.extraTalks or 0)+1
+   local dialog=node('Frame','QuestDialog',parent)
+   node('TextLabel','NPCName',dialog,{Text='Miner'})
+   node('TextLabel','Body',dialog,{Text='I have a job for you.'})
+   local accept=node('TextButton','Choice',dialog,{Text="I'll do it."})
+   accept.MouseButton1Click:Connect(function()
+    f.extraAccepts=(f.extraAccepts or 0)+1;dialog.Visible=false;extraMark.Enabled=false
+    emit('NewQuestAccepted','Dig Deeper')
+    emit('ExclamationMarkUpdate','Miner',false)
+    emit('QuestStateSync',{Miner={QuestName='Dig Deeper',RequiredTasks={{Key='ore',Target=10}},TaskProgress={ore=0}}})
+   end)
+  end)
+ end
+ local fireproximityprompt=function(prompt) return prompt.Triggered:Fire() end
 -- ACTUAL_HELPERS
 -- ACTUAL_WIRING
  f.controller=MimeQuests.All;f.adapter=adapter;f.status=npcStatus
@@ -316,7 +385,7 @@ local function fixture(options)
  f.enable(true)
  if options.initialCompletion then
   f.blocked=true;f.stage='popup';setMark(false)
-  emit('QuestCompleted','Sam',1,'Sam Reward')
+  emit('QuestCompleted',npcName,1,'Sam Reward')
   showReward()
  end
  return f
@@ -395,13 +464,86 @@ check('busy gameplay defers the entire visit until idle',function()
  f.blocked=false;complete(f)
 end)
 check('an unconfirmed next quest returns safely without inventing acceptance or endless retries',function()
- local f=fixture({noNext=true});f.advance(60)
+ local f=fixture({noNext=true});f.advance(150)
  assert(f.thanks==1 and f.continues==1 and f.accepts==0 and f.acceptedAt==nil)
  assert(f.nativeTalks>=2 and f.nativeTalks<=4,'unconfirmed next quest exceeded its bounded retry budget')
  assert(f.moves[#f.moves].at>=f.continueAt and f.root.Position.x==0 and not f.held and not f.controller.busy)
  assert(not f.controller.records.sam.acceptedSinceCompletion,'marker false invented next-quest acceptance')
  local calls,moves=f.nativeTalks,#f.moves;f.advance(30)
  assert(f.nativeTalks==calls and #f.moves==moves,'exhausted unconfirmed quest continued polling')
+end)
+check('map-wide toggle discovers quest NPCs outside Areas and returns after accepting',function()
+ for _,location in ipairs({'nested','npcfolder','world'}) do
+  local f=fixture({startOffer=true,location=location,npcName='Mime'});f.advance(15)
+  assert(f.accepts==1 and f.nativeTalks==1 and #f.moves==2,location..' NPC was not visited')
+  assert(f.moves[2].at>=f.acceptedAt and f.root.Position.x==0 and not f.held,location)
+ end
+end)
+check('recorded Mime acceptance waits through twenty seconds of dialogue without clicking help',function()
+ local f=fixture({startOffer=true,mimeOffer=true,genericDialogue=true,offerDelay=20,npcName='Mime',location='nested'})
+ f.advance(12)
+ assert(f.nativeTalks==1 and f.accepts==0 and f.held and #f.moves==1,'Talk or timeout finished before the offer')
+ assert(f.controller.busy and f.root.Position.x>90,'visit did not retain its place through dialogue')
+ f.advance(20)
+ assert(f.accepts==1 and f.acceptClickAt>=f.choiceAt and not f.helpClicks)
+ assert(f.nativeTalks==1 and #f.moves==2 and f.moves[2].at>=f.acceptedAt)
+ assert(f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('visited NPC world dialogue accepts the observed choice and leaves unrelated UI alone',function()
+ local f=fixture({startOffer=true,mimeOffer=true,worldDialogue=true,offerDelay=2,npcName='Mime',location='world'})
+ f.advance(12)
+ assert(f.accepts==1 and f.nativeTalks==1 and not f.helpClicks,'NPC BillboardGui offer did not accept')
+ assert(#f.moves==2 and f.moves[2].at>=f.acceptedAt and not f.held)
+end)
+check('native dismount finishes before map-wide quest travel and acceptance',function()
+ for _,mounted in ipairs({'custom','seat'}) do
+  local f=fixture({startOffer=true,mimeOffer=true,mounted=mounted,location='nested'});f.advance(15)
+  assert(f.dismounts==1 and f.dismountedAt and f.moves[1].at>=f.dismountedAt,mounted..' mount not cleared before teleport')
+  assert(f.accepts==1 and f.nativeTalks==1 and #f.moves==2 and f.root.Position.x==0)
+  assert(not f.mountActive and not f.held and not f.controller.busy)
+ end
+end)
+check('busy gameplay keeps the native mount untouched until a quest visit can reserve movement',function()
+ local f=fixture({startOffer=true,mimeOffer=true,mounted='custom'});f.blocked=true;f.advance(4)
+ assert(f.dismounts==0 and f.mountActive and #f.moves==0 and f.nativeTalks==0)
+ f.blocked=false;f.advance(15)
+ assert(f.dismounts==1 and f.accepts==1 and #f.moves==2 and not f.held)
+end)
+check('OFF during late offer typing returns without accepting a later choice',function()
+ local f=fixture({startOffer=true,mimeOffer=true,offerDelay=20});f.advance(8);f.enable(false);f.advance(30)
+ assert(f.nativeTalks==1 and f.accepts==0 and not f.acceptedAt)
+ assert(#f.moves==2 and f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('an offer appearing after dialogue timeout resumes automatically without a second Talk',function()
+ local f=fixture({startOffer=true,mimeOffer=true,offerDelay=34,npcName='Mime',location='nested'});f.advance(32)
+ assert(f.nativeTalks==1 and f.accepts==0 and f.root.Position.x==0 and not f.held,'timed-out visit did not return safely')
+ f.advance(25)
+ assert(f.accepts==1 and f.nativeTalks==1 and f.talkAttempts==1,'retry reopened Talk instead of resuming owned offer')
+ assert(f.acceptClickAt>=f.choiceAt and f.acceptedAt and f.moves[#f.moves].at>=f.acceptedAt)
+ assert(#f.moves==4 and f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('one toggle accepts both an area NPC and a distant world NPC without overlapping visits',function()
+ local f=fixture({startOffer=true,extraNpc=true});f.advance(20)
+ assert(f.accepts==1 and f.extraAccepts==1 and f.nativeTalks==1 and f.extraTalks==1)
+ assert(#f.moves==4 and f.root.Position.x==0 and not f.held and not f.controller.busy)
+ assert(f.controller.records.sam.acceptedSinceCompletion and f.controller.records.miner.acceptedSinceCompletion)
+end)
+check('initial Talk marker hiding cannot confirm acceptance before the actual choice',function()
+ local f=fixture({startOffer=true,mimeOffer=true,offerDelay=3,lateOldFalse=true})
+ f.advance(1)
+ assert(f.oldFalseAt and f.accepts==0 and #f.moves==1 and f.held and f.controller.busy,'marker hiding finished initial acceptance early')
+ f.advance(10)
+ assert(f.accepts==1 and f.acceptClickAt>=f.choiceAt and f.acceptedAt)
+ assert(f.nativeTalks==1 and #f.moves==2 and f.moves[2].at>=f.acceptedAt and not f.held)
+end)
+check('a hidden marker cannot erase a next quest queued while other gameplay is busy',function()
+ local f=fixture({initialCompletion=true,popupCloseDelay=.1});f.advance(1)
+ assert(f.continues==1 and f.stage=='offer' and f.nativeTalks==0 and f.controller.records.sam.need)
+ f.emit('ExclamationMarkUpdate','Sam',false);f.advance(.2)
+ assert(f.controller.records.sam.need,'marker false erased queued next acceptance')
+ f.blocked=false;f.advance(12)
+ assert(f.accepts==1 and f.nativeTalks==1 and f.thanks==0 and f.moves[2].at>=f.acceptedAt)
+ assert(#f.moves==2 and f.root.Position.x==0 and not f.held and not f.controller.busy)
 end)
 print('PASS full production NPC quest cycle cases: '..cases)
 '''.replace('-- ACTUAL_HELPERS', helpers).replace('-- ACTUAL_WIRING', wiring)

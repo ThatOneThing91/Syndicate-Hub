@@ -40,6 +40,7 @@ lf_busy=block('    ThisHubInstance.PostAuctionLostFoundBusy = function()', '    
 pause=block('    local function handoffReleased(garage, serial)', '    ThisHubInstance.ConsumePauseForRebid = function(')
 arm=block('ThisHubInstance.ArmPickupHandoff = function(', 'ThisHubInstance.ReleasePickupHandoff = function(')
 transition=block('ThisHubInstance.PickupTransitionBlocked = function()', 'ThisHubInstance.CompleteFarmingAuction = function(')
+instant_unload=block('local function InstantUnloadVehicle(', '-- End guarded instant unload.')
 nested='''
  local function GetAuctionContainer() return nil end
  do
@@ -125,12 +126,41 @@ check('pickup handoff LF pause and unload holds deny travel and errors fail clos
   end
  end
 end)
-check('seated dead and missing characters deny travel',function()
- for _,field in ipairs({'seat','dead','root'}) do
+check('seated dead and missing characters deny ordinary travel',function()
+ for _,field in ipairs({'seat','sit','dead','root'}) do
   local f=fixture()
-  if field=='seat' then f.h.SeatPart={} elseif field=='dead' then f.h.Health=0 else f.root.Parent=nil end
+  if field=='seat' then f.h.SeatPart={} elseif field=='sit' then f.h.Sit=true elseif field=='dead' then f.h.Health=0 else f.root.Parent=nil end
   assert(not f.api.TryAcquireQuestTravel({}),field)
  end
+end)
+check('only explicit NPC preparation may reserve an idle mounted character',function()
+ for _,field in ipairs({'seat','sit'}) do
+  local f=fixture();local owner={}
+  if field=='seat' then f.h.SeatPart={} else f.h.Sit=true end
+  assert(not f.api.TryAcquireQuestTravel(owner))
+  assert(not f.api.TryAcquireQuestTravel(owner,'true'))
+  assert(f.api.TryAcquireQuestTravel(owner,true))
+  assert(f.api.QuestTravelBusy())
+  assert(f.h.SeatPart~=nil or f.h.Sit,'reservation itself must not dismount')
+  assert(f.api.ReleaseQuestTravel(owner))
+ end
+end)
+check('mounted preparation still defers auction pickup and unload activity',function()
+ for _,blocker in ipairs({'auction','PickupBusy','PickupTransitionBlocked','IsWonPickupMovementHeld','UnloadBusy','UnloadReadState'}) do
+  local f=fixture();local owner={};local seat={};f.h.SeatPart=seat;f.h.Sit=true
+  if blocker=='auction' then f.open(true)
+  elseif blocker=='UnloadBusy' then f.api.UnloadBusy=true
+  elseif blocker=='UnloadReadState' then f.api.UnloadReadState={busy=true}
+  else f.api[blocker]=function() return true end end
+  assert(not f.api.TryAcquireQuestTravel(owner,true),blocker)
+  assert(not f.api.QuestTravelBusy() and f.h.SeatPart==seat and f.h.Sit,blocker..' dismounted before idle')
+ end
+end)
+check('an in-flight instant unload must finish before mounted preparation reserves',function()
+ local f=fixture();local owner={};f.h.SeatPart={};f.api.UnloadReadState={busy=true}
+ assert(not f.api.TryAcquireQuestTravel(owner,true))
+ f.api.UnloadReadState.busy=false
+ assert(f.api.TryAcquireQuestTravel(owner,true))
 end)
 check('cancel pending owner frees next requester',function()
  local f=fixture();local a,b={},{};f.open(true)
@@ -249,6 +279,50 @@ end)
 check('normal farming remains unchanged without reservation',function()
  local f=farmFixture(false);f.run();f.run();assert(f.count()==2 and f.enabled())
 end)
+do
+ local held,holdDuringRead=false,false
+ local reads,transfers=0,0
+ local ThisHubInstance={UnloadReadState={},QuestTravelBusy=function() return held end}
+ local State={InstantUnload=true}
+ local RunIds={Unload=1}
+ local HubDestroyed=false
+ local os={clock=function() return 0 end}
+ local vehicle={Parent=true,GetAttribute=function(_,name)
+  if name=='VehicleGUID' then return 'own-vehicle' elseif name=='CargoWeight' then return 10 end
+ end}
+ local seat={IsA=function(_,kind) return kind=='VehicleSeat' end,IsDescendantOf=function(_,v) return v==vehicle end}
+ local humanoid={SeatPart=seat}
+ local LocalPlayer={Character={FindFirstChildOfClass=function() return humanoid end},GetAttribute=function(_,name)
+  if name=='InventoryCount' then return 0 elseif name=='InventoryCap' then return 10 end
+ end}
+ local read={InvokeServer=function()
+  reads+=1
+  if holdDuringRead then held=true end
+  return {item={}}
+ end}
+ local transfer={FireServer=function() transfers+=1 end}
+ local vehicles={FindFirstChild=function(_,name)
+  return name=='GetVehicleItems' and read or name=='TransferVehicleItemsToInventory' and transfer
+ end}
+ local events={FindFirstChild=function(_,name) return name=='Vehicles' and vehicles end}
+ local ReplicatedStorage={FindFirstChild=function(_,name) return name=='Events' and events end}
+ local function GetMyVehicle() return vehicle end
+ '''+instant_unload+r'''
+ check('reserved NPC travel prevents instant unload reads and transfers',function()
+  held=true;InstantUnloadVehicle(vehicle,1)
+  assert(reads==0 and transfers==0 and not ThisHubInstance.UnloadReadState.busy)
+  assert(State.InstantUnload,'quest preparation must not switch off user automation')
+ end)
+ check('ordinary instant unload resumes after the NPC lease releases',function()
+  held=false;InstantUnloadVehicle(vehicle,1)
+  assert(reads==1 and transfers==1 and not ThisHubInstance.UnloadReadState.busy)
+ end)
+ check('a lease acquired during a yielding inventory read prevents transfer',function()
+  ThisHubInstance.UnloadReadState={};holdDuringRead=true;held=false
+  InstantUnloadVehicle(vehicle,1)
+  assert(reads==2 and transfers==1 and not ThisHubInstance.UnloadReadState.busy)
+ end)
+end
 print('PASS quest travel groups: '..tests)
 '''
 with tempfile.TemporaryDirectory() as tmp:

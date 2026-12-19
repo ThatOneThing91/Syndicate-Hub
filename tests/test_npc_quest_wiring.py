@@ -112,8 +112,15 @@ local function fixture()
   assert(name=='Sam')
   return {Wait=function(isCurrent) return isCurrent() end}
  end
+ local travelPreparation={Prepare=function(actual,isCurrent)
+  assert(actual==npc and f.held,'preparation requires the visit lease')
+  f.prepareCalls=(f.prepareCalls or 0)+1
+  if f.onPrepare then return f.onPrepare(isCurrent,task.wait) end
+  return isCurrent()
+ end}
  local Backend={
-  TryAcquireQuestTravel=function(owner)
+  TryAcquireQuestTravel=function(owner,allowSeated)
+   f.allowSeated=allowSeated
    if f.blocked then return false end
    assert(f.held==nil or f.held==owner);f.held=owner;return true
   end,
@@ -209,6 +216,33 @@ check('actual movement bindings defer for Mime and competing work',function()
  assert(not f.adapter.CanTravel());f.start();f.run(1)
  assert(f.nativeCalls==0 and #f.root.moves==0)
  f.idle=true;f.start();f.run(1);assert(f.ok and f.nativeCalls==1)
+end)
+check('production visit prepares a mount before its first movement',function()
+ local f=fixture()
+ f.onPrepare=function(isCurrent,wait)
+  assert(#f.root.moves==0 and isCurrent());wait(1)
+  assert(#f.root.moves==0 and isCurrent());return true
+ end
+ f.start();f.run(.5)
+ assert(f.held and f.nativeCalls==0 and #f.root.moves==0 and f.prepareCalls==1)
+ f.run(2)
+ assert(f.ok and f.result and f.nativeCalls==1 and #f.root.moves==2 and f.allowSeated==true)
+end)
+check('production cancellation during mount preparation never teleports',function()
+ local f=fixture()
+ f.onPrepare=function(isCurrent,wait) wait(1);return isCurrent() end
+ f.start();f.run(.2);f.adapter.Cancel();f.run(2)
+ assert(f.nativeCalls==0 and #f.root.moves==0 and f.held==nil and not f.adapter.Busy())
+end)
+check('production interaction watchdog allows delayed twenty-second quest choices',function()
+ local f=fixture()
+ f.onInteract=function(isCurrent,wait)
+  wait(20);assert(isCurrent(),'watchdog returned before delayed choice');return true
+ end
+ f.start();f.run(13)
+ assert(f.held and f.nativeCalls==1 and #f.root.moves==1 and f.adapter.Busy())
+ f.run(10)
+ assert(f.ok and f.result and #f.root.moves==2 and f.root.Position.x==0 and f.held==nil)
 end)
 print('PASS production NPC quest wiring cases: '..cases)
 '''

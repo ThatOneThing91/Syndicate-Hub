@@ -73,7 +73,7 @@ local function fixture()
  f.hub=node('ScreenGui','Hub',f.pg)
  f.npc=node('Model','Sam',f.world)
  f.prompt=node('ProximityPrompt','TalkPrompt',f.npc,{ActionText='Talk'})
- f.deps={playerGui=f.pg,hubGui=f.hub,alive=function() return true end,
+ f.deps={playerGui=f.pg,hubGui=f.hub,alive=function() return true end,dialogueTimeout=10,
   now=function() return f.time end,
   wait=function(seconds) f.time+=seconds;if f.onWait then f.onWait() end end,
   trigger=function(prompt) assert(prompt==f.prompt);f.triggered+=1;if f.onTrigger then f.onTrigger() end;return true end,
@@ -393,6 +393,189 @@ check('a fresh acceptance phase can reuse the prior reward choice button',functi
  assert(f.dialog.WaitClear(f.npc,function() return true end))
  f.current=true
  assert(f:Run() and f.pressed==2 and f.triggered==2)
+end)
+check('recorded Mime offer accepts I will do it and ignores its decline and help choices',function()
+ local f=fixture();f.npc.Name='Mime'
+ f.onTrigger=function()
+  local root=node('Frame','Dialog',f.pg)
+  node('TextLabel','Line',root,{Text='Welcome to the carnival! I have a job for you.'})
+  node('TextButton','AcceptButton',root,{Text='How do I get Carnival Tokens?'})
+  node('TextButton','AcceptButton',root,{Text='What can I play here?'})
+  node('TextButton','AcceptButton',root,{Text='Maybe later.'})
+  node('TextButton','Option1',root,{Text="I'll do it."})
+ end
+ f.onPress=function(button) assert(button.Text=="I'll do it.");f.current=false end
+ assert(f:Run() and f.pressed==1 and f.triggered==1)
+end)
+check('natural introduction can finish before a late acceptance option appears',function()
+ local f=fixture();f.deps.dialogueTimeout=nil;local root,body,added
+ f.onTrigger=function()
+  root=node('Frame','Dialog',f.pg)
+  body=node('TextLabel','Body',root,{Text='Welcome! I have a job for you.'})
+ end
+ f.onWait=function()
+  if f.time<14 then body.Text='I have a job for you. Typing '..tostring(f.time)
+  elseif not added then added=true;node('TextButton','Option1',root,{Text="I'll do it."}) end
+ end
+ f.onPress=function() assert(f.time>=14 and f.time<15);f.current=false end
+ assert(f:Run() and f.pressed==1 and f.triggered==1)
+end)
+check('partial acceptance text is not submitted before the full choice appears',function()
+ local f=fixture();local choice
+ f.onTrigger=function() local _,button=f:AddDialog('Dialog',"I'll do");choice=button end
+ f.onWait=function() if f.time>=1 then choice.Text="I'll do it." end end
+ f.onPress=function() assert(f.time>=1);f.current=false end
+ assert(f:Run() and f.pressed==1)
+end)
+check('NPC-owned billboard dialogue accepts the recorded Mime choice',function()
+ local f=fixture();f.npc.Name='Mime'
+ f.onTrigger=function()
+  local root=node('BillboardGui','Conversation',f.npc)
+  node('TextLabel','Offer',root,{Text='Welcome to the carnival! I have a job for you.'})
+  node('TextButton','Option1',root,{Text="I'll do it."})
+ end
+ f.onPress=function() f.current=false end
+ assert(f:Run() and f.pressed==1 and f.npc.DescendantAdded:Count()==0)
+end)
+check('PlayerGui billboard requires the visited NPC as its Adornee',function()
+ local f=fixture()
+ f.onTrigger=function()
+  local anchor=node('Part','Head',f.npc)
+  local root=node('BillboardGui','Conversation',f.pg,{Adornee=anchor})
+  node('TextLabel','Offer',root,{Text='I have a job for you.'})
+  node('TextButton','Option1',root,{Text="I'll do it."})
+ end
+ f.onPress=function() f.current=false end
+ assert(f:Run() and f.pressed==1)
+end)
+check('another NPC billboard is ignored even with a nested named QuestDialog',function()
+ for _,inPlayerGui in ipairs({false,true}) do
+  local f=fixture();local other=node('Model','Other',f.world)
+  f.onTrigger=function()
+   local root=node('BillboardGui','Conversation',inPlayerGui and f.pg or other,{Adornee=other})
+   f:AddDialog('QuestDialog',"I'll do it.",root)
+  end
+  assert(not pcall(function() f:Run() end));assert(f.pressed==0)
+ end
+end)
+check('disabled billboard stays inert and becomes eligible only when enabled',function()
+ for _,show in ipairs({false,true}) do
+  local f=fixture();local root=node('BillboardGui','Conversation',f.npc,{Enabled=false})
+  f:AddDialog('Dialog',"I'll do it.",root)
+  f.onTrigger=function() root.Enabled=show end
+  f.onPress=function() f.current=false end
+  local ok=pcall(function() f:Run() end)
+  assert(ok==show and f.pressed==(show and 1 or 0))
+ end
+end)
+check('billboard retargeting to another NPC cannot submit a later choice',function()
+ local f=fixture();local other=node('Model','Other',f.world);local root,added
+ f.onTrigger=function()
+  root=node('BillboardGui','Conversation',f.pg,{Adornee=f.npc})
+  node('TextLabel','Offer',root,{Text='I have a job for you.'})
+ end
+ f.onWait=function()
+  if not added then
+   added=true;root.Adornee=other;node('TextButton','Choice',root,{Text="I'll do it."})
+  end
+ end
+ assert(not pcall(function() f:Run() end));assert(f.pressed==0)
+end)
+check('rebuilt final acceptance buttons do not repeat a pending server submission',function()
+ local f=fixture();local root,replaced
+ f.onTrigger=function() root=f:AddDialog('Dialog',"I'll do it.") end
+ f.onWait=function()
+  if f.time>=1 and not replaced then
+   replaced=true
+   for _,child in ipairs(root.children) do if child:IsA('GuiButton') then child.Visible=false end end
+   node('TextButton','NewOption',root,{Text="I'll do it."})
+  end
+ end
+ assert(not pcall(function() f:Run() end));assert(f.pressed==1)
+end)
+check('timed-out owned conversation resumes without another Talk or a manual close',function()
+ local f=fixture();local root
+ f.onTrigger=function()
+  root=node('Frame','Dialog',f.pg)
+  node('TextLabel','Body',root,{Text='I have a job for you. Please wait.'})
+ end
+ assert(not pcall(function() f:Run() end));assert(f.triggered==1 and f.pressed==0)
+ f.prompt.Enabled=false
+ node('TextButton','Option1',root,{Text="I'll do it."})
+ assert(f.dialog.WaitClear(f.npc,function() return true end))
+ f.onPress=function() f.current=false end
+ assert(f:Run() and f.pressed==1 and f.triggered==1)
+end)
+check('resuming a timed-out submitted choice preserves its one-submission lock',function()
+ local f=fixture();local root
+ f.onTrigger=function() root=f:AddDialog('Dialog',"I'll do it.") end
+ assert(not pcall(function() f:Run() end));assert(f.pressed==1)
+ for _,child in ipairs(root.children) do if child:IsA('GuiButton') then child.Visible=false end end
+ node('TextButton','NewOption',root,{Text="I'll do it."})
+ local finishAt=f.time+1
+ f.onWait=function() if f.time>=finishAt then f.current=false end end
+ assert(f:Run() and f.pressed==1 and f.triggered==1)
+end)
+check('cancellation clears owned timeout resume permission',function()
+ local f=fixture();local root
+ f.onTrigger=function() root=node('Frame','Dialog',f.pg);node('TextLabel','Body',root,{Text='I have a job for you.'}) end
+ assert(not pcall(function() f:Run() end));f.dialog.Cancel()
+ node('TextButton','Option1',root,{Text="I'll do it."})
+ local ok,err=pcall(function() f:Run() end)
+ assert(not ok and tostring(err):find('Close the current',1,true) and f.pressed==0 and f.triggered==1)
+end)
+check('owned timeout permission cannot resume another NPC conversation',function()
+ local f=fixture()
+ f.onTrigger=function() local root=node('Frame','Dialog',f.pg);node('TextLabel','Body',root,{Text='I have a job for you.'}) end
+ assert(not pcall(function() f:Run() end))
+ local other=node('Model','Other',f.world);node('ProximityPrompt','TalkPrompt',other,{ActionText='Talk'})
+ local ok,err=pcall(function() f.dialog.Run(other,function() return true end) end)
+ assert(not ok and tostring(err):find('Close the current',1,true) and f.pressed==0 and f.triggered==1)
+end)
+check('foreign billboard choices cannot leak through an outer recognized dialogue',function()
+ local f=fixture();local other=node('Model','Other',f.world)
+ f.onTrigger=function()
+  local outer=node('Frame','QuestDialog',f.pg)
+  local foreign=node('BillboardGui','Conversation',outer,{Adornee=other})
+  node('TextLabel','Offer',foreign,{Text='I have a job for you.'})
+  node('TextButton','Choice',foreign,{Text="I'll do it."})
+ end
+ assert(not pcall(function() f:Run() end));assert(f.pressed==0)
+end)
+check('foreign billboard evidence cannot authorize a generic outer choice',function()
+ local f=fixture();local other=node('Model','Other',f.world)
+ f.onTrigger=function()
+  local outer=node('Frame','Dialog',f.pg)
+  node('TextButton','Choice',outer,{Text='Accept'})
+  local foreign=node('BillboardGui','Conversation',outer,{Adornee=other})
+  node('TextLabel','Offer',foreign,{Text='I have a job for you.'})
+ end
+ assert(not pcall(function() f:Run() end));assert(f.pressed==0)
+end)
+check('timeout resume expires when its logical quest phase is no longer pending',function()
+ local f=fixture();local pending=true;local root
+ f.onTrigger=function() root=f:AddDialog('Dialog',"I'll do it.") end
+ assert(not pcall(function() f.dialog.Run(f.npc,function() return true end,function() return pending end) end))
+ assert(f.pressed==1)
+ pending=false
+ local ok,err=pcall(function() f:Run() end)
+ assert(not ok and tostring(err):find('Close the current',1,true),'old submission lock reused for a new quest phase')
+ assert(f.pressed==1 and f.triggered==1)
+ root.Visible=false
+ f.onTrigger=function() root.Visible=true end
+ f.onPress=function() f.current=false end
+ assert(f:Run() and f.pressed==2 and f.triggered==2,'a fresh quest retained the expired submit lock')
+end)
+check('logical retry remains resumable after the previous physical visit ends',function()
+ local f=fixture();local physical=true;local pending=true;local root
+ f.onTrigger=function() root=node('Frame','Dialog',f.pg);node('TextLabel','Body',root,{Text='I have a job for you.'}) end
+ assert(not pcall(function() f.dialog.Run(f.npc,function() return physical end,function() return pending end) end))
+ physical=false
+ node('TextButton','Choice',root,{Text="I'll do it."})
+ assert(f.dialog.WaitClear(f.npc,function() return true end))
+ f.onPress=function() pending=false end
+ assert(f.dialog.Run(f.npc,function() return pending end,function() return pending end))
+ assert(f.pressed==1 and f.triggered==1,'physical restore caused Talk to restart instead of resuming the owned offer')
 end)
 print('NPC quest dialogue cases: '..cases)
 '''
