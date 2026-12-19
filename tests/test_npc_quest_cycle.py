@@ -52,7 +52,7 @@ local function fixture(options)
  local clock,serial=0,0
  local queue={}
  local f={moves={},events={},reports={},nativeTalks=0,thanks=0,continues=0,accepts=0,
-  idle=true,stage=options.startOffer and 'offer' or 'reward',held=nil,releases=0,errors={}}
+  idle=true,stage=options.initiallyInactive and 'none' or options.startOffer and 'offer' or 'reward',held=nil,releases=0,errors={}}
  local task={}
  local function schedule(at,thread)
   serial+=1;queue[#queue+1]={at=at,thread=thread,serial=serial}
@@ -215,9 +215,12 @@ local function fixture(options)
  f.npc=npc
  node('Humanoid','Humanoid',npc)
  node('Part','HumanoidRootPart',npc,{CFrame=cf(100)})
- local talk=node('ProximityPrompt','NPCQuestPrompt',npc,{ActionText='Talk'})
- local mark=node('BillboardGui','QuestMarker',npc,{Enabled=not options.initialReady})
- local markLabel=node('TextLabel','Exclamation',mark,{Text='!'})
+ local talk=node('ProximityPrompt',options.promptName or 'NPCQuestPrompt',npc,{ActionText='Talk'})
+ local mark
+ if not options.noMarker then
+  mark=node('BillboardGui','QuestMarker',npc,{Enabled=not options.initialReady and not options.hiddenMarker})
+  node('TextLabel','Exclamation',mark,{Text='!'})
+ end
  local replicated=node('Folder','ReplicatedStorage',world)
  local events=node('Folder','Events',replicated)
  local questEvents=node('Folder','Quest',events)
@@ -257,8 +260,10 @@ local function fixture(options)
  end
  f.emit=emit
  local function setMark(value)
-  mark.Enabled=value;emit('ExclamationMarkUpdate',npcName,value)
+  if mark then mark.Enabled=value end
+  emit('ExclamationMarkUpdate',npcName,value)
  end
+ f.setMark=setMark
  local questDialog,choice,rewardPopup
  local bindAcceptance
  local function hideDialogue(dialog)
@@ -272,6 +277,7 @@ local function fixture(options)
   if options.worldDialogue then
    questDialog=node('BillboardGui','Dialogue',npc,{Adornee=npc:FindFirstChild('HumanoidRootPart')})
   else questDialog=node('Frame',options.genericDialogue and 'Dialogue' or 'QuestDialog',parent) end
+  if options.identifyDialogue then node('TextLabel','NPCName',questDialog,{Text=npcName}) end
   local body=options.mimeOffer and 'Welcome to the carnival! I have a job for you.'
    or ('The job: '..(text=='Thanks!' and 'As promised, your reward.' or 'Win auctions for the next quest.'))
   local bodyLabel=node('TextLabel','Body',questDialog,{Text=body})
@@ -331,9 +337,11 @@ local function fixture(options)
     hideDialogue(questDialog);f.stage='accepted'
     task.delay(options.acceptDelay or .1,function()
      f.acceptedAt=clock
-     local sync={[npcName]={QuestIndex=2,QuestName='Pillar of the Bay',RequiredTasks={{Key='wins',Target=15}},TaskProgress={wins=0}}}
-     if options.syncFirst then emit('QuestStateSync',sync);emit('NewQuestAccepted','Pillar of the Bay');setMark(false)
-     else emit('NewQuestAccepted','Pillar of the Bay');setMark(false);emit('QuestStateSync',sync) end
+     local name=options.repeatQuest and 'Sam Reward' or 'Pillar of the Bay'
+     local sync={[npcName]={QuestIndex=options.repeatQuest and 1 or 2,QuestName=name,
+      RequiredTasks={{Key='wins',Target=options.repeatQuest and 1 or 15}},TaskProgress={wins=0}}}
+     if options.syncFirst then emit('QuestStateSync',sync);emit('NewQuestAccepted',name);setMark(false)
+     else emit('NewQuestAccepted',name);setMark(false);emit('QuestStateSync',sync) end
     end)
     if options.acceptPostConfirmDelay then task.wait(options.acceptPostConfirmDelay) end
    end)
@@ -344,6 +352,13 @@ local function fixture(options)
   assert(not rewardPopup or not rewardPopup.Visible,'next Talk started before reward popup was dismissed')
   assert(not dialogueOpen(),'next Talk started before the prior dialogue closed')
   f.nativeTalks+=1
+  if options.syncOnTalk then
+   local state=type(options.syncOnTalk)=='table' and options.syncOnTalk
+    or {QuestIndex=1,QuestName='Sam Reward',RequiredTasks={{Key='wins',Target=1}},TaskProgress={wins=1}}
+   if options.syncOnTalkDelay then task.delay(options.syncOnTalkDelay,function() emit('QuestStateSync',{[npcName]=state}) end)
+   else emit('QuestStateSync',{[npcName]=state}) end
+  end
+  local function showNativeReply()
   if f.stage=='reward' then
    local thanks=makeDialogue('Thanks!')
    thanks.MouseButton1Click:Connect(function()
@@ -381,11 +396,21 @@ local function fixture(options)
    bindAcceptance(accept)
   elseif f.stage=='none' then
    setMark(false)
+   if options.explicitNoNext then
+    local close=makeDialogue('Close')
+    questDialog:FindFirstChild('Body').Text='There are no new quests available.'
+    close.MouseButton1Click:Connect(function()
+     f.closedUnavailable=(f.closedUnavailable or 0)+1;f.unavailableClosedAt=clock
+     hideDialogue(questDialog)
+    end)
+   end
   else
    error('Talk occurred in unfinished quest stage '..f.stage)
   end
+  end
+  if options.replyDelay then task.delay(options.replyDelay,showNativeReply) else showNativeReply() end
  end)
- if options.extraNpc then
+ local function addExtraNpc()
   local extraParent=node('Folder','NPCs',node('Model','Remote Island',workspace))
   local extra=node('Model','Miner',extraParent)
   node('Humanoid','Humanoid',extra)
@@ -408,15 +433,25 @@ local function fixture(options)
    end)
   end)
  end
+ f.addExtraNpc=addExtraNpc
+ if options.extraNpc then addExtraNpc() end
  local fireproximityprompt=function(prompt) return prompt.Triggered:Fire() end
 -- ACTUAL_HELPERS
 -- ACTUAL_WIRING
  f.controller=MimeQuests.All;f.adapter=adapter;f.status=npcStatus
  function f.enable(value) toggleSetters['Auto NPC Quests'](value) end
- function f.shutdown() gui.Destroying:Fire();gui.Parent=nil end
- if options.initialReady then
-  emit('QuestStateSync',{[npcName]={QuestIndex=1,QuestName='Sam Reward',RequiredTasks={{Key='wins',Target=1}},TaskProgress={wins=1}}})
+ function f.finishRepeatedQuest()
+  assert(options.repeatQuest and f.stage=='accepted','repeat cycle must start after acceptance')
+  f.stage='reward';f.acceptedAt=nil
+  emit('QuestStateSync',{[npcName]={QuestIndex=1,QuestName='Sam Reward',
+   RequiredTasks={{Key='wins',Target=1}},TaskProgress={wins=1}}})
  end
+ function f.shutdown() gui.Destroying:Fire();gui.Parent=nil end
+ if options.initialReady or options.initialReadyState then
+  emit('QuestStateSync',{[npcName]={QuestIndex=1,QuestName='Sam Reward',ReadyToClaim=options.initialReadyFlag,
+   RequiredTasks={{Key='wins',Target=1}},TaskProgress={wins=1}}})
+ end
+ if options.initialState then emit('QuestStateSync',{[npcName]=options.initialState}) end
  f.enable(true)
  if options.initialCompletion then
   f.blocked=true;f.stage='popup';setMark(false)
@@ -667,6 +702,106 @@ check('confirmed acceptance returns promptly while its native animation handler 
  f.advance(50)
  assert(f.accepts==1 and f.nativeTalks==1 and #f.moves==2,'late animation completion replayed the quest or movement')
 end)
+check('a hidden marker at startup is inspected through the explicit quest prompt without a manual interaction',function()
+ complete(fixture({hiddenMarker=true}))
+end)
+check('a quest NPC with no marker first publishes completion progress after automatic Talk',function()
+ local f=fixture({noMarker=true,syncOnTalk=true})
+ complete(f)
+ assert(f.events[1].name=='QuestStateSync','the fixture must first expose quest state through Talk')
+end)
+check('ordinary Talk NPCs without quest evidence are not visited speculatively',function()
+ local f=fixture({noMarker=true,promptName='Talk'})
+ f.advance(60)
+ assert(f.nativeTalks==0 and f.thanks==0 and #f.moves==0 and not f.held,'ordinary Talk was mistaken for quest availability')
+end)
+check('completed task counters trigger turn-in despite a stale false ready flag',function()
+ complete(fixture({initialReady=true,initialReadyFlag=false,noMarker=true,promptName='Talk'}))
+end)
+check('a late completed-progress sync starts a cycle while its marker remains hidden',function()
+ local f=fixture({noMarker=true,promptName='Talk'})
+ f.advance(5)
+ assert(f.nativeTalks==0 and #f.moves==0,'fixture must wait for scoped state before starting')
+ f.emit('QuestStateSync',{Sam={QuestIndex=1,QuestName='Sam Reward',RequiredTasks={
+  {Key='wins',Target=3},{Key='tickets_any',Target=150}},TaskProgress={wins=3,tickets_any=200}}})
+ complete(f)
+end)
+check('marker withdrawal cannot erase a complete-progress turn-in queued before travel',function()
+ local f=fixture({initialReadyState=true})
+ f.setMark(false)
+ complete(f)
+end)
+check('a known unfinished quest does not probe its NPC until its remaining task completes',function()
+ local state={QuestIndex=1,QuestName='Sam Reward',RequiredTasks={{Key='wins',Target=3},{Key='tickets_any',Target=150}},
+  TaskProgress={wins=3,tickets_any=149}}
+ local f=fixture({noMarker=true,initialState=state})
+ f.advance(8)
+ assert(f.nativeTalks==0 and #f.moves==0 and not f.held,'unfinished scoped progress started an unnecessary NPC visit')
+ state.TaskProgress.tickets_any=150
+ f.emit('QuestStateSync',{Sam=state})
+ complete(f)
+end)
+check('an initial discovery with no quest action releases movement so another NPC can finish',function()
+ local f=fixture({hiddenMarker=true,initiallyInactive=true,extraNpc=true})
+ f.advance(90)
+ assert(f.nativeTalks==1 and f.thanks==0 and f.accepts==0,'inactive discovery repeated or fabricated a quest action')
+ assert(f.extraTalks==1 and f.extraAccepts==1,'inactive discovery stranded the next NPC')
+ assert(#f.moves==4 and f.root.Position.x==0 and not f.held and not f.controller.busy,'inactive discovery stranded travel')
+ assert(not f.controller.records.sam.acceptedSinceCompletion,'inactive discovery invented acceptance')
+ f.advance(90)
+ assert(f.nativeTalks==1 and #f.moves==4,'inactive discovery must remain idle until new evidence')
+end)
+check('discovery can learn an unfinished quest without claiming that it accepted anything',function()
+ local f=fixture({noMarker=true,initiallyInactive=true,syncOnTalk={QuestIndex=1,QuestName='Sam Reward',
+  RequiredTasks={{Key='wins',Target=3}},TaskProgress={wins=2}}})
+ f.advance(90)
+ assert(f.nativeTalks==1 and f.thanks==0 and f.accepts==0 and #f.moves==2)
+ assert(not f.controller.records.sam.acceptedSinceCompletion and not f.controller.records.sam.need)
+ assert(f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('the same repeatable quest can complete another full cycle without a new marker or toggle',function()
+ local f=fixture({initialReady=true,repeatQuest=true})
+ complete(f)
+ f.finishRepeatedQuest();f.advance(30)
+ assert(f.thanks==2 and f.continues==2 and f.accepts==2 and f.nativeTalks==4,'repeat identity was mistaken for an old completion')
+ assert(f.acceptedAt and #f.moves==4 and f.moves[4].at>=f.acceptedAt,'repeat cycle returned before its own acceptance')
+ assert(f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('a late scoped discovery offer resumes on a new marker without a second Talk',function()
+ local f=fixture({startOffer=true,hiddenMarker=true,replyDelay=12,identifyDialogue=true})
+ f.advance(10)
+ assert(f.nativeTalks==1 and f.accepts==0 and #f.moves==2 and not f.held,'silent discovery did not release its first visit')
+ f.addExtraNpc();f.advance(1.5)
+ assert(f.extraAccepts==1 and f.extraTalks==1 and #f.moves==4 and not f.held,'intervening NPC did not complete before late discovery retry')
+ f.advance(1.5);f.setMark(true);f.advance(15)
+ assert(f.nativeTalks==1 and f.talkAttempts==1 and f.accepts==1 and f.acceptedAt,'late owned UI was treated as foreign or Talk repeated')
+ assert(#f.moves==6 and f.moves[6].at>=f.acceptedAt and f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('OFF and ON after deferred discovery can resume its late scoped offer without replaying Talk',function()
+ local f=fixture({startOffer=true,hiddenMarker=true,replyDelay=12,identifyDialogue=true})
+ f.advance(10);f.enable(false);f.advance(3)
+ assert(f.accepts==0 and f.nativeTalks==1 and #f.moves==2,'OFF acted on the late discovery offer')
+ f.enable(true);f.advance(15)
+ assert(f.accepts==1 and f.acceptedAt and f.nativeTalks==1 and f.talkAttempts==1,'re-enabled discovery lost its owned late offer')
+ assert(#f.moves==4 and f.moves[4].at>=f.acceptedAt and f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('an explicit no-next reply ends its completed cycle and lets the second NPC proceed',function()
+ local f=fixture({noNext=true,explicitNoNext=true,extraNpc=true})
+ f.advance(30)
+ assert(f.thanks==1 and f.continues==1 and f.accepts==0 and f.nativeTalks==2,'terminal next-quest reply repeated the completed cycle')
+ assert(f.closedUnavailable==1 and f.extraTalks==1 and f.extraAccepts==1,'terminal no-next reply blocked another NPC')
+ assert(not f.controller.records.sam.acceptedSinceCompletion and not f.controller.records.sam.need,'no-next reply invented acceptance')
+ assert(#f.moves==4 and f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
+check('a marker visit cannot mistake its first delayed unfinished-state snapshot for acceptance',function()
+ local f=fixture({startOffer=true,offerDelay=3,syncOnTalkDelay=.3,
+  syncOnTalk={QuestIndex=1,QuestName='Existing Quest',RequiredTasks={{Key='wins',Target=15}},TaskProgress={wins=2}}})
+ f.advance(2)
+ assert(f.nativeTalks==1 and f.accepts==0 and #f.moves==1 and f.held and f.controller.busy,'initial task snapshot ended the marker visit before its choice')
+ f.advance(10)
+ assert(f.accepts==1 and f.acceptedAt and f.nativeTalks==1 and #f.moves==2,'visit did not finish after genuine next-quest acceptance')
+ assert(f.moves[2].at>=f.acceptedAt and f.root.Position.x==0 and not f.held and not f.controller.busy)
+end)
 print('PASS full production NPC quest cycle cases: '..cases)
 '''.replace('-- ACTUAL_HELPERS', helpers).replace('-- ACTUAL_WIRING', wiring)
 with tempfile.TemporaryDirectory() as temporary:
@@ -674,3 +809,4 @@ with tempfile.TemporaryDirectory() as temporary:
     path.write_text(harness)
     subprocess.run([sys.argv[2], '--null', str(path)], check=True)
     subprocess.run([sys.argv[1], str(path)], check=True)
+

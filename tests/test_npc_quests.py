@@ -621,8 +621,11 @@ check('first Talk marker hiding never confirms acceptance before a real quest up
    assert(not record(c,npc).acceptedSinceCompletion and not c.pending.confirmed)
    f.wait(2)
    assert(shouldSend(),'dialogue must wait for its delayed acceptance choice')
-   if viaState then c:OnStateSync(state(npc,22,'Encore'))
-   else c:OnAccepted('Encore') end
+   if viaState then
+    c:OnStateSync(state(npc,22,'Encore'))
+    assert(shouldSend(),'first snapshot after Talk was mistaken for a new acceptance')
+   end
+   c:OnAccepted('Encore')
    assert(not shouldSend(),'accepted quest did not finish the first Talk')
   end
   f:run(5)
@@ -681,6 +684,174 @@ check('progress reset during a claim waits for delayed completion before the nex
  assert(#f.calls==1 and #f.popups==1 and not record(c,'Mime').need)
  assert(f.lastReason=='ready','physical visit did not receive its initial quest purpose')
 end)
+
+check('complete tasks permit interaction before claim availability changes',function()
+ local f,c=fixture();c:SetEnabled(true)
+ local snapshot=state('Sam',1,'Ready After Talk',{wins=5,finds=65})
+ snapshot.Sam.ReadyToClaim=false
+ c:OnStateSync(snapshot)
+ assert(record(c,'Sam').ready and record(c,'Sam').need and record(c,'Sam').reason=='ready')
+ f.onPrompt=function(npc) c:OnMark(npc,false) end
+ f:run(2)
+ assert(#f.calls==1 and #f.popups==0 and record(c,'Sam').lastCompleted==nil)
+ local g,d=fixture();d:SetEnabled(true)
+ d:OnStateSync({Sam={QuestName='Unknown Tasks',ReadyToClaim=false}});g:run(2)
+ assert(#g.calls==0,'false availability must not invent task completion')
+end)
+
+check('scoped readiness upgrades an earlier marker before it disappears',function()
+ local f,c=fixture();c:SetEnabled(true);c:OnMark('Sam',true)
+ c:OnStateSync(state('Sam',1,'Ready Quest',{wins=5,finds=65}))
+ c:OnMark('Sam',false)
+ assert(record(c,'Sam').need and record(c,'Sam').reason=='ready')
+ f:run(2);assert(#f.calls==1 and #f.popups==0)
+end)
+
+check('qualified quest NPCs receive one bootstrap interaction per enable',function()
+ local f,c=fixture()
+ assert(not c:OnNpcAvailable('Sam',true),'discovery must not travel while disabled')
+ assert(c.records.sam and record(c,'Sam').discoveryEligible)
+ assert(not c:OnNpcAvailable('Shopkeeper') and not c.records.shopkeeper)
+ f.onPrompt=function() return 'unavailable' end
+ c:SetEnabled(true);f:run(120)
+ assert(#f.calls==1 and f.lastReason=='discover' and not record(c,'Sam').need)
+ assert(not record(c,'Sam').acceptedSinceCompletion and #f.popups==0)
+ for _,message in ipairs(f.reports) do assert(not message:find('action confirmed',1,true)) end
+ for _=1,5 do c:OnNpcAvailable('Sam',true) end
+ f:run(120);assert(#f.calls==1,'repeated discovery started periodic Talk polling')
+ c:SetEnabled(false);c:SetEnabled(true);f:run(2)
+ assert(#f.calls==2,'re-enable should permit one fresh discovery interaction')
+end)
+
+check('a discovery state snapshot alone never fabricates quest acceptance',function()
+ local f,c=fixture();c:SetEnabled(true);c:OnNpcAvailable('Sam',true)
+ f.onPrompt=function(npc,_,shouldSend)
+  c:OnStateSync(state(npc,1,'Already Active',{wins=0,finds=0}))
+  assert(record(c,npc).need and shouldSend(),'initial active status was mistaken for acceptance')
+  assert(not c.pending.confirmed and not record(c,npc).acceptedSinceCompletion)
+  return 'unavailable'
+ end
+ f:run(10)
+ assert(#f.calls==1 and not record(c,'Sam').need and #f.popups==0)
+ c:OnNpcAvailable('Sam',true);f:run(10)
+ assert(#f.calls==1,'known active quest must wait for a real readiness update')
+ c:OnStateSync(state('Sam',1,'Already Active',{wins=5,finds=65}))
+ f.onPrompt=function() return true end;f:run(2)
+ assert(#f.calls==2 and record(c,'Sam').reason=='ready')
+end)
+
+check('explicit inactive dialogue defers discovery readiness without confirming it',function()
+ local f,c=fixture();c:SetEnabled(true);c:OnNpcAvailable('Sam',true)
+ f.onPrompt=function(npc)
+  c:OnStateSync(state(npc,1,'Ready Now',{wins=5,finds=65}))
+  c:OnMark(npc,false)
+  return 'unavailable'
+ end
+ f:run(2)
+ assert(#f.calls==1 and not record(c,'Sam').need and record(c,'Sam').deferred and record(c,'Sam').reason=='ready')
+ assert(not record(c,'Sam').acceptedSinceCompletion and #f.popups==0)
+end)
+
+check('discovery upgraded by a real marker still needs normal acceptance confirmation',function()
+ local f,c=fixture();c:SetEnabled(true);c:OnNpcAvailable('Sam',true)
+ c:OnMark('Sam',true)
+ assert(record(c,'Sam').reason=='marker')
+ f.onPrompt=function(npc) c:OnAccepted('First Quest');c:OnMark(npc,false) end
+ f:run(2)
+ assert(#f.calls==1 and not record(c,'Sam').need and record(c,'Sam').acceptedSinceCompletion)
+end)
+
+check('explicit unavailable replies defer every phase and immediately release other NPCs',function()
+ for _,reason in ipairs({'discover','marker','ready','next'}) do
+  local f,c=fixture();c:SetEnabled(true)
+  if reason=='discover' then c:OnNpcAvailable('Sam',true)
+  elseif reason=='marker' then c:OnMark('Sam',true)
+  elseif reason=='ready' then c:OnStateSync(state('Sam',1,'Ready Quest',{wins=5,finds=65}))
+  else c:OnCompleted('Sam',1,'Old Quest') end
+  local acceptedBefore=record(c,'Sam').acceptedSinceCompletion
+  f.onPrompt=function(npc)
+   if npc=='Sam' then
+    if #f.calls==1 then c:OnMark('Miner',true) end
+    return 'unavailable'
+   end
+   c:OnAccepted('Dig');c:OnMark('Miner',false)
+  end
+  f:run(1)
+  assert(#f.calls==2 and f.calls[1]=='Sam' and f.calls[2]=='Miner','unavailable phase delayed the queue: '..reason)
+  assert(not record(c,'Sam').need and record(c,'Sam').deferred and record(c,'Sam').acceptedSinceCompletion==acceptedBefore)
+  f:run(120);assert(#f.calls==2,'unavailable reply was repeatedly retried: '..reason)
+  c:SetEnabled(false);c:SetEnabled(true);f:run(1)
+  assert(#f.calls==3,'explicit re-enable did not retry deferred '..reason)
+ end
+end)
+
+check('deferred turn-in resumes after a real new progress transition',function()
+ local f,c=fixture();c:SetEnabled(true)
+ c:OnStateSync(state('Sam',1,'Ready Quest',{wins=5,finds=65}))
+ f.onPrompt=function() return 'unavailable' end
+ f:run(2);assert(#f.calls==1 and record(c,'Sam').deferred)
+ c:OnStateSync(state('Sam',1,'Ready Quest',{wins=5,finds=65}));f:run(2)
+ assert(#f.calls==1,'identical stale readiness repeatedly reopened dialogue')
+ c:OnStateSync(state('Sam',1,'Ready Quest',{wins=4,finds=65}))
+ c:OnStateSync(state('Sam',1,'Ready Quest',{wins=5,finds=65}))
+ assert(record(c,'Sam').need and not record(c,'Sam').deferred)
+ f:run(2);assert(#f.calls==2)
+end)
+
+check('same-name repeated quest accepts marker and acceptance events in either order',function()
+ for _,markerFirst in ipairs({true,false}) do
+  local f,c=fixture();c:OnStateSync(state('Mime',22,'Encore'));c:SetEnabled(true)
+  f.onPrompt=function(npc)
+   if markerFirst then c:OnMark(npc,false) end
+   c:OnAccepted('Encore')
+   if not markerFirst then c:OnMark(npc,false) end
+   c:OnStateSync(state(npc,22,'Encore',{wins=0,finds=0}))
+  end
+  for cycle=1,3 do
+   c:OnCompleted('Mime',22,'Encore');f:run(2)
+   assert(#f.calls==cycle and #f.popups==cycle and not record(c,'Mime').need)
+   assert(record(c,'Mime').acceptedSinceCompletion)
+  end
+ end
+end)
+
+check('manual new quest acceptance clears a previously deferred action while off',function()
+ local f,c=fixture();c:OnStateSync(state('Sam',1,'Old Quest'));c:SetEnabled(true)
+ c:OnCompleted('Sam',1,'Old Quest')
+ f.onPrompt=function() return 'unavailable' end
+ f:run(2);assert(#f.calls==1 and record(c,'Sam').deferred)
+ c:SetEnabled(false);c:OnStateSync(state('Sam',2,'New Quest',{wins=0,finds=0}))
+ assert(not record(c,'Sam').deferred and not record(c,'Sam').need)
+ c:SetEnabled(true);f:run(5)
+ assert(#f.calls==1,'manual acceptance left a stale deferred visit')
+end)
+
+check('first marker-triggered Talk snapshot establishes state without accepting it',function()
+ for _,markerHidden in ipairs({false,true}) do
+  local f,c=fixture();c:SetEnabled(true);c:OnMark('Sam',true)
+  f.onPrompt=function(npc,_,shouldSend)
+   if markerHidden then c:OnMark(npc,false) end
+   c:OnStateSync(state(npc,1,'Already Active',{wins=0,finds=0}))
+   assert(record(c,npc).need and shouldSend() and not c.pending.confirmed)
+   assert(not record(c,npc).acceptedSinceCompletion)
+   f.wait(.5)
+   assert(shouldSend(),'initial state ended an unaccepted conversation')
+   c:OnAccepted('Already Active')
+   assert(not shouldSend(),'matching accepted event failed to corroborate scoped state')
+  end
+  f:run(2);assert(#f.calls==1 and not record(c,'Sam').need)
+ end
+end)
+
+check('known completed identity distinguishes the next quest from an initial status snapshot',function()
+ local f,c=fixture();c:SetEnabled(true)
+ c:OnCompleted('Sam',1,'Old Quest')
+ f.onPrompt=function(npc,_,shouldSend)
+  c:OnStateSync(state(npc,2,'New Quest',{wins=0,finds=0}))
+  assert(not shouldSend(),'known old-to-new quest transition was lost')
+ end
+ f:run(2);assert(#f.calls==1 and not record(c,'Sam').need)
+end)
 print('PASS all-NPC quest lifecycle cases: '..cases)
 '''
 with tempfile.TemporaryDirectory() as temporary:
@@ -688,3 +859,4 @@ with tempfile.TemporaryDirectory() as temporary:
     script.write_text(harness)
     subprocess.run([sys.argv[2], '--null', str(script)], check=True)
     subprocess.run([sys.argv[1], str(script)], check=True)
+

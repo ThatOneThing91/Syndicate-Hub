@@ -386,7 +386,7 @@ check('workspace directory discovers nested quest NPCs outside Areas and world N
   function(name) table.insert(available,name) end)
  assert(dir.Find('mime')==mime and dir.Find('Map Guide')==guide)
  assert(#marks==2 and #available==2)
- dir.Seed();assert(#marks==4 and #available==2)
+ dir.Seed();assert(#marks==4 and #available==3,'enable must seed the qualified Talk NPC')
  dir.Destroy()
 end)
 check('workspace server-known Talk NPCs resolve without inventing available quests',function()
@@ -491,15 +491,15 @@ check('workspace directory reloads streamed NPCs and disconnects all discovery h
  local npc=node('Model','Wanderer',map);node('Humanoid','Humanoid',npc)
  node('ProximityPrompt','Talk',npc,{ActionText='Talk'})
  local label=node('TextLabel','Mark',npc,{Text='!'})
- assert(dir.Find('Wanderer')==npc and count==1 and marks==1)
+ assert(dir.Find('Wanderer')==npc and count==2 and marks==1,'late marker must qualify the Talk NPC')
  npc:Remove();assert(not dir.Find('Wanderer') and label:GetPropertyChangedSignal('Visible'):Count()==0)
  local replacement=node('Model','Wanderer',map);node('Humanoid','Humanoid',replacement)
  node('ProximityPrompt','QuestPrompt',replacement,{ActionText='Talk'})
- assert(dir.Find('Wanderer')==replacement and count==2 and marks==1)
+ assert(dir.Find('Wanderer')==replacement and count==3 and marks==1)
  dir.Destroy()
  assert(world.DescendantAdded:Count()==0 and world.DescendantRemoving:Count()==0)
  local after=node('Model','After Destroy',map);node('ProximityPrompt','QuestPrompt',after,{ActionText='Talk'})
- assert(not dir.Find('After Destroy') and count==2)
+ assert(not dir.Find('After Destroy') and count==3)
 end)
 check('a marker-qualified world NPC renews pending visits when Talk becomes available',function()
  local world=node('Workspace','Workspace');local npc=node('Model','Event Giver',world)
@@ -510,10 +510,10 @@ check('a marker-qualified world NPC renews pending visits when Talk becomes avai
  local prompt=node('ProximityPrompt','Talk',npc,{ActionText='Talk',Enabled=false})
  assert(count==1,'a disabled Talk prompt renewed a visit')
  prompt.Enabled=true;assert(count==2 and marks==1)
- node('Part','Hand',npc);dir.Seed();assert(count==2 and marks==2)
- prompt:Remove();assert(dir.Find('Event Giver')==npc and count==2)
+ node('Part','Hand',npc);dir.Seed();assert(count==3 and marks==2)
+ prompt:Remove();assert(dir.Find('Event Giver')==npc and count==3)
  node('ProximityPrompt','ReplacementTalk',npc,{ActionText='Talk'})
- assert(count==3 and marks==2,'Talk reload did not renew exhausted known work')
+ assert(count==4 and marks==2,'Talk reload did not renew exhausted known work')
  dir.Destroy()
 end)
 check('nonhumanoid quest prompt reload renews discovery without duplicating marker listeners',function()
@@ -545,6 +545,37 @@ check('workspace scans once and ignores cosmetic descendant churn before player 
   particle:Remove();sound:Remove();attachment:Remove()
  end
  assert(scans==1 and playerChecks==before and available==1,'cosmetic churn rescanned or rechecked NPC ownership')
+ dir.Destroy()
+end)
+
+check('discovery qualification requires quest evidence and an enabled Talk prompt',function()
+ local world=node('Workspace','Workspace');local folder=node('Folder','NPC',world)
+ local shop=node('Model','Shopkeeper',folder)
+ node('ProximityPrompt','Talk',shop,{ActionText='Talk'})
+ local quest=node('Model','Quest Giver',folder)
+ local prompt=node('ProximityPrompt','QuestPrompt',quest,{ActionText='Talk',Enabled=false})
+ local marks=node('BillboardGui','ExclamationMark',quest,{Enabled=false})
+ local events={};local visibleMarks=0
+ local dir=createNpcQuestDirectory(world,function() visibleMarks+=1 end,function(name,qualified)
+  events[#events+1]={name=name,qualified=qualified}
+ end)
+ assert(#events==2 and not events[1].qualified and not events[2].qualified and visibleMarks==0)
+ prompt.Enabled=true
+ assert(#events==3 and events[3].name=='Quest Giver' and events[3].qualified==true)
+ dir.Seed();assert(#events==4 and events[4].name=='Quest Giver' and visibleMarks==0)
+ dir.Destroy();dir.Seed();assert(#events==4)
+end)
+check('a streamed marker qualifies a generic Talk NPC once without inventing visible availability',function()
+ local world=node('Workspace','Workspace');local npc=node('Model','Giver',world)
+ node('Humanoid','Humanoid',npc);node('ProximityPrompt','Talk',npc,{ActionText='Talk'})
+ local evidence={};local visibleMarks=0
+ local dir=createNpcQuestDirectory(world,function() visibleMarks+=1 end,function(_,qualified)
+  evidence[#evidence+1]=qualified==true
+ end)
+ assert(#evidence==1 and evidence[1]==false)
+ node('BillboardGui','QuestMarker',npc,{Enabled=false})
+ assert(#evidence==2 and evidence[2]==true and visibleMarks==0)
+ node('Part','Hand',npc);assert(#evidence==2)
  dir.Destroy()
 end)
 
@@ -613,10 +644,10 @@ local function visitFixture(useInteraction)
   character=function() return f.character end,
   find=function(name) assert(name=='Beach Captain');return f.npc end,
   remote=function() f.remoteReads+=1;return f.remote end,
-  interact=useInteraction and function(actual,isCurrent)
+  interact=useInteraction and function(actual,isCurrent,phase,reason)
    assert(actual==f.npc and f.held,'native Talk must own the NPC visit lease')
    f.nativeCalls+=1;f.isCurrent=isCurrent
-   if f.onInteract then return f.onInteract(isCurrent) end
+   if f.onInteract then return f.onInteract(isCurrent,reason) end
    local authorized=isCurrent();f.pending=false;return authorized
   end or nil,
   beforeNext=function(npc,isCurrent,nextQuest)
@@ -946,6 +977,25 @@ check('transient popup gate exceptions and pending results never return before s
  ready=true;f.run(1)
  assert(f.ok and f.nativeCalls==1 and #f.root.moves==2 and f.root.Position.x==0 and not f.held)
 end)
+check('unavailable dialogue releases the visit without pretending it was confirmed',function()
+ for _,reason in ipairs({'discover','next','ready','marker'}) do
+  local f=visitFixture(true)
+  f.onInteract=function(isCurrent,actualReason)
+   assert(isCurrent() and actualReason==reason);return 'unavailable'
+  end
+  f.start(nil,nil,reason);f.run(1)
+  assert(f.ok and f.result=='unavailable' and f.pending==true and f.nativeCalls==1)
+  assert(not f.held and not f.adapter.Busy() and #f.root.moves==2)
+ end
+end)
+check('continued quest dialogue receives next intent after the reward phase',function()
+ local f=visitFixture(true);local reasons={}
+ f.onInteract=function(isCurrent,reason)
+  reasons[#reasons+1]=reason;assert(isCurrent());f.pending=false;return true
+ end
+ f.start(nil,function() f.pending=true;return function() return f.pending end end,'ready')
+ f.run(2);assert(f.ok and #reasons==2 and reasons[1]=='ready' and reasons[2]=='next')
+end)
 check('repeated native popup gate errors back off while cancellation remains prompt',function()
  local f=visitFixture(true);local calls=0
  f.beforeNext=function() calls+=1;error('Reward UI unavailable') end
@@ -963,3 +1013,4 @@ with tempfile.TemporaryDirectory() as temporary:
     script.write_text(harness)
     subprocess.run([sys.argv[2], '--null', str(script)], check=True)
     subprocess.run([sys.argv[1], str(script)], check=True)
+

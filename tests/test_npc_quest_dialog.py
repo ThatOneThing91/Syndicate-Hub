@@ -764,6 +764,253 @@ check('cancellation before a queued native click starts prevents all of its call
  getconnections=nil;firesignal=nil;fireproximityprompt=nil
 end)
 
+
+check('non-interactable final choices wait until enabled instead of consuming submission',function()
+ local f=fixture();local button;local readyAt
+ f.onTrigger=function() local _,b=f:AddDialog();button=b;button.Interactable=false end
+ f.onWait=function() if f.time>=1 and not readyAt then readyAt=f.time;button.Interactable=true end end
+ f.onPress=function() assert(readyAt and f.time-readyAt<=.11);f.current=false end
+ assert(f:Run() and f.pressed==1 and f.time>=1)
+end)
+check('discovery with no UI yields the NPC queue and safely retries quiet Talk later',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true
+ assert(f.dialog.Run(f.npc,function() return f.current end,nil,'discover')=='unavailable')
+ assert(f.time>=8 and f.time<8.2 and f.triggered==1 and f.pressed==0)
+ f.onTrigger=function() f:AddDialog() end
+ f.onPress=function() f.current=false end
+ assert(f.dialog.Run(f.npc,function() return f.current end,nil,'discover')==true)
+ assert(f.triggered==2 and f.pressed==1)
+end)
+check('late owned discovery UI is resumed without another Talk',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true
+ local root=f:AddDialog();root.Visible=false
+ assert(f.dialog.Run(f.npc,function() return f.current end,nil,'discover')=='unavailable')
+ root.Visible=true;f.prompt.Enabled=false
+ f.onPress=function() f.current=false end
+ assert(f.dialog.Run(f.npc,function() return f.current end,nil,'discover')==true)
+ assert(f.triggered==1 and f.pressed==1)
+end)
+check('discovery keeps a pending visible offer beyond the no-UI budget',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true;local root,added
+ f.onTrigger=function() root=node('Frame','QuestDialog',f.pg);node('TextLabel','Body',root,{Text='I have a job for you.'}) end
+ f.onWait=function()
+  assert(f.time<15)
+  if f.time>=12 and not added then added=true;node('TextButton','Choice',root,{Text="I'll do it."}) end
+ end
+ f.onPress=function() f.current=false end
+ assert(f.dialog.Run(f.npc,function() return f.current end,nil,'discover')==true)
+ assert(f.triggered==1 and f.pressed==1 and f.time>=12)
+end)
+check('discovery never times out or retries a submitted final choice',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true
+ f.onTrigger=function() f:AddDialog() end
+ f.onWait=function() assert(f.time<26);if f.time>=24 then f.current=false end end
+ assert(f.dialog.Run(f.npc,function() return f.current end,nil,'discover')==true)
+ assert(f.triggered==1 and f.pressed==1 and f.time>=24)
+end)
+check('explicit owned no-quest and incomplete messages close safely and defer any visit phase',function()
+ for _,text in ipairs({'No quests available.','You already have an active quest.','Finish your current quest first.',
+  'This quest is on cooldown.','Your next quest will be available in 5 minutes.'}) do
+  for _,reason in ipairs({'discover','next','ready'}) do
+   local f=fixture();f.deps.stayUntilConfirmed=true;local root
+   f.onTrigger=function()
+    root=node('Frame','QuestDialog',f.pg)
+    node('TextLabel','Body',root,{Text=text})
+    node('TextButton','Close',root,{Text='Close'})
+   end
+   f.onPress=function(button) assert(button.Text=='Close');root.Visible=false end
+   f.onWait=function() assert(f.time<2,'terminal quest dialogue did not release') end
+   assert(f.dialog.Run(f.npc,function() return f.current end,nil,reason)=='unavailable')
+   assert(f.triggered==1 and f.pressed==1 and f.current)
+  end
+ end
+end)
+check('terminal wording cannot close a still-visible positive offer including disabled choices',function()
+ for _,disabled in ipairs({false,true}) do
+  local f=fixture();f.deps.stayUntilConfirmed=true;local button
+  f.onTrigger=function()
+   local root,b,body=f:AddDialog();button=b;body.Text='No quests available.'
+   button.Interactable=not disabled
+   node('TextButton','Close',root,{Text='Close'})
+  end
+  f.onWait=function() if f.time>=1 then button.Interactable=true end;assert(f.time<3) end
+  f.onPress=function(chosen) assert(chosen==button,'no-quest text dismissed a live offer');f.current=false end
+  assert(f.dialog.Run(f.npc,function() return f.current end,nil,'discover')==true)
+  assert(f.pressed==1)
+ end
+end)
+check('generic Close and silence never confirm a known next quest',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true
+ f.onTrigger=function()
+  local root=node('Frame','QuestDialog',f.pg)
+  node('TextLabel','Body',root,{Text='Please wait while I get your quest.'})
+  node('TextButton','Close',root,{Text='Close'})
+ end
+ f.onWait=function() assert(f.time<13);if f.time>=12 then f.current=false end end
+ assert(f.dialog.Run(f.npc,function() return f.current end,nil,'next')==true)
+ assert(f.time>=12 and f.pressed==0 and f.triggered==1)
+end)
+check('unrelated or foreign terminal text does not authorize a dismiss action',function()
+ for _,foreign in ipairs({false,true}) do
+  local f=fixture();f.deps.stayUntilConfirmed=true
+  f.onTrigger=function()
+   local root=node('Frame',foreign and 'QuestDialog' or 'ShopConfirmation',f.pg)
+   node('TextLabel','Body',root,{Text='No quests available.'})
+   node('TextButton','Close',root,{Text='Close'})
+   if foreign then node('TextLabel','NPCName',root,{Text='Other NPC'}) end
+  end
+  f.onWait=function() assert(f.time<13);if f.time>=12 then f.current=false end end
+  assert(f.dialog.Run(f.npc,function() return f.current end,nil,'next')==true)
+  assert(f.pressed==0)
+ end
+end)
+check('terminal no-quest state waits until its native dismissal really closes',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true;local root;local clicked
+ f.onTrigger=function()
+  root=node('Frame','QuestDialog',f.pg)
+  node('TextLabel','Body',root,{Text='No quests available.'})
+  node('TextButton','Close',root,{Text='Close'})
+ end
+ f.onPress=function() clicked=f.time end
+ f.onWait=function() assert(f.time<5);if clicked and f.time>=clicked+2 then root.Visible=false end end
+ assert(f.dialog.Run(f.npc,function() return f.current end,nil,'next')=='unavailable')
+ assert(f.pressed==1 and f.time>=clicked+2)
+end)
+check('dialogue frame wrappers still require quest evidence before accepting',function()
+ for _,text in ipairs({'The job: Collect 10 items.','Buy a wrench?'}) do
+  local f=fixture()
+  f.onTrigger=function() local _,_,body=f:AddDialog('DialogueFrame');body.Text=text end
+  f.onPress=function() f.current=false end
+  local ok=pcall(function() f:Run() end)
+  assert(ok==(text:find('The job:',1,true)~=nil))
+  assert(f.pressed==(ok and 1 or 0))
+ end
+end)
+
+check('late discovery UI transfers provenance to a fresh logical phase without its old callback',function()
+ for _,cancel in ipairs({false,true}) do
+  local f=fixture();f.deps.stayUntilConfirmed=true
+  local old=true;local new=true;local oldCalls=0
+  local root=f:AddDialog();root.Visible=false
+  assert(f.dialog.Run(f.npc,function() return old end,function() oldCalls+=1;return old end,'discover')=='unavailable')
+  old=false
+  if cancel then f.dialog.Cancel() end
+  root.Visible=true;f.prompt.Enabled=false
+  f.onPress=function() new=false end
+  assert(f.dialog.Run(f.npc,function() return new end,function() return new end,'discover')==true)
+  assert(f.triggered==1 and f.pressed==1 and not new)
+ end
+end)
+check('discovery provenance survives a different NPC visit without transferring its authority',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true
+ local old=true;local nextPending=true
+ local root=f:AddDialog();root.Visible=false
+ assert(f.dialog.Run(f.npc,function() return old end,nil,'discover')=='unavailable');old=false
+ local other=node('Model','Other',f.world);node('ProximityPrompt','TalkPrompt',other,{ActionText='Talk'})
+ f.deps.trigger=function() return true end
+ assert(f.dialog.Run(other,function() return true end,nil,'discover')=='unavailable')
+ root.Visible=true;f.prompt.Enabled=false
+ f.onPress=function() nextPending=false end
+ assert(f.dialog.Run(f.npc,function() return nextPending end,nil,'marker')==true)
+ assert(f.pressed==1 and not nextPending)
+end)
+check('fresh discovery phase cannot use no-action provenance for a foreign or unidentified late root',function()
+ for _,speaker in ipairs({'Other','unknown'}) do
+  local f=fixture();f.deps.stayUntilConfirmed=true;local old=true
+  assert(f.dialog.Run(f.npc,function() return old end,nil,'discover')=='unavailable');old=false
+  local root=f:AddDialog()
+  if speaker~='unknown' then node('TextLabel','NPCName',root,{Text=speaker}) end
+  assert(f.dialog.Run(f.npc,function() return true end,nil,'discover')=='unavailable')
+  assert(f.triggered==1 and f.pressed==0,'unowned late dialogue was interacted with')
+ end
+end)
+check('explicit same-NPC late discovery surface transfers without reopening Talk',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true;local old=true;local current=true
+ assert(f.dialog.Run(f.npc,function() return old end,nil,'discover')=='unavailable');old=false
+ local root=f:AddDialog();node('TextLabel','NPCName',root,{Text='Sam'})
+ f.onPress=function() current=false end
+ assert(f.dialog.Run(f.npc,function() return current end,nil,'marker')==true)
+ assert(f.triggered==1 and f.pressed==1)
+end)
+check('discovery provenance expires and cannot authorize a later preexisting dialogue',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true;local old=true
+ local root=f:AddDialog();root.Visible=false
+ assert(f.dialog.Run(f.npc,function() return old end,nil,'discover')=='unavailable');old=false
+ f.time+=61;root.Visible=true
+ assert(f.dialog.Run(f.npc,function() return true end,nil,'discover')=='unavailable')
+ assert(f.triggered==1 and f.pressed==0)
+end)
+check('missing or ambiguous Talk prompts and foreign open UI defer discovery before dispatch',function()
+ for _,failure in ipairs({'missing','ambiguous','foreign','gui'}) do
+  local f=fixture();f.deps.stayUntilConfirmed=true
+  if failure=='missing' then f.prompt.Enabled=false
+  elseif failure=='ambiguous' then node('ProximityPrompt','NPCQuestPrompt',f.npc,{ActionText='Talk'})
+  elseif failure=='foreign' then local root=f:AddDialog();node('TextLabel','NPCName',root,{Text='Other'})
+  else f.pg.Parent=nil end
+  assert(f.dialog.Run(f.npc,function() return true end,nil,'discover')=='unavailable')
+  assert(f.triggered==0 and f.pressed==0 and not f.dialog.Busy())
+  assert(f.pg.DescendantAdded:Count()==0)
+ end
+end)
+check('fresh discovery callback must authorize every resumed no-action dialogue',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true;local old=true
+ local root=f:AddDialog();root.Visible=false
+ assert(f.dialog.Run(f.npc,function() return old end,nil,'discover')=='unavailable');old=false
+ root.Visible=true
+ assert(f.dialog.Run(f.npc,function() return false end,nil,'discover')==false)
+ assert(f.triggered==1 and f.pressed==0)
+end)
+check('expired submitted phase never transfers a discovery action or loses its uncertain lock',function()
+ local f=fixture();local old=true
+ f.onTrigger=function() f:AddDialog() end
+ assert(not pcall(function() f.dialog.Run(f.npc,function() return old end,nil,'discover') end))
+ assert(f.pressed==1)
+ old=false
+ local ok=pcall(function() f.dialog.Run(f.npc,function() return true end,nil,'discover') end)
+ assert(not ok and f.triggered==1 and f.pressed==1)
+end)
+
+check('another NPC using a shared generic root invalidates its stale discovery ownership',function()
+ for _,shape in ipairs({'same','ancestor','descendant'}) do
+  local f=fixture();f.deps.stayUntilConfirmed=true
+  local outer=node('Frame',shape=='descendant' and 'Container' or 'QuestDialog',f.pg)
+  local inner=node('Frame',shape=='descendant' and 'QuestDialogFrame' or 'Content',outer)
+  node('TextLabel','Body',inner,{Text='The job: Collect ten items.'})
+  node('TextButton','Choice',inner,{Text="I'll do it."})
+  outer.Visible=false
+  local old=true
+  assert(f.dialog.Run(f.npc,function() return old end,nil,'discover')=='unavailable');old=false
+  if shape=='ancestor' then outer.Name='Container';inner.Name='QuestDialogFrame'
+  elseif shape=='descendant' then outer.Name='QuestDialog';inner.Name='Content' end
+  local other=node('Model','Other',f.world);node('ProximityPrompt','TalkPrompt',other,{ActionText='Talk'})
+  local otherCurrent=true
+  f.deps.trigger=function() outer.Visible=true;return true end
+  f.onPress=function() otherCurrent=false;outer.Visible=false end
+  assert(f.dialog.Run(other,function() return otherCurrent end,nil,'marker')==true)
+  assert(f.pressed==1)
+  if shape=='ancestor' then outer.Name='QuestDialog';inner.Name='Content'
+  elseif shape=='descendant' then outer.Name='Container';inner.Name='QuestDialogFrame' end
+  outer.Visible=true
+  local fresh=true
+  f.onPress=function() fresh=false end
+  assert(f.dialog.Run(f.npc,function() return fresh end,nil,'discover')=='unavailable')
+  assert(f.pressed==1 and fresh,'stale discovery clicked a surface subsequently owned by another NPC: '..shape)
+ end
+end)
+check('reused shared surface requires explicit matching NPC identity before late discovery can resume',function()
+ local f=fixture();f.deps.stayUntilConfirmed=true
+ local root=f:AddDialog();root.Visible=false;local old=true
+ assert(f.dialog.Run(f.npc,function() return old end,nil,'discover')=='unavailable');old=false
+ local other=node('Model','Other',f.world);node('ProximityPrompt','TalkPrompt',other,{ActionText='Talk'})
+ local otherCurrent=true
+ f.deps.trigger=function() root.Visible=true;return true end
+ f.onPress=function() otherCurrent=false;root.Visible=false end
+ assert(f.dialog.Run(other,function() return otherCurrent end,nil,'marker')==true)
+ node('TextLabel','NPCName',root,{Text='Sam'});root.Visible=true
+ local fresh=true;f.onPress=function() fresh=false end
+ assert(f.dialog.Run(f.npc,function() return fresh end,nil,'marker')==true)
+ assert(f.pressed==2 and not fresh)
+end)
 print('NPC quest dialogue cases: '..cases)
 '''
 with tempfile.TemporaryDirectory() as tmp:
@@ -771,3 +1018,4 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(harness)
     subprocess.run([sys.argv[2], str(path)], check=True, stdout=subprocess.DEVNULL)
     subprocess.run([sys.argv[1], str(path)], check=True)
+
