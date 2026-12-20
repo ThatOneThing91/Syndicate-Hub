@@ -20,12 +20,17 @@ export function indexCategoryId(area){return INDEX_CATEGORIES.find(c=>c.group===
 export function indexPageCount(area){return Math.max(1,Math.ceil((area?.items?.length||0)/INDEX_PAGE_SIZE));}
 export function normalizeIndexPage(area,page){const n=Number(page);return Math.max(0,Math.min(indexPageCount(area)-1,Number.isSafeInteger(n)?n:0));}
 export function indexPageItems(area,page){const p=normalizeIndexPage(area,page);return (area.items||[]).slice(p*INDEX_PAGE_SIZE,(p+1)*INDEX_PAGE_SIZE);}
-function categoriesRow(selected,manifest={}){return {type:1,components:INDEX_CATEGORIES.map(c=>{const url=manifest.categoryLinks?.[c.id];return /^https:\/\/discord\.com\/channels\/\d{15,22}\/\d{15,22}\/\d{15,22}$/.test(url||'')?{type:2,style:5,label:c.name,emoji:{name:c.emoji},url}:{type:2,style:c.id===selected?1:2,label:c.name,emoji:{name:c.emoji},custom_id:'item_index:category:'+c.id};})};}
 function categorySections(manifest,id){return (manifest.sections||[]).filter(s=>indexCategoryId(s)===id);}
+const MENU_LABELS={areas:'🗺️ Choose an area',special:'✨ Special sources',limited:'🎃 Events & markets',admin:'🥒 Admin events'};
+function collectionSelect(sections,id,placeholder){
+ return {type:1,components:[{type:3,custom_id:'item_index:area:'+id,placeholder,min_values:1,max_values:1,
+  ...(sections.length?{}:{disabled:true}),options:sections.length?sections.map(s=>({label:clip(s.name,100),value:clip(s.id,100),emoji:{name:indexAreaEmoji(s)},description:clip(count(s).toLocaleString('en-US')+' items'+(readyThreadURL(s)?'':' · Preparing'),100)})):[{label:'No collections available',value:'__empty__'}]}]};
+}
 function selectorRows(manifest,id,offset=0){
  const sections=categorySections(manifest,id),start=Math.max(0,Math.floor(Number(offset)||0));
  const batches=rowsOf(sections.slice(start*75,(start+1)*75),25);
- const rows=batches.map((ss,i)=>({type:1,components:[{type:3,custom_id:'item_index:area:'+i,placeholder:i?'Choose another collection…':'Choose an area or collection…',min_values:1,max_values:1,options:ss.map(s=>({label:clip(s.name,100),value:clip(s.id,100),emoji:{name:indexAreaEmoji(s)},description:clip(count(s).toLocaleString('en-US')+' items · '+s.group,100)}))}]}));
+ const rows=batches.map((ss,i)=>collectionSelect(ss,i,MENU_LABELS[id]+(i?' · '+(i+1):'')));
+ if(!rows.length)rows.push(collectionSelect([],0,MENU_LABELS[id]));
  if(sections.length>75)rows.push({type:1,components:[{type:2,style:2,label:'Earlier collections',custom_id:'item_index:category:'+id+':'+Math.max(0,start-1),disabled:start===0},{type:2,style:2,label:'More collections',custom_id:'item_index:category:'+id+':'+(start+1),disabled:(start+1)*75>=sections.length}]});
  return rows;
 }
@@ -37,33 +42,28 @@ function readyThreadURL(section){
  if((section?.threadStatus==='ready'||section?.threadReady)&&/^\d{15,22}$/.test(String(section.threadId||'')))return 'https://discord.com/channels/1563067666170646558/'+section.threadId;
  return null;
 }
-function fullTableRows(manifest,category,offset=0){
- const sections=categorySections(manifest,category);
- if(sections.length>16)return selectorRows(manifest,category,offset);
- return rowsOf(sections.map(section=>{
-  const url=readyThreadURL(section);
-  return url?{type:2,style:5,label:clip(section.name,80),emoji:{name:indexAreaEmoji(section)},url}:
-   {type:2,style:2,label:clip(section.name+' · preparing',80),custom_id:'item_index:pending:'+section.id,disabled:true};
- }),4).map(components=>({type:1,components}));
-}
 export function buildIndexLanding(manifest,opts={}){
  const sections=manifest.sections||[],total=Number(manifest.totalItems??sections.reduce((n,s)=>n+count(s),0));
- return {allowed_mentions:{parse:[]},embeds:[{title:'📚 Storage Hunters • Item Index',color:INDEX_PURPLE,
-  description:'**Choose an area to open its complete table.**\nScroll through every item in one Discord thread: **name · value · rarity**.\n\nUse the collection buttons to browse events, fishing, weather and other special sources.',
-  fields:[{name:'Items listed',value:total.toLocaleString('en-US'),inline:true},{name:'Collections',value:String(sections.length),inline:true},
-   {name:'Source & updates',value:'[Storage Hunters Wiki]('+sourceURL(manifest)+') · Checked hourly\n'+freshness(manifest,opts)}],
-  footer:{text:'Shadow Syndicate • Syndicate Hub bot • Full scrollable tables'}}],components:[categoriesRow('areas',manifest),...fullTableRows(manifest,'areas')]};
+ const categories=['areas','special','limited','admin'];
+ const components=categories.map((id,index)=>{
+  const group=categorySections(manifest,id);
+  // A future category over Discord's 25-option limit gets a private picker.
+  return group.length<=25?collectionSelect(group,index,MENU_LABELS[id]):{type:1,components:[{type:2,style:2,label:MENU_LABELS[id],custom_id:'item_index:category:'+id}]};
+ });
+ return {allowed_mentions:{parse:[]},content:'',embeds:[{title:'📚 Storage Hunters • Item Index',url:sourceURL(manifest),color:INDEX_PURPLE,
+  description:'Choose a collection below.\nEvery table includes **item · value · rarity**.'+(opts.lastError?'\n\n🟠 Showing the last saved wiki data.':''),
+  footer:{text:sections.length+' collections · '+total.toLocaleString('en-US')+' entries · Updated hourly'}}],components};
 }
 export function buildIndexCategory(manifest,categoryId,opts={}){
- const selected=INDEX_CATEGORIES.find(c=>c.id===categoryId)||INDEX_CATEGORIES[0],sections=categorySections(manifest,selected.id);
+ const selected=INDEX_CATEGORIES.find(c=>c.id===categoryId)||INDEX_CATEGORIES[0];
  return {allowed_mentions:{parse:[]},embeds:[{title:selected.emoji+' '+selected.name+' • Item Index',color:INDEX_PURPLE,
-  description:'**Select a collection to open its full table.**\n'+md(selected.description)+'. All items appear in one scrollable Discord thread.\n\n'+(selected.id==='limited'?'Some archived event collections are no longer obtainable.\n\n':'')+freshness(manifest,opts),
-  footer:{text:'Shadow Syndicate • '+sections.length+' collections • Names, values and rarity'}}],components:[categoriesRow(selected.id,manifest),...fullTableRows(manifest,selected.id,opts.categoryPage)]};
+  description:'Choose a collection to open its full table.'+(selected.id==='limited'?'\nIncludes archived events.':'')+(opts.lastError?'\nShowing the last saved wiki data.':''),
+  footer:{text:'Storage Hunters Wiki · Updated hourly'}}],components:selectorRows(manifest,selected.id,opts.categoryPage)};
 }
-// Old select menus and image-page buttons remain usable: they now open the full table.
+// Legacy controls and the compact dropdowns open the same complete table.
 export function buildIndexPage(manifest,area,_legacyPage=0,opts={}){
  const section=(manifest.sections||[]).find(s=>s.id===area.id)||area,url=readyThreadURL(section);
- const description=url?'**'+(area.items?.length||count(section))+' items in one complete, scrollable table.**\nOpen the table below to see every item’s name, value and rarity.':'This collection’s full table is being prepared. Please return to the main index shortly.';
- return {allowed_mentions:{parse:[]},content:freshness(manifest,opts),embeds:[{title:clip(indexAreaEmoji(area)+' '+area.name,256),color:INDEX_PURPLE,description,footer:{text:'Storage Hunters Wiki contributors • CC BY-SA'},url:sourceURL(area)}],
-  components:[...(url?[{type:1,components:[{type:2,style:5,label:'Open full '+clip(area.name,55)+' table',emoji:{name:'📋'},url}]}]:[]),categoriesRow(indexCategoryId(area),manifest)]};
+ const total=area.items?.length||count(section);
+ return {allowed_mentions:{parse:[]},content:(opts.lastError?'🟠 Showing the last saved wiki data.\n':'')+(url?'**'+md(area.name||section.name)+'** · '+total+' items':'This collection is being prepared. Please try again shortly.'),embeds:[],
+  components:url?[{type:1,components:[{type:2,style:5,label:'Open full table',emoji:{name:indexAreaEmoji(area)},url}]}]:[]};
 }

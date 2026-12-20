@@ -2,7 +2,7 @@ import { parseWikiResponse, catalogValidationError } from './wiki-parser.mjs';
 import { maintainItemIndex, readItemIndex, readItemIndexArea } from './item-index-service.mjs';
 import { buildIndexLanding, buildIndexCategory, buildIndexPage } from './item-index-ui.mjs';
 import { maintainItemIndexThreads, enrichItemIndexManifest } from './item-index-threads.mjs';
-import { maintainItemIndexCategoryPanels, enrichItemIndexCategoryLinks } from './item-index-directory.mjs';
+import { maintainItemIndexCleanup } from './item-index-cleanup.mjs';
 import { validateItemIndexPayload, recordItemIndexInteraction, patchItemIndexReply } from './item-index-transport.mjs';
 export { patchItemIndexReply } from './item-index-transport.mjs';
 
@@ -13,12 +13,12 @@ const json = (body,status=200) => new Response(JSON.stringify(body),{status,head
 export async function readItemIndexBrowsingManifest(env) {
  const manifest=await readItemIndex(env);
  if(!manifest)return null;
- return enrichItemIndexCategoryLinks(env,await enrichItemIndexManifest(env,manifest));
+ return enrichItemIndexManifest(env,manifest);
 }
 function landingWithDirectory(directory) {
  return (manifest,opts)=>{
   const entries=new Map((directory?.sections||[]).map(s=>[s.id,s]));
-  return buildIndexLanding({...manifest,categoryLinks:directory?.categoryLinks,
+  return buildIndexLanding({...manifest,
    sections:manifest.sections.map(s=>{const d=entries.get(s.id);return {...s,threadId:d?.threadId,threadUrl:d?.threadUrl,threadStatus:d?.threadStatus,threadReady:d?.threadReady};})},opts);
  };
 }
@@ -41,12 +41,12 @@ export async function maintainItemIndexFeature(env,options) {
  if(!manifest?.channelId)return;
  const threads=await maintainItemIndexThreads(env,{...options,manifest,maxAreas:4,maxRequests:24,maxMillis:20000});
  let directory=await readItemIndexBrowsingManifest(env);
- const panels=await maintainItemIndexCategoryPanels(env,{...options,manifest:directory});
- if(threads.directoryChanged||panels.directoryChanged){
+ if(threads.directoryChanged){
   directory=await readItemIndexBrowsingManifest(env);
   await env.DB.prepare('UPDATE item_index_state SET panel_next_check=0 WHERE id=1').run();
   await maintainItemIndex(env,{...config,buildLanding:landingWithDirectory(directory)});
  }
+ await maintainItemIndexCleanup(env,{...options,manifest:directory,maxDeletes:8,maxRequests:40,maxMillis:40000});
 }
 
 const indexFailurePayload=()=>({content:'The item index could not open this view. Please try the area picker again in 📚・item-index.',embeds:[],components:[],allowed_mentions:{parse:[]}});
@@ -56,7 +56,7 @@ function boundedIndexWork(promise,milliseconds) {
   return Promise.race([promise,limit]).finally(()=>clearTimeout(timer));
 }
 
-// Category menus normally return in the initial callback: no second Discord
+// Menus normally return in the initial callback: no second Discord
 // request, registration race, or deferred spinner. Slow reads acknowledge first.
 export async function handleItemIndexInteraction(i,env,ctx,options={}) {
   const isPrivate=!!(Number(i.message?.flags||0)&64),action=String(i.data?.custom_id||'');
@@ -66,7 +66,7 @@ export async function handleItemIndexInteraction(i,env,ctx,options={}) {
       ctx.waitUntil(record({stage:'payload_failed',paths:error.paths||[]}));
       return indexFailurePayload();
     });
-  if(action==='item_index:home'||action.startsWith('item_index:category:')) {
+  if(action==='item_index:home'||action.startsWith('item_index:category:')||/^item_index:area(?::\d)?$/.test(action)) {
     const pending=Symbol('pending');let timer;
     const result=await Promise.race([work,new Promise(resolve=>{timer=setTimeout(()=>resolve(pending),options.initialResponseBudgetMs??1200);})]);
     clearTimeout(timer);
@@ -115,9 +115,13 @@ export async function itemIndexInteractionPayload(i,env,options={}) {
       if(!match)throw Error('Invalid index action');
       areaId=match[1]; page=Number(match[2]);
     }
-    if(!manifest.sections?.some(section=>section.id===areaId))throw Error('Unknown index area');
-    const area=await readArea(env,areaId,manifest.snapshot_id);
-    if(!area?.items?.length)throw Error('Missing index area');
+    const section=manifest.sections?.find(section=>section.id===areaId);
+    if(!section)throw Error('Unknown index area');
+    // The directory already contains the count and complete-table URL. Keep
+    // older manifests usable without loading item rows for current selections.
+    const itemCount=Number(section.count??section.itemCount??section.total??section.items?.length);
+    const area=Number.isFinite(itemCount)&&itemCount>0?{...section,count:itemCount}:await readArea(env,areaId,manifest.snapshot_id);
+    if(!area||!(Number(area.count)>0||area.items?.length))throw Error('Missing index area');
     body=buildIndexPage(manifest,area,page,uiOptions);
   }
   return {...body,content:body.content || '',allowed_mentions:{parse:[]}};
