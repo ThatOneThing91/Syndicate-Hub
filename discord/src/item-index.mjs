@@ -2,7 +2,7 @@ import { parseWikiResponse, catalogValidationError } from './wiki-parser.mjs';
 import { maintainItemIndex, readItemIndex, readItemIndexArea } from './item-index-service.mjs';
 import { buildIndexLanding, buildIndexCategory, buildIndexPage } from './item-index-ui.mjs';
 
-export const INDEX_PUBLIC_ORIGIN = 'https://syndicate-discord.loganmatthewsmall.workers.dev';
+export const INDEX_PUBLIC_ORIGIN = 'https://syndicate-discord.syndicate-hub.workers.dev';
 const PAGE_SIZE = 6;
 const json = (body,status=200) => new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json','cache-control':'no-store'}});
 

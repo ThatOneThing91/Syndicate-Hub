@@ -80,7 +80,7 @@ async function hash(value) {
 async function boundedWikiJSON(fetcher) {
   const response = await fetcher(ITEM_INDEX_API, {
     headers:{Accept:'application/json','User-Agent':'SyndicateHub-ItemIndex/1.0 (Storage Hunters Discord reference)'},
-    signal:AbortSignal.timeout(18_000), redirect:'error',
+    signal:AbortSignal.timeout(18_000), redirect:'manual',
   });
   if (!response.ok) throw new Error('Wiki update HTTP ' + response.status);
   const declared = Number(response.headers.get('content-length'));

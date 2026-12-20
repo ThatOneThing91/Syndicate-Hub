@@ -49,3 +49,16 @@ The parser exports `WIKI_API`, `WIKI_PAGE`, `parseWikiResponse`, `parseItemGridH
 ## Verification
 
 Run `node --test discord/test/wiki-parser.test.mjs` from the repository root. The 11 KB fixture is an authentic, intentionally incomplete excerpt of API revision 11430; it covers ordinary cards, rarity styling, different column counts, market percentages, missing images and the rewards table. Tests also exercise malformed/truncated input, unsafe source URLs, entity decoding, and retention after suspicious reductions. The complete live source was separately parsed to verify all 35 grids and 1,568 entries.
+
+
+## Deployment and live verification
+
+The existing `syndicate-discord` Worker keeps its production bindings, secrets, Durable Object classes and one-minute schedule. Only the new index job is added; it gates successful wiki fetches to once per hour and retries failed fetches after 15 minutes. The verified Workers subdomain is `syndicate-hub`, making the chart origin `https://syndicate-discord.syndicate-hub.workers.dev`. Recheck the account subdomain before changing the public chart origin.
+
+Use `redirect: 'manual'` for the fixed wiki endpoint. The existing compatibility date `2026-10-01` does not enable `fetch_redirect_error`; a literal `redirect: 'error'` fails before making the request. Redirect responses are rejected as unsuccessful source updates.
+
+`python3 discord/tools/pack-worker.py /tmp/worker-upload.json.gz` packages the complete 11-module Worker, including the resvg WebAssembly and two Inter font modules. Upload JavaScript as `application/javascript+module`, WASM as `application/wasm`, and fonts as `application/octet-stream`, with `index.js` as main module. The Cloudflare content-only endpoint preserves all settings. Never replace a multi-module deployment with only `index.js`.
+
+Live verification on 2026-12-20 confirmed all 35 collections/1,568 entries, a successful scheduled sync, the channel and message readbacks, and a rendered 1200×964 chart containing real wiki images. Channel `1584161793129848982`, landing message `1584161795499626518`. The public `/item-index/status` route exposes only counts, source freshness and snapshot identity; operational errors remain in D1. Chart URLs are immutable per snapshot and older snapshots remain available for seven days.
+
+Run all bot tests with `node --test discord/test/*.test.mjs`. The 100 tests cover existing bot features plus wiki parsing, atomic sync, error retention, duplicate prevention, private interactions, PNG rendering and navigation limits.

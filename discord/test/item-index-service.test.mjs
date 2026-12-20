@@ -37,7 +37,7 @@ function fixture() {
     }sql.exec('COMMIT');return result;}catch(error){sql.exec('ROLLBACK');throw error;}
   }}};
   const options={guildId:GUILD,applicationId:APP,now:()=>state.now,
-    fetcher:async(url)=>{assert.equal(url,ITEM_INDEX_API);state.wikiCalls++;return new Response(JSON.stringify(state.catalog),{status:state.wikiHTTP});},
+    fetcher:async(url,request)=>{assert.equal(url,ITEM_INDEX_API);assert.equal(request.redirect,"manual");state.wikiCalls++;return new Response(JSON.stringify(state.catalog),{status:state.wikiHTTP});},
     parseCatalog:(payload,{fetchedAt})=>({...payload,fetchedAt}),
     validateCatalog:(next,previous)=>next.totalSections===2 && next.totalItems===3 && next.sections.every(s=>s.items.length) ? null : 'Incomplete wiki snapshot.',
     buildLanding:(manifest,{checkedAt,lastError})=>({embeds:[{title:'📚 Storage Hunters • Item Index',description:String(manifest.totalItems)+(lastError?' • delayed':''),timestamp:checkedAt,color:0x8855dd}],components:[{type:1,components:[{type:2,style:1,label:'Areas',custom_id:'item_index:category:areas'}]}]}),
