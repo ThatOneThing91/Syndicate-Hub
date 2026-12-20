@@ -1,6 +1,16 @@
-# Plot Studio 4.1
+# Plot Studio 4.2
 
 Select a saved base or copy a visible plot. **Check Spots** compares that blueprint with your own plot and makes no edits. Let your plot finish loading first. **Copy Log** lists sample differences in plot-local coordinates. A match requires a distinct object within 0.10 studs and 1° of the saved pose, with the expected dimensions and storey when available. Walls can swap ends, but both ends must line up.
+
+## Check an upper deck
+
+Run **Check Spots** on the existing save first. **Copy Log** breaks down the saved and verified floor slabs by level. Level 0 is the ground floor. Level 1 is the first upper deck.
+
+- If the level has items and no saved slabs, check the original plot. Let the upper floor load before making a fresh copy. Some designs use shapes as flooring. Plot Studio leaves unsaved areas alone, including stair openings.
+- If the level is locked or a slab overlaps another floor, review the warning before continuing. Repair never removes existing pieces. A fountain or railing resting on a missing saved slab and a lamp touching its underside will wait for that slab.
+- If a large upper slab fails to appear after the normal request and a settling period, **Paste / Repair** can use smaller floor tiles inside its footprint. The preview shows the maximum number of fallback tiles. These can cost game currency. A missing response pauses that slab. After an interruption, **Check Spots** recognizes existing tiles and reports gaps.
+
+Horizontal floors can match by equivalent rectangular coverage, including a quarter turn with width and depth swapped. Repair only fills gaps it can measure using aligned, non-overlapping rectangles. **Sync Finishes** checks each tile of a completed slab separately.
 
 ## Repair a build
 
