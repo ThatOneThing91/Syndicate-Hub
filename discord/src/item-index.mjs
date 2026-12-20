@@ -1,34 +1,101 @@
 import { parseWikiResponse, catalogValidationError } from './wiki-parser.mjs';
 import { maintainItemIndex, readItemIndex, readItemIndexArea } from './item-index-service.mjs';
 import { buildIndexLanding, buildIndexCategory, buildIndexPage } from './item-index-ui.mjs';
+import { maintainItemIndexThreads, enrichItemIndexManifest } from './item-index-threads.mjs';
+import { maintainItemIndexCategoryPanels, enrichItemIndexCategoryLinks } from './item-index-directory.mjs';
+import { validateItemIndexPayload, recordItemIndexInteraction, patchItemIndexReply } from './item-index-transport.mjs';
+export { patchItemIndexReply } from './item-index-transport.mjs';
 
 export const INDEX_PUBLIC_ORIGIN = 'https://syndicate-discord.syndicate-hub.workers.dev';
 const PAGE_SIZE = 6;
 const json = (body,status=200) => new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json','cache-control':'no-store'}});
 
-export function maintainItemIndexFeature(env,options) {
-  return maintainItemIndex(env,{...options,parseCatalog:parseWikiResponse,validateCatalog:catalogValidationError,
-    buildLanding:buildIndexLanding,chartBaseUrl:INDEX_PUBLIC_ORIGIN});
+export async function readItemIndexBrowsingManifest(env) {
+ const manifest=await readItemIndex(env);
+ if(!manifest)return null;
+ return enrichItemIndexCategoryLinks(env,await enrichItemIndexManifest(env,manifest));
+}
+function landingWithDirectory(directory) {
+ return (manifest,opts)=>{
+  const entries=new Map((directory?.sections||[]).map(s=>[s.id,s]));
+  return buildIndexLanding({...manifest,categoryLinks:directory?.categoryLinks,
+   sections:manifest.sections.map(s=>{const d=entries.get(s.id);return {...s,threadId:d?.threadId,threadUrl:d?.threadUrl,threadStatus:d?.threadStatus,threadReady:d?.threadReady};})},opts);
+ };
+}
+// Keep a complete index invocation below the Free plan's external-request cap.
+// This job runs on its own cron, so unrelated bot jobs cannot consume its budget.
+export function itemIndexBudgetedAPI(discordApi,limit=42) {
+ let remaining=limit;
+ return async(...args)=>{
+  if(remaining--<=0)throw Error('Item index request budget reached; continuing next update');
+  return discordApi(...args);
+ };
+}
+export async function maintainItemIndexFeature(env,options) {
+ options={...options,discordApi:itemIndexBudgetedAPI(options.discordApi)};
+ const initial=await readItemIndexBrowsingManifest(env);
+ const config={...options,parseCatalog:parseWikiResponse,validateCatalog:catalogValidationError,
+  buildLanding:landingWithDirectory(initial),chartBaseUrl:INDEX_PUBLIC_ORIGIN};
+ await maintainItemIndex(env,config);
+ const manifest=await readItemIndex(env);
+ if(!manifest?.channelId)return;
+ const threads=await maintainItemIndexThreads(env,{...options,manifest,maxAreas:4,maxRequests:24,maxMillis:20000});
+ let directory=await readItemIndexBrowsingManifest(env);
+ const panels=await maintainItemIndexCategoryPanels(env,{...options,manifest:directory});
+ if(threads.directoryChanged||panels.directoryChanged){
+  directory=await readItemIndexBrowsingManifest(env);
+  await env.DB.prepare('UPDATE item_index_state SET panel_next_check=0 WHERE id=1').run();
+  await maintainItemIndex(env,{...config,buildLanding:landingWithDirectory(directory)});
+ }
 }
 
-// Acknowledge first. Each member's navigation edits their private response only.
-export function handleItemIndexInteraction(i,env,ctx,options={}) {
-  const isPrivate = !!(Number(i.message?.flags || 0) & 64);
-  ctx.waitUntil((async()=>{
-    let body;
-    try {
-      body = await itemIndexInteractionPayload(i,env,options);
-    } catch(error) {
-      console.error('item index browse',error?.name || 'Error');
-      body = {content:'The item index could not load this page. Please select an area from the main panel again.',embeds:[],components:[],allowed_mentions:{parse:[]}};
+const indexFailurePayload=()=>({content:'The item index could not open this view. Please try the area picker again in 📚・item-index.',embeds:[],components:[],allowed_mentions:{parse:[]}});
+function boundedIndexWork(promise,milliseconds) {
+  let timer;
+  const limit=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(new Error('Index read timed out'),{name:'ItemIndexTimeoutError'})),milliseconds);});
+  return Promise.race([promise,limit]).finally(()=>clearTimeout(timer));
+}
+
+// Category menus normally return in the initial callback: no second Discord
+// request, registration race, or deferred spinner. Slow reads acknowledge first.
+export async function handleItemIndexInteraction(i,env,ctx,options={}) {
+  const isPrivate=!!(Number(i.message?.flags||0)&64),action=String(i.data?.custom_id||'');
+  const record=detail=>recordItemIndexInteraction(env,i,detail);
+  const work=boundedIndexWork(itemIndexInteractionPayload(i,env,options),options.browseTimeoutMs??8000)
+    .then(validateItemIndexPayload).catch(error=>{
+      ctx.waitUntil(record({stage:'payload_failed',paths:error.paths||[]}));
+      return indexFailurePayload();
+    });
+  if(action==='item_index:home'||action.startsWith('item_index:category:')) {
+    const pending=Symbol('pending');let timer;
+    const result=await Promise.race([work,new Promise(resolve=>{timer=setTimeout(()=>resolve(pending),options.initialResponseBudgetMs??1200);})]);
+    clearTimeout(timer);
+    if(result!==pending) {
+      const callbackType=isPrivate?7:4;
+      ctx.waitUntil(record({stage:'initial_response',callbackType}));
+      return json({type:callbackType,data:isPrivate?result:{...result,flags:64}});
     }
-    await patchItemIndexReply(i,body,options);
-  })().catch(error=>console.error('item index reply',error?.name || 'Error')));
-  return json(isPrivate ? {type:6} : {type:5,data:{flags:64}});
+  }
+  ctx.waitUntil((async()=>{
+    const deadline=Date.now()+25000,body=await work;
+    try {
+      const result=await patchItemIndexReply(i,body,{...options,replyTimeoutMs:Math.max(1000,Math.min(options.replyTimeoutMs??18000,deadline-Date.now()-5000))});
+      await record({stage:result.emojiFallback?'delivered_without_emoji':'delivered',status:result.status,callbackType:isPrivate?6:5});
+    }catch(error) {
+      ctx.waitUntil(record({stage:'reply_failed',status:error.status,code:error.code,paths:error.paths||[]}));
+      // Resolve a deferred spinner with a simple retry message when Discord
+      // rejects a rich payload. This fallback has its own small, bounded budget.
+      try {
+        const result=await patchItemIndexReply(i,indexFailurePayload(),{...options,replyTimeoutMs:Math.max(1000,Math.min(5000,deadline-Date.now())),maxReplyAttempts:2});
+        await record({stage:'failure_notice_delivered',status:result.status});
+      }catch(last){await record({stage:'failure_notice_failed',status:last.status,code:last.code,paths:last.paths||[]});}
+    }
+  })());
+  return json(isPrivate?{type:6}:{type:5,data:{flags:64}});
 }
 
 export async function itemIndexInteractionPayload(i,env,options={}) {
-  const readManifest=options.readManifest || readItemIndex, readArea=options.readArea || readItemIndexArea;
+  const readManifest=options.readManifest || readItemIndexBrowsingManifest, readArea=options.readArea || readItemIndexArea;
   const manifest=await readManifest(env);
   if(!manifest)return {content:'The wiki index is being prepared. Please try again shortly.',embeds:[],components:[],allowed_mentions:{parse:[]}};
   const uiOptions={checkedAt:manifest.checkedAt,lastError:manifest.lastError,chartBaseUrl:INDEX_PUBLIC_ORIGIN};
@@ -54,27 +121,6 @@ export async function itemIndexInteractionPayload(i,env,options={}) {
     body=buildIndexPage(manifest,area,page,uiOptions);
   }
   return {...body,content:body.content || '',allowed_mentions:{parse:[]}};
-}
-
-export async function patchItemIndexReply(i,body,{applicationId,fetchImpl=fetch}={}) {
-  if(!/^\d{15,22}$/.test(String(applicationId || '')) || !i.token)throw Error('Missing interaction context');
-  const endpoint=`https://discord.com/api/v10/webhooks/${applicationId}/${encodeURIComponent(i.token)}/messages/@original`;
-  const deadline=Date.now()+22000;
-  for(let attempt=0;attempt<4;attempt++) {
-    let delay=300*2**attempt;
-    try {
-      const response=await fetchImpl(endpoint,{method:'PATCH',headers:{'content-type':'application/json'},
-        body:JSON.stringify(body),signal:AbortSignal.timeout(Math.min(6000,Math.max(1,deadline-Date.now())))});
-      if(response.ok)return;
-      const detail=await response.json().catch(()=>({}));
-      if(response.status===429)delay=Math.max(delay,Math.ceil(Number(detail.retry_after || 1)*1000));
-      else if(!(response.status===404 && [10008,10015].includes(detail.code)) && response.status<500)throw Error(`Discord reply HTTP ${response.status}`);
-    } catch(error) {
-      if(String(error.message).startsWith('Discord reply HTTP') || attempt===3)throw error;
-    }
-    if(attempt===3 || Date.now()+delay>=deadline)throw Error('Discord reply retry limit');
-    await new Promise(resolve=>setTimeout(resolve,delay));
-  }
 }
 
 export async function handleItemIndexPublicRequest(req,env,ctx,options={}) {

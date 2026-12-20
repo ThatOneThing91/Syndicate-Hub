@@ -2,7 +2,7 @@
 // This module receives parsing/presentation functions explicitly so they can be
 // exercised without Discord or Cloudflare, and never fetches a user-supplied URL.
 export const ITEM_INDEX_CHANNEL_NAME = '📚・item-index';
-export const ITEM_INDEX_TOPIC = 'Storage Hunters item indexes • Pick an area to browse its picture chart • Synced hourly from the Storage Hunters Wiki.';
+export const ITEM_INDEX_TOPIC = 'Storage Hunters item indexes • Open an area for its full scrollable table of names, values and rarity • Wiki checks hourly.';
 export const ITEM_INDEX_API = 'https://storagehunters.fandom.com/api.php?action=parse&page=Items&prop=text%7Csections%7Ctemplates%7Crevid&format=json';
 const HOUR = 3_600_000;
 const RETRY = 900_000;
@@ -153,7 +153,7 @@ async function syncSnapshot(env, options, state, token) {
 function panelOwned(message, applicationId) {
   if (String(message?.author?.id || '') !== String(applicationId)) return false;
   const walk = parts => (parts || []).some(p=>String(p.custom_id || '').startsWith(PANEL_PREFIX) || walk(p.components));
-  return walk(message.components);
+  return walk(message.components) || message.embeds?.[0]?.title==='📚 Storage Hunters • Item Index';
 }
 
 function containsExpected(actual,expected) {
@@ -170,7 +170,7 @@ function readonlyPermissions(base, guildId, applicationId) {
   let everyone = entries.find(x=>String(x.id)===String(guildId) && x.type===0);
   if (!everyone) { everyone={id:String(guildId),type:0,allow:'0',deny:blocked.toString()}; entries.push(everyone); }
   const bot = entries.find(x=>String(x.id)===String(applicationId) && x.type===1);
-  const allow = 1024n | 2048n | 16384n | 32768n | 65536n;
+  const allow = 1024n | 2048n | 16384n | 32768n | 65536n | (1n<<34n) | (1n<<35n) | (1n<<38n);
   if (bot) {bot.allow=(BigInt(bot.allow)|allow).toString();bot.deny=(BigInt(bot.deny)&~allow).toString();}
   else entries.push({id:String(applicationId),type:1,allow:allow.toString(),deny:'0'});
   return entries;

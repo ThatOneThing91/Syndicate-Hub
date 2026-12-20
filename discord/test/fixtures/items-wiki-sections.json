@@ -1,0 +1,289 @@
+{
+  "sourceURL": "https://storagehunters.fandom.com/wiki/Items",
+  "revision": 11430,
+  "totalItems": 1568,
+  "totalSections": 35,
+  "fetchedAt": "2026-12-20T10:44:14.576Z",
+  "sections": [
+    {
+      "id": "Junk_Yard",
+      "name": "Junk Yard",
+      "group": "Area Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Junk_Yard",
+      "columns": 4,
+      "count": 116
+    },
+    {
+      "id": "Back_Alley",
+      "name": "Back Alley",
+      "group": "Area Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Back_Alley",
+      "columns": 4,
+      "count": 127
+    },
+    {
+      "id": "Power_Plant",
+      "name": "Power Plant",
+      "group": "Area Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Power_Plant",
+      "columns": 4,
+      "count": 61
+    },
+    {
+      "id": "Farmyard",
+      "name": "Farmyard",
+      "group": "Area Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Farmyard",
+      "columns": 4,
+      "count": 128
+    },
+    {
+      "id": "The_Mines",
+      "name": "The Mines",
+      "group": "Area Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#The_Mines",
+      "columns": 4,
+      "count": 55
+    },
+    {
+      "id": "Shipyard",
+      "name": "Shipyard",
+      "group": "Area Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Shipyard",
+      "columns": 4,
+      "count": 112
+    },
+    {
+      "id": "Lucky_Beach",
+      "name": "Lucky Beach",
+      "group": "Area Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Lucky_Beach",
+      "columns": 4,
+      "count": 113
+    },
+    {
+      "id": "Business_Bay",
+      "name": "Business Bay",
+      "group": "Area Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Business_Bay",
+      "columns": 4,
+      "count": 109
+    },
+    {
+      "id": "Military_Base",
+      "name": "Military Base",
+      "group": "Area Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Military_Base",
+      "columns": 4,
+      "count": 115
+    },
+    {
+      "id": "Cargo_Ship",
+      "name": "Cargo Ship",
+      "group": "Area Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Cargo_Ship",
+      "columns": 4,
+      "count": 63
+    },
+    {
+      "id": "Cargo_Train",
+      "name": "Cargo Train",
+      "group": "Area Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Cargo_Train",
+      "columns": 4,
+      "count": 55
+    },
+    {
+      "id": "Carnival",
+      "name": "Carnival",
+      "group": "Area Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Carnival",
+      "columns": 4,
+      "count": 15
+    },
+    {
+      "id": "Jurassic",
+      "name": "Jurassic",
+      "group": "Limited Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Jurassic",
+      "columns": 4,
+      "count": 27
+    },
+    {
+      "id": "Alien_Invasion",
+      "name": "Alien Invasion",
+      "group": "Limited Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Alien_Invasion",
+      "columns": 5,
+      "count": 27
+    },
+    {
+      "id": "Alien_Market",
+      "name": "Alien Market",
+      "group": "Limited Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Alien_Market",
+      "columns": 4,
+      "count": 9
+    },
+    {
+      "id": "Wild_West",
+      "name": "Wild West",
+      "group": "Limited Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Wild_West",
+      "columns": 5,
+      "count": 47
+    },
+    {
+      "id": "Wild_West_Market",
+      "name": "Wild West Market",
+      "group": "Limited Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Wild_West_Market",
+      "columns": 4,
+      "count": 9
+    },
+    {
+      "id": "Halloween",
+      "name": "Halloween",
+      "group": "Limited Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Halloween",
+      "columns": 5,
+      "count": 60
+    },
+    {
+      "id": "Thanksgiving",
+      "name": "Thanksgiving",
+      "group": "Limited Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Thanksgiving",
+      "columns": 5,
+      "count": 49
+    },
+    {
+      "id": "Thanksgiving_Market",
+      "name": "Thanksgiving Market",
+      "group": "Limited Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Thanksgiving_Market",
+      "columns": 4,
+      "count": 12
+    },
+    {
+      "id": "Lost",
+      "name": "Lost",
+      "group": "Special Item Sources",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Lost",
+      "columns": 4,
+      "count": 29
+    },
+    {
+      "id": "Lost_2",
+      "name": "Lost 2",
+      "group": "Special Item Sources",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Lost_2",
+      "columns": 4,
+      "count": 23
+    },
+    {
+      "id": "Fish_1",
+      "name": "Fish 1",
+      "group": "Special Item Sources",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Fish_1",
+      "columns": 4,
+      "count": 24
+    },
+    {
+      "id": "Fish_2",
+      "name": "Fish 2",
+      "group": "Special Item Sources",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Fish_2",
+      "columns": 4,
+      "count": 11
+    },
+    {
+      "id": "Moonlit_Items",
+      "name": "Moonlit Items",
+      "group": "Special Item Sources",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Moonlit_Items",
+      "columns": 4,
+      "count": 11
+    },
+    {
+      "id": "Rainy_Items",
+      "name": "Rainy Items",
+      "group": "Special Item Sources",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Rainy_Items",
+      "columns": 4,
+      "count": 8
+    },
+    {
+      "id": "Acid_Rain_Items",
+      "name": "Acid Rain Items",
+      "group": "Special Item Sources",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Acid_Rain_Items",
+      "columns": 4,
+      "count": 10
+    },
+    {
+      "id": "Nuclear_Meltdown_Items",
+      "name": "Nuclear Meltdown Items",
+      "group": "Special Item Sources",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Nuclear_Meltdown_Items",
+      "columns": 4,
+      "count": 10
+    },
+    {
+      "id": "Sandstorm_Items",
+      "name": "Sandstorm Items",
+      "group": "Special Item Sources",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Sandstorm_Items",
+      "columns": 4,
+      "count": 17
+    },
+    {
+      "id": "Fishing",
+      "name": "Fishing",
+      "group": "Special Item Sources",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Fishing",
+      "columns": 4,
+      "count": 7
+    },
+    {
+      "id": "Autumn_Items",
+      "name": "Autumn Items",
+      "group": "Special Item Sources",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Autumn_Items",
+      "columns": 4,
+      "count": 33
+    },
+    {
+      "id": "Winter_Items",
+      "name": "Winter Items",
+      "group": "Special Item Sources",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Winter_Items",
+      "columns": 4,
+      "count": 38
+    },
+    {
+      "id": "Police_Items",
+      "name": "Police Items",
+      "group": "Special Item Sources",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Police_Items",
+      "columns": 4,
+      "count": 16
+    },
+    {
+      "id": "Garden_Items",
+      "name": "Garden Items",
+      "group": "Special Item Sources",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Garden_Items",
+      "columns": 4,
+      "count": 7
+    },
+    {
+      "id": "Pickle_Rain_Items",
+      "name": "Pickle Rain Items",
+      "group": "Admin Event Items",
+      "sourceURL": "https://storagehunters.fandom.com/wiki/Items#Pickle_Rain_Items",
+      "columns": 5,
+      "count": 15
+    }
+  ]
+}

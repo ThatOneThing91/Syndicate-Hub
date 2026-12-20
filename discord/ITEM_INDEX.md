@@ -1,6 +1,6 @@
 # Storage Hunters item index
 
-The bot mirrors the visual collection grids on [Storage Hunters Wiki — Items](https://storagehunters.fandom.com/wiki/Items). The source currently uses item cards containing a name, rarity color, image and price or drop chance. It is not a conventional item-price table. Preserve the wiki's card order: it follows the collection book, rather than a price sort.
+The bot mirrors the collections on [Storage Hunters Wiki — Items](https://storagehunters.fandom.com/wiki/Items) as complete, scrollable native Discord tables. The source currently uses item cards containing a name, rarity color, image and price or drop chance. It is not a conventional item-price table. Preserve the wiki's card order: it follows the collection book, rather than a price sort.
 
 ## Source and attribution
 
@@ -51,14 +51,24 @@ The parser exports `WIKI_API`, `WIKI_PAGE`, `parseWikiResponse`, `parseItemGridH
 Run `node --test discord/test/wiki-parser.test.mjs` from the repository root. The 11 KB fixture is an authentic, intentionally incomplete excerpt of API revision 11430; it covers ordinary cards, rarity styling, different column counts, market percentages, missing images and the rewards table. Tests also exercise malformed/truncated input, unsafe source URLs, entity decoding, and retention after suspicious reductions. The complete live source was separately parsed to verify all 35 grids and 1,568 entries.
 
 
+## Native Discord browsing
+
+The landing panel links to every regular area. Three persistent category messages expose Special Sources, Limited Events and Admin Events. Category buttons are native Discord message links; collection buttons open the first table message in the matching public thread. These links work without an interaction callback or loading spinner.
+
+Each collection has one read-only thread containing all item names, displayed values and rarity in wiki order. Long names wrap without truncation. Tables span consecutive messages when needed, with no item-page buttons or image attachments. The verified 35-collection snapshot renders as 43 messages, including Lost 2 Rewards; Junk Yard’s 116 entries use two consecutive messages. Discord does not support embedded website tables, so aligned text inside native embeds supplies the selected scrolling experience.
+
+`item-index-tables.mjs` builds the tables. `item-index-threads.mjs` publishes bounded batches and stores thread/message identities in D1. It recovers uncertain creation receipts, respects rate limits, verifies published messages and edits existing tables after wiki changes. Previously verified tables remain available when an update fails. `item-index-directory.mjs` maintains the three category panels with direct jump links. The existing landing message is retained.
+
+Legacy controls still open the corresponding full-table link. `item-index-transport.mjs` validates legacy interaction payloads, bounds reply work and retains sanitized diagnostics; tokens and raw error bodies are never stored. The old chart endpoints remain compatible with previously issued URLs but are not used by the new panels.
+
 ## Deployment and live verification
 
-The existing `syndicate-discord` Worker keeps its production bindings, secrets, Durable Object classes and one-minute schedule. Only the new index job is added; it gates successful wiki fetches to once per hour and retries failed fetches after 15 minutes. The verified Workers subdomain is `syndicate-hub`, making the chart origin `https://syndicate-discord.syndicate-hub.workers.dev`. Recheck the account subdomain before changing the public chart origin.
+The existing `syndicate-discord` Worker keeps its production bindings, secrets, Durable Object classes and ordinary `* * * * *` schedule. A separate `0-59 * * * *` schedule runs only the index job once per minute, isolating its request budget from the existing bot jobs. Successful wiki fetches remain gated to once per hour; failed fetches retry after 15 minutes. Publishing handles at most four collections and 24 thread API requests per tick, with a shared 42-request Discord cap for the complete index invocation (below the hosting plan’s 50 external-request limit). Interrupted work resumes from saved message identities on the next tick. The verified Workers subdomain is `syndicate-hub`, making the chart origin `https://syndicate-discord.syndicate-hub.workers.dev`. Recheck the account subdomain before changing the public chart origin.
 
 Use `redirect: 'manual'` for the fixed wiki endpoint. The existing compatibility date `2026-10-01` does not enable `fetch_redirect_error`; a literal `redirect: 'error'` fails before making the request. Redirect responses are rejected as unsuccessful source updates.
 
-`python3 discord/tools/pack-worker.py /tmp/worker-upload.json.gz` packages the complete 11-module Worker, including the resvg WebAssembly and two Inter font modules. Upload JavaScript as `application/javascript+module`, WASM as `application/wasm`, and fonts as `application/octet-stream`, with `index.js` as main module. The Cloudflare content-only endpoint preserves all settings. Never replace a multi-module deployment with only `index.js`.
+`python3 discord/tools/pack-worker.py /tmp/worker-upload.json.gz` packages the complete 15-module Worker, including the resvg WebAssembly and two Inter font modules. Upload JavaScript as `application/javascript+module`, WASM as `application/wasm`, and fonts as `application/octet-stream`, with `index.js` as main module. The Cloudflare content-only endpoint preserves all settings. Never replace a multi-module deployment with only `index.js`.
 
-Live verification on 2026-12-20 confirmed all 35 collections/1,568 entries, a successful scheduled sync, the channel and message readbacks, and a rendered 1200×964 chart containing real wiki images. Channel `1584161793129848982`, landing message `1584161795499626518`. The public `/item-index/status` route exposes only counts, source freshness and snapshot identity; operational errors remain in D1. Chart URLs are immutable per snapshot and older snapshots remain available for seven days.
+The original deployment on 2026-12-20 verified all 35 collections/1,568 entries, successful scheduled sync and the channel/message readbacks. The native-table revision replaces image browsing while retaining the same source snapshot and hourly refresh. Channel `1584161793129848982`, landing message `1584161795499626518`. The public `/item-index/status` route exposes only counts, source freshness and snapshot identity; operational errors remain in D1. Chart URLs are immutable per snapshot and older snapshots remain available for seven days.
 
-Run all bot tests with `node --test discord/test/*.test.mjs`. The 100 tests cover existing bot features plus wiki parsing, atomic sync, error retention, duplicate prevention, private interactions, PNG rendering and navigation limits.
+Run all bot tests with `node --test discord/test/*.test.mjs`. The 132 tests cover existing bot features plus wiki parsing, atomic sync, error retention, duplicate prevention, full-table rendering, thread publication and recovery, native category links, legacy interaction delivery, dedicated cron routing, request budgets and chart compatibility.

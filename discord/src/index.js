@@ -1,4 +1,6 @@
 import { maintainItemIndexFeature, handleItemIndexInteraction, handleItemIndexPublicRequest } from "./item-index.mjs";
+// Keep the catalogue in its own scheduled invocation and external-request budget.
+export const ITEM_INDEX_CRON = "0-59 * * * *";
 async function memberJoinDiag(env,event,detail){
  try{
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS member_join_diagnostics(id INTEGER PRIMARY KEY AUTOINCREMENT,event TEXT NOT NULL,detail TEXT,created_at TEXT NOT NULL)").run();
@@ -5080,7 +5082,10 @@ async function refreshCommunityPanelPresentation(env){
 export default {
 async scheduled(event,env,ctx){
   if(!env.DISCORD_BOT_TOKEN)return;
-  ctx.waitUntil(maintainItemIndexFeature(env,{discordApi,guildId:GUILD_ID,applicationId:APPLICATION_ID}).catch(e=>console.error("item index maintenance",String(e))));
+  if(event.cron===ITEM_INDEX_CRON){
+   await maintainItemIndexFeature(env,{discordApi,guildId:GUILD_ID,applicationId:APPLICATION_ID}).catch(e=>console.error("item index maintenance",String(e)));
+   return;
+  }
   try{await runShadowPeppersLetterCleanup(env)}catch(e){console.error("Shadow Peppers letter cleanup",String(e))}
   try{await runShadowPeppersEmojiTransfer(env)}catch(e){console.error("Shadow Peppers emoji transfer",String(e))}
   // Refresh one panel group per tick before routine jobs consume the request budget.
