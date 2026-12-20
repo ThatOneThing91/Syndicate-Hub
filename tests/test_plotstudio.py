@@ -121,6 +121,14 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_barrel411.luau")
         self.assertIn("Barrel roof checks passed", log)
 
+    def test_plot3_412(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_plot3_412.luau")
+        self.assertIn("Plot3 4.12 replay passed", log)
+
+    def test_podiums412(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_podiums412.luau")
+        self.assertIn("Podium verification passed", log)
+
     def test_diagnostic_snapshot(self):
         self.run_luau("PlotStudio/PlotStudio_Diagnostic.lua", checks="""
             mock.item("101",CFrame.new(12,1,0),"chair001")

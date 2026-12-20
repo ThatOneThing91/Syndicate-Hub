@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.11 | Storage Hunters
+  PLOT COPIER V4.12 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.11"
+local VERSION="4.12"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -38,6 +38,7 @@ local selectedPlot=nil
 local selectedBase=nil
 local library={}
 local armed,pasteButton,deleteButton,deletion,checking,detail,roofButton
+local repair={}
 local floorButtons={}
 local panelMarks,targetMarks,marksExpire={},{},0
 local function clearMarks()
@@ -48,6 +49,7 @@ local function clearMarks()
 end
 local function disarm()
     clearMarks()
+    repair.guide=nil
     if armed and armed.onlyLevel~=nil then
         local button=floorButtons[armed.onlyLevel]
         if button then button.Text=armed.label end
@@ -701,7 +703,7 @@ local function scene(plot,includeIgnored,pulse)
     if not populated then return result,ignored end
     local cfg=plotConfig()
     local frame,h=plotFrame(plot),math.clamp(tonumber(cfg.StoreyHeight) or 15,6,30)
-    local configured=type(cfg.CategoryToFolder)=="table" and cfg.CategoryToFolder.Floors
+    local folders=type(cfg.CategoryToFolder)=="table" and cfg.CategoryToFolder or {}
     -- Multiple storeys may expose sibling folders with identical names.
     -- Keep the instances instead of looking up only the first by name.
     local visited=0
@@ -712,7 +714,8 @@ local function scene(plot,includeIgnored,pulse)
         local tagged=root:GetAttribute("ItemId") or root:GetAttribute("WallCFrame") or
             root:GetAttribute("RoofStyle") or root:GetAttribute("Category")=="Floors" or
             root:GetAttribute("ItemCategory")=="Floors"
-        if rootName==configured and not table.find(ROOTS,rootName) then rootName="Floors"
+        if rootName==folders.Floors and not table.find(ROOTS,rootName) then rootName="Floors"
+        elseif rootName==folders.Shelves and not table.find(ROOTS,rootName) then rootName="Shelves"
         elseif not table.find(ROOTS,rootName) then
             if key=="storeys" or key=="stories" or key=="levels" or key:match("^level%d+$") or
                 key:match("^storey%d+$") or key:match("^floor%d+$") then
@@ -722,6 +725,8 @@ local function scene(plot,includeIgnored,pulse)
                 rootName="Floors"
             elseif tagged and root:GetAttribute("ItemId") and buildCategory(root,rootName)=="Ceilings" then
                 rootName="Ceilings"
+            elseif tagged and root:GetAttribute("ItemId") and buildCategory(root,rootName)=="Shelves" then
+                rootName="Shelves"
             else continue end
         end
         do
@@ -755,7 +760,10 @@ local function scene(plot,includeIgnored,pulse)
                 end
                 local isModel=m:IsA("Model")
                 local isPart=m:IsA("BasePart")
-                if not isModel and not isPart and (m.Name=="Floors" or m.Name=="Ceilings") then folder=m.Name end
+                if not isModel and not isPart then
+                    if m.Name=="Floors" or m.Name=="Ceilings" then folder=m.Name
+                    elseif m.Name=="Shelves" or m.Name==folders.Shelves then folder="Shelves" end
+                end
                 if isModel or isPart then
                     local wallCf=m:GetAttribute("WallCFrame")
                     local wallLen=m:GetAttribute("WallLength")
@@ -2257,6 +2265,99 @@ local function halfExtent(cf,size)
     return (cf.RightVector:Abs()*size.X+cf.UpVector:Abs()*size.Y+
         cf.LookVector:Abs()*size.Z)*.5
 end
+function repair.isPodium(p)
+    return p.kind=="Item" and p.category=="Shelves" and tostring(p.id)=="114"
+        and p.name=="Wooden Large Floor Podium" and not p.deck and not p.grouped and validSize(p.size)
+end
+-- A podium's visible box can be offset from the editor pivot. Use that
+-- box only to rank crowded spots. The request still uses the saved pivot.
+function repair.crowding(p,boxes)
+    local cf=unpackCf(p.cf)*(unpackCf(p.boundsOffset) or CFrame.identity)
+    local half=halfExtent(cf,Vector3.new(tonumber(p.size[1]),tonumber(p.size[2]),tonumber(p.size[3])))
+    local overlaps,area,nearest=0,0,nil
+    for _,box in ipairs(boxes) do
+        local d=(box.center-cf.Position):Abs()
+        local span=half+box.half
+        if d.Y<span.Y-.02 and d.X<span.X-.02 and d.Z<span.Z-.02 then
+            overlaps+=1
+            area+=(span.X-d.X)*(span.Z-d.Z)
+            nearest=nearest or (tostring(box.row.category).." "..tostring(box.row.id))
+        end
+    end
+    return overlaps,math.round(area*1000),nearest
+end
+function repair.podiumGroups(bp,state,origin)
+    local levels,groups,indexed={},{},{}
+    if #bp.parts-state.count>64 then return groups,indexed end
+    for i,p in ipairs(bp.parts) do
+        local issue=state.issues[i]
+        if not issue or issue.kind~="missing" or (issue.attempts or 0)<3 or not repair.isPodium(p) then continue end
+        local lv,y=levelOf(p),unpackCf(p.cf).Y
+        local set=levels[lv]
+        if not set then set={low=y,high=y};levels[lv]=set end
+        set.low,set.high=math.min(set.low,y),math.max(set.high,y)
+        table.insert(set,{i=i,y=y,attempts=issue.attempts})
+    end
+    if not next(levels) then return groups,indexed end
+    local boxes={}
+    for _,row in ipairs(state.physical) do
+        if row.kind~="Floor" then
+            local box=origin:ToObjectSpace(row.boundsCf)
+            boxes[#boxes+1]={row=row,center=box.Position,half=halfExtent(box,row.size)}
+        end
+    end
+    for lv=0,4 do
+        local set=levels[lv]
+        if not set then continue end
+        -- Split only two distinct, tight clusters. Tiny capture errors
+        -- and scattered elevations cannot produce extra requests.
+        local split=set.high-set.low>=.035
+        for _,row in ipairs(set) do
+            if math.min(row.y-set.low,set.high-row.y)>.01 then split=false;break end
+        end
+        local byHeight={}
+        for _,row in ipairs(set) do
+            local height=split and set.high-row.y<=.01 and set.high or set.low
+            local group=byHeight[height]
+            if not group then
+                group={level=lv,height=height}
+                byHeight[height]=group
+                table.insert(groups,group)
+            end
+            row.overlaps,row.area,row.neighbor=repair.crowding(bp.parts[row.i],boxes)
+            indexed[row.i]=group
+            table.insert(group,row)
+        end
+    end
+    for _,group in ipairs(groups) do
+        table.sort(group,function(a,b)
+            if a.attempts~=b.attempts then return a.attempts<b.attempts end
+            if a.overlaps~=b.overlaps then return a.overlaps<b.overlaps end
+            if a.area~=b.area then return a.area<b.area end
+            return a.i<b.i
+        end)
+        local first=group[1]
+        log(string.format("F%d podiums | %d missing | first #%d at Y %.4f | %d overlapping boxes%s",
+            group.level+1,#group,first.i,first.y,first.overlaps,first.neighbor and (" including "..first.neighbor) or ""))
+    end
+    return groups,indexed
+end
+function repair.podiumReport(bp,state)
+    local saved,matched,visible=0,0,0
+    for i,p in ipairs(bp.parts) do
+        if repair.isPodium(p) then
+            saved+=1
+            if state.matched[i] then matched+=1 end
+        end
+    end
+    if saved==0 then return end
+    for _,row in ipairs(state.physical) do
+        if row.category=="Shelves" and row.id=="114" then visible+=1 end
+    end
+    log(string.format("Wooden Large Floor Podium | %d/%d saved spots verified | %d Shelves 114 visible on plot",
+        matched,saved,visible))
+    return saved-matched
+end
 local function stageSpot(plot,origin,p,physical,bp)
     if not movable(p) or not canPlace(p) then return nil end
     local level=tonumber(p.lv) or 0
@@ -2786,7 +2887,7 @@ local function showTargets(own,origin,bp,state)
     for i,p in ipairs(bp.parts) do
         local issue=state.issues[i]
         if not issue then continue end
-        if remaining>12 and (p.category~="Shelves" or #targetMarks>=12) then continue end
+        if remaining>12 and (p.category~="Shelves" or #targetMarks>=(repair.isPodium(p) and 24 or 12)) then continue end
         if issue.kind~="missing" and not issue.unassigned and
             not (issue.kind=="blocked" and openingCategory(p.category)) then continue end
         local cf=unpackCf(p.cf)
@@ -2819,6 +2920,42 @@ local function moveNote(profile,bp,state)
     end
     return "Move sample verified. "..snapped.." grid offsets."
 end
+function repair.highlight(own,row,color)
+    if not row or #panelMarks>=12 or not row.object:IsDescendantOf(own) then return false end
+    local ok,highlight=pcall(make,"Highlight",{Name="PlotStudioPanel"..(#panelMarks+1),Adornee=row.object,
+        FillColor=color,FillTransparency=.7,OutlineColor=color,
+        OutlineTransparency=0,DepthMode=Enum.HighlightDepthMode.AlwaysOnTop},workspace)
+    if ok then table.insert(panelMarks,highlight) end
+    return ok
+end
+-- A low, old barrel can be many studs below its target yet still occupy
+-- that footprint. Point out one conflict. Never remove or overbuild it.
+function repair.guideRoof(bp,own,origin,state)
+    for i,p in ipairs(bp.parts) do
+        local issue=state.issues[i]
+        if p.kind~="Roof" or p.style~="Barrel" or not issue or issue.kind~="off" or not issue.row then continue end
+        local row,plan=issue.row,roofPlan(p)
+        local actual=origin:ToObjectSpace(row.cf)
+        local wanted=unpackCf(p.cf)
+        if not plan or not wanted or not row.guid or state.ids[row.guid]~=1 or
+            (row.lv and row.lv~=levelOf(p)) or
+            (actual.X-wanted.X)^2+(actual.Z-wanted.Z)^2>1.5^2 or
+            not repair.highlight(own,row,COLORS.red) then continue end
+        marksExpire=os.clock()+30
+        repair.guide={index=i,bp=bp,plot=own,origin=origin,guid=row.guid,matched=state.matched}
+        local label="Roof #"..i.." | F"..(levelOf(p)+1)
+        local live=roofSettings(row.object)
+        log(label.." | red for 30s | "..roofDescription(plan))
+        log(label.." | existing height "..tostring(live.RoofHeight).." overhang "..tostring(live.RoofOverhang)..
+            " rotation "..tostring(live.RoofRotation).." | "..tostring(issue.reason).." differs")
+        log("Review just this red roof in the editor. If you clear it yourself, retest before confirming a replacement.")
+        roofButton.Text="CHECK #"..i
+        detail.Text=string.format("Saved H %.4g  |  Overhang %.4g  |  Rotation %g  |  COPY LOG",plan.height,plan.overhang,plan.rotation)
+        inform(label.." is red. No change made.",true)
+        return true
+    end
+    return false
+end
 local function checkSpots()
     if busy then inform("Stop the active transfer first",true);return end
     disarm()
@@ -2832,6 +2969,8 @@ local function checkSpots()
     showFloors(bp,state)
     log("CHECK SPOTS | "..own.Name.." | "..tostring(bp.name).." | plot-local coordinates")
     local c=issueSummary(bp,state.issues,origin,state.separated)
+    repair.podiumReport(bp,state)
+    repair.podiumGroups(bp,state,origin)
     local profile,reason=getProfile()
     local held=c.ambiguous+c.pending+c.unsupported+c.blocked+c.partial
     detail.Text=profile and "Move sample verified. See COPY LOG for details." or
@@ -2845,11 +2984,7 @@ local function checkSpots()
     if sameDestination(own,origin) then
         local marked={}
         local function mark(row,color)
-            if not row or marked[row.object] or #panelMarks>=12 or not row.object:IsDescendantOf(own) then return end
-            local ok,highlight=pcall(make,"Highlight",{Name="PlotStudioPanel"..(#panelMarks+1),Adornee=row.object,
-                FillColor=color,FillTransparency=.7,OutlineColor=color,
-                OutlineTransparency=0,DepthMode=Enum.HighlightDepthMode.AlwaysOnTop},workspace)
-            if ok then marked[row.object]=true;table.insert(panelMarks,highlight) end
+            if row and not marked[row.object] and repair.highlight(own,row,color) then marked[row.object]=true end
         end
         for i,issue in pairs(state.issues) do
             if bp.parts[i].kind=="Roof" and issue.kind=="off" then mark(issue.row,COLORS.red) end
@@ -3194,7 +3329,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             end
         end
     end
-    local function unknownArrival(p)
+    local function unknownArrival(p,includePrior)
         -- The floor scan has already checked this exact footprint. A different
         -- slab elsewhere with the same catalog ID is not an arrival here.
         if p.kind=="Floor" then return false end
@@ -3203,7 +3338,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         local used={}
         for _,obj in pairs(state.links) do used[obj]=true end
         for _,row in ipairs(state.physical) do
-            if not used[row.object] and fromThisRun(row) and sameType(p,row) then return true end
+            if not used[row.object] and (includePrior or fromThisRun(row)) and sameType(p,row) then return true,row end
         end
         return false
     end
@@ -3221,10 +3356,12 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     -- If several shelves or curved roofs have failed repeatedly, try the
     -- least-attempted spot first. Only release the others after a fresh
     -- scan proves that one worked. This never applies to deck pieces.
+    local podiumGroups,podiumFor={},{}
+    if onlyLevel==nil then podiumGroups,podiumFor=repair.podiumGroups(bp,baseline,origin) end
     local probes,probeFor={},{}
     for i,p in ipairs(bp.parts) do
         local issue=baseline.issues[i]
-        if not issue or issue.kind~="missing" or (issue.attempts or 0)<3 then continue end
+        if podiumFor[i] or not issue or issue.kind~="missing" or (issue.attempts or 0)<3 then continue end
         if not ((p.kind=="Item" and p.category=="Shelves" and not p.deck) or
             (p.kind=="Roof" and p.style=="Barrel")) then continue end
         if roofIndex then continue end
@@ -3241,6 +3378,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     local function directPhase(pass,phase)
         local targets={}
         for _,i in ipairs(phase) do
+            if podiumFor[i] then continue end
             local issue=state.issues[i]
             local probe=probeFor[i]
             if probe then
@@ -3389,6 +3527,61 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         end
         return false
     end
+    -- Independent first attempts for distinct podium heights. A missing
+    -- result pauses only its own group. An unclaimed arrival pauses both.
+    local function retryPodiums(pass)
+        for _,group in ipairs(podiumGroups) do
+            if not active() then return end
+            if not levelReady(group.level) then continue end
+            if pass==2 and not state.matched[group[1].i] then
+                log(string.format("Podium #%d unconfirmed at Y %.4f | %d others held at this height",
+                    group[1].i,group[1].y,#group-1))
+                continue
+            end
+            local first,last=pass==1 and 1 or 2,pass==1 and 1 or #group
+            for j=first,last do
+                local entry=group[j]
+                local i=entry.i
+                local p=bp.parts[i]
+                if attempted[i] or state.matched[i] then continue end
+                if not scan() then return end
+                if state.matched[i] then continue end
+                local issue=state.issues[i]
+                if not issue or issue.kind~="missing" then break end
+                local extra,row=unknownArrival(p,true)
+                if extra then
+                    log("Podium requests paused. Unmatched item "..tostring(row.id).." at "..
+                        tostring(origin:ToObjectSpace(row.cf).Position)..". Review before reordering.")
+                    return
+                end
+                inform(string.format("Checking podium #%d | F%d | Y %.4f",i,group.level+1,entry.y))
+                local pivot=unpackCf(p.cf)
+                log(string.format("Podium #%d | saved pivot %.3f, %.4f, %.3f | %d prior attempts | %d overlapping boxes",
+                    i,pivot.X,pivot.Y,pivot.Z,entry.attempts,entry.overlaps))
+                if not place(i) then return end
+                checkpoint()
+                for _,delay in ipairs({.35,.65,1,1.5}) do
+                    if not active() then return end
+                    task.wait(delay)
+                    if not scan() then return end
+                    if state.matched[i] then break end
+                end
+                checkpoint()
+                local displaced,other=unknownArrival(p,true)
+                if displaced then
+                    log("Podium #"..i.." | unmatched item at "..tostring(origin:ToObjectSpace(other.cf).Position)..
+                        ". Held remaining podiums for review.")
+                    return
+                end
+                if not state.matched[i] then
+                    log("Podium #"..i.." | no verified arrival after 3.5s. Check this spot in the editor.")
+                    if pass==2 then log("Podium #"..i.." did not verify. Held "..(#group-j).." at this height.") end
+                    break
+                end
+                log("Verified podium #"..i.." at saved pivot | "..state.count.."/"..total)
+            end
+        end
+    end
     local function direct(pass)
         for _,phase in ipairs(phases) do
             if not active() then return end
@@ -3398,6 +3591,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                 directPhase(pass,phase)
             end
         end
+        retryPodiums(pass)
     end
     local function fix(i,issue)
         local p,row=bp.parts[i],issue.row
@@ -3596,6 +3790,16 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     local title=cancel and "STOPPED" or (state.count==total and "VERIFIED" or "INCOMPLETE")
     detail.Text=review.blocked>0 and (review.blocked.." blocked. See COPY LOG for reasons.") or
         "Use SYNC FINISHES to check paint and materials on matched pieces."
+    local remainingPodiums=repair.podiumReport(bp,state)
+    if remainingPodiums and remainingPodiums>0 then
+        detail.Text=remainingPodiums.." podiums unresolved. CHECK SPOTS shows targets. See COPY LOG."
+    end
+    for i,issue in pairs(state.issues) do
+        if issue.kind=="off" and bp.parts[i].kind=="Roof" and bp.parts[i].style=="Barrel" then
+            detail.Text="Use TEST ROOF to inspect a barrel. CHECK SPOTS shows missing pieces."
+            break
+        end
+    end
     if review.separate>0 then
         detail.Text=review.separate.." separate ceiling objects remain. CHECK SPOTS marks them in amber."
     end
@@ -3684,13 +3888,30 @@ local function paste(onlyLevel,request)
                 break
             end
         end
-        if not i or next(state.extras) or state.count==0 and #state.physical>0 then
+        if next(state.extras) or state.count==0 and #state.physical>0 then
             disarm()
-            inform(not i and "No missing barrel roof. CHECK SPOTS marks incorrect roofs red." or
-                "Check the destination before testing a roof.",true)
+            inform("Check the destination before testing a roof.",true)
+            return
+        end
+        local guide=repair.guide
+        if guide then
+            local changed=guide.bp~=bp or guide.plot~=own or not sameDestination(own,guide.origin)
+            for j in pairs(guide.matched) do if not state.matched[j] then changed=true;break end end
+            if changed or (i and (i~=guide.index or state.ids[guide.guid])) then
+                disarm()
+                inform("Plot changed outside roof #"..guide.index..". Use CHECK SPOTS.",true)
+                return
+            end
+        end
+        if not i then
+            disarm()
+            if not repair.guideRoof(bp,own,origin,state) then
+                inform("No missing barrel roof. Use CHECK SPOTS to review.",true)
+            end
             return
         end
         local plan=roofPlan(bp.parts[i])
+        if not plan then disarm();inform("Saved roof dimensions unavailable.",true);return end
         local confirmed=armed and armed.onlyLevel=="roof" and armed.bp==bp and armed.plot==own
             and armed.roofIndex==i and sameDestination(own,armed.origin)
         if confirmed then
@@ -3699,6 +3920,7 @@ local function paste(onlyLevel,request)
         disarm()
         if not confirmed then
             armed={onlyLevel="roof",roofIndex=i,bp=bp,plot=own,origin=origin,matched=state.matched}
+            repair.guide=guide
             roofButton.Text="CONFIRM #"..i
             detail.Text=roofDescription(plan)
             log("Roof #"..i.." | "..detail.Text)
@@ -3942,7 +4164,7 @@ roofButton=btn(win,"TEST ROOF",14+bw+9,buttonY+37,bw,35,
     function() requestPaste("roof") end,true)
 if W<460 then pasteButton.TextSize=10;roofButton.TextSize=10 end
 action(3,2,"STOP",function()
-    local preview=armed or deletion or checking
+    local preview=armed or deletion or checking or repair.guide
     cancel=true
     disarm()
     if busy then inform("Stopping after current verification...")

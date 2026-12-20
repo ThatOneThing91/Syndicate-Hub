@@ -178,7 +178,7 @@ mock.rs=mock.new("ReplicatedStorage","ReplicatedStorage",game)
 local config=mock.new("ModuleScript","PlotConfig",mock.new("Folder","Modules",mock.rs))
 local function require(module)
     assert(module==config)
-    return {StoreyHeight=15,GridSteps=mock.gridSteps,CategoryToFolder={Floors=mock.floorFolder},IsStoreyUnlocked=function(player,level)
+    return {StoreyHeight=15,GridSteps=mock.gridSteps,CategoryToFolder={Floors=mock.floorFolder,Shelves=mock.shelfFolder},IsStoreyUnlocked=function(player,level)
         assert(player==mock.player)
         return level~=mock.lockedLevel
     end}
@@ -218,6 +218,7 @@ function mock.clear()
     mock.lockedLevel=nil
     mock.gridSteps=nil
     mock.floorFolder=nil
+    mock.shelfFolder=nil
 end
 
 -- Simulate serialization with independent copies on write and read.
