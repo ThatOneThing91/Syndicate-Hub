@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.8 | Storage Hunters
+  PLOT COPIER V4.9 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.8"
+local VERSION="4.9"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -37,7 +37,7 @@ local current=nil
 local selectedPlot=nil
 local selectedBase=nil
 local library={}
-local armed,pasteButton,deleteButton,deletion,checking
+local armed,pasteButton,deleteButton,deletion,checking,detail
 local floorButtons={}
 local panelMarks,targetMarks,marksExpire={},{},0
 local function clearMarks()
@@ -52,6 +52,7 @@ local function disarm()
         local button=floorButtons[armed.onlyLevel]
         if button then button.Text=armed.label end
     end
+    if checking and checking.paste and detail then detail.Text="" end
     armed,deletion,checking=nil,nil,nil
     if deleteButton then deleteButton.Text="DELETE BASE" end
     if pasteButton then pasteButton.Text="PASTE / REPAIR" end
@@ -120,7 +121,7 @@ end
 txt(top,"PLOT COPIER",16,8,270,29,21,COLORS.ink,true)
 txt(top,"V"..VERSION.."  •  STORAGE HUNTERS  /  SAVED BASES",18,36,430,17,10,COLORS.purple,true)
 local status=txt(win,"Select a plot on the left, then COPY PLOT.",16,H-51,W-32,18,12,COLORS.dim,false)
-local detail=txt(win,"",16,H-31,W-32,15,10,COLORS.dim,false)
+detail=txt(win,"",16,H-31,W-32,15,10,COLORS.dim,false)
 local function inform(message,isError)
     log(message)
     if status and status.Parent then
@@ -322,10 +323,67 @@ local function getSelectedPlot()
         if p.Name==selectedPlot then return p end
     end
 end
+-- A module or storey lookup can yield inside pcall. Never suspend the
+-- placement thread on it. Pending checks apply only to upper levels.
+local configJob
+local function plotConfig()
+    if not configJob then
+        local job={}
+        configJob=job
+        task.spawn(function()
+            local ok,value=pcall(function() return require(RS.Modules.PlotConfig) end)
+            if ok and type(value)=="table" then job.value=value end
+            job.done=true
+        end)
+    end
+    local job=configJob
+    if job.done then configJob=nil end
+    return job.value or {},not job.done
+end
+local accessJobs=setmetatable({},{__mode="k"})
+local function levelChecks(plot,issues,bp)
+    local needs={}
+    for i in pairs(issues) do
+        local p=bp.parts[i]
+        local lv=tonumber(p.lv)
+        if lv and lv>0 then needs[lv]=true end
+        local ceiling=tonumber(p.ceilingStorey)
+        if ceiling and ceiling>0 then needs[ceiling]=true end
+    end
+    local result={}
+    if not next(needs) then return result end
+    local cfg,pending=plotConfig()
+    local jobs=accessJobs[plot] or {}
+    accessJobs[plot]=jobs
+    for lv in pairs(needs) do
+        if pending then
+            result[lv]="access pending"
+        elseif type(cfg.IsStoreyUnlocked)=="function" then
+            local job=jobs[lv]
+            if not job then
+                job={}
+                jobs[lv]=job
+                task.spawn(function()
+                    local ok,allowed=pcall(cfg.IsStoreyUnlocked,player,lv)
+                    if not ok then job.reason="access unavailable"
+                    elseif allowed==false then job.reason="locked" end
+                    job.done=true
+                end)
+            end
+            if job.done then
+                result[lv]=job.reason
+                jobs[lv]=nil
+            else
+                result[lv]="access pending"
+            end
+        end
+    end
+    return result
+end
 local function getStoreyHeight()
     local h=15
     pcall(function()
-        local cfg=require(RS.Modules.PlotConfig)
+        local cfg=plotConfig()
         if type(cfg.StoreyHeight)=="number" then h=cfg.StoreyHeight end
     end)
     return math.clamp(h,6,30)
@@ -616,17 +674,26 @@ end
 local ROOTS={"Structures","Floors","Furniture","Shapes","Decorations","Roofs",
     "Rooves","Outdoor","Shelves","Doors","Windows","Walls","Ceilings",
     "Structural","Lights","Tables","Chairs","Kitchen","Railings","Fences"}
-local function scene(plot,includeIgnored)
+local function scene(plot,includeIgnored,pulse)
     local result,ignored={},0
-    local frame,h=plotFrame(plot),getStoreyHeight()
-    local configured
-    pcall(function()
-        local cfg=require(RS.Modules.PlotConfig)
-        configured=cfg.CategoryToFolder and cfg.CategoryToFolder.Floors
-    end)
+    local roots=plot:GetChildren()
+    -- A bare plot has no inventory roots. Skip configuration and bounds
+    -- entirely. Empty folders are common immediately after claiming a plot.
+    local populated=false
+    for _,root in ipairs(roots) do
+        if root.Name~="Base" and (not root:IsA("Folder") or #root:GetChildren()>0) then
+            populated=true
+            break
+        end
+    end
+    if not populated then return result,ignored end
+    local cfg=plotConfig()
+    local frame,h=plotFrame(plot),math.clamp(tonumber(cfg.StoreyHeight) or 15,6,30)
+    local configured=type(cfg.CategoryToFolder)=="table" and cfg.CategoryToFolder.Floors
     -- Multiple storeys may expose sibling folders with identical names.
     -- Keep the instances instead of looking up only the first by name.
-    for _,root in ipairs(plot:GetChildren()) do
+    local visited=0
+    for _,root in ipairs(roots) do
         local key=root.Name:lower():gsub("[ _%-]","")
         if key=="base" then continue end
         local rootName=root.Name
@@ -652,6 +719,8 @@ local function scene(plot,includeIgnored)
             if rootName=="Shapes" or rootName=="Furniture" or rootName=="Floors" or rootName=="Roofs" or rootName=="Rooves" or
                 rootName=="Structures" or rootName=="Structural" or rootName=="Ceilings" or rootName=="Walls" then
                 for _,child in ipairs(root:GetDescendants()) do
+                    visited+=1
+                    if pulse and visited%256==0 and not pulse("Scanning plot",visited) then return end
                     if (child:IsA("Model") or child:IsA("BasePart")) and
                         (child:GetAttribute("ItemId") or child:GetAttribute("WallCFrame") or
                         child:GetAttribute("RoofStyle") or child:GetAttribute("Category")=="Floors" or
@@ -668,6 +737,10 @@ local function scene(plot,includeIgnored)
                 end
             end
             local function visit(m,inside,folder)
+                visited+=1
+                if pulse and visited%256==0 and not pulse("Reading models",visited) then
+                    error("Check cancelled")
+                end
                 local isModel=m:IsA("Model")
                 local isPart=m:IsA("BasePart")
                 if not isModel and not isPart and (m.Name=="Floors" or m.Name=="Ceilings") then folder=m.Name end
@@ -1808,7 +1881,7 @@ end
 local function editorSteps()
     local steps={}
     pcall(function()
-        local cfg=require(RS.Modules.PlotConfig)
+        local cfg=plotConfig()
         local sizes=cfg.GridSteps or cfg.GRID_STEPS
         if type(sizes)=="table" then
             for _,step in ipairs(sizes) do
@@ -2180,12 +2253,19 @@ end
 -- Event names alone don't describe the editor's move protocol. Only enable
 -- moves when the player's local diagnostic shows a successful placement of
 -- a normal item. Build fresh arguments, never replay a recorded GUID or CFrame.
+local function fileMayExist(path)
+    if type(isfile)~="function" then return true end
+    local ok,exists=pcall(isfile,path)
+    return not ok or exists~=false
+end
 local function moveProfile()
     if not remote("MoveItem") then return nil,"MoveItem unavailable" end
     local reason="Run PlotStudio_Diagnostic, cancel a chair move, then move the same chair and finish the report."
     if type(readfile)~="function" then return nil,"No local diagnostic file access" end
+    local path=folder.."/plotstudio_diagnostic.json"
+    if not fileMayExist(path) then return nil,reason end
     local ok,report=pcall(function()
-        return Http:JSONDecode(readfile(folder.."/plotstudio_diagnostic.json"))
+        return Http:JSONDecode(readfile(path))
     end)
     if not ok or type(report)~="table" or report.schema~="plotstudio-diagnostic-1" or
         report.placeId~=game.PlaceId or not report.player or report.player.userId~=player.UserId or
@@ -2289,7 +2369,7 @@ local function readProgress(bp,plot)
         owner=player.UserId,attempts={},held={},lastMissing={},updated=os.time()}
     local path=progressPath(bp,plot)
     local old=sessionProgress[path]
-    if not old and type(readfile)=="function" then
+    if not old and type(readfile)=="function" and fileMayExist(path) then
         local valid,data=pcall(function()return Http:JSONDecode(readfile(path))end)
         if valid then old=data end
     end
@@ -2462,13 +2542,15 @@ local function panelCount(physical,spot)
     return n,last
 end
 local function snapshot(bp,plot,origin,progress,plan,preview)
-    local physical=scene(plot)
+    local tick=type(preview)=="function" and preview or nil
+    local physical=scene(plot,false,tick)
+    if not physical then return end
+    if tick and not tick("Destination scanned",#physical) then return end
     if not plan and preview and #physical==0 then
         -- Empty previews need deck budgets and lock checks only. Do not
         -- reuse this placeholder for a transfer or a full CHECK SPOTS.
         plan={openings={},supports={},deferred=true}
     end
-    local tick=type(preview)=="function" and preview or nil
     plan=plan or supportPlan(bp,nil,tick)
     if not plan then return end
     local ids,objects={},{}
@@ -2539,13 +2621,11 @@ local function snapshot(bp,plot,origin,progress,plan,preview)
         end
     end
     plan.priorHolds=plan.priorHolds or {}
-    local locked={}
-    pcall(function()
-        local cfg=require(RS.Modules.PlotConfig)
-        if type(cfg.IsStoreyUnlocked)=="function" then
-            for level=1,4 do locked[level]=cfg.IsStoreyUnlocked(player,level)==false end
-        end
-    end)
+    if tick and not tick("Floor access",0) then return end
+    local locked=levelChecks(plot,issues,bp)
+    if preview then
+        for lv,reason in pairs(locked) do log("F"..(lv+1).." | "..reason.." | level held") end
+    end
     for i,issue in pairs(issues) do
         local p=bp.parts[i]
         local level=tonumber(p.lv)
@@ -2561,7 +2641,7 @@ local function snapshot(bp,plot,origin,progress,plan,preview)
             separated[issue.row.object]=nil
         end
         if isCeiling(p) and locked[p.ceilingStorey] then level=p.ceilingStorey end
-        if locked[level] then issues[i]={kind="blocked",reason="F"..(level+1).." locked"} end
+        if locked[level] then issues[i]={kind="blocked",reason="F"..(level+1).." "..locked[level]} end
     end
     local extras={}
     for key,record in pairs(holds) do
@@ -3333,6 +3413,34 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     inform(title.." | "..state.count.."/"..total.." correct | "..moved.." moved | "..
         (total-state.count).." unresolved",cancel or state.count<total)
 end
+-- Keep the preview clock independent of the owner-list refresh. A late
+-- callback belongs to its original request and cannot reset a newer one.
+local function previewStatus(request,stage,message)
+    if not request or checking~=request then return end
+    if request.message~=message then
+        request.idle=0
+        request.message=message
+        request.stage=stage
+        status.Text=message
+        status.TextColor3=COLORS.ink
+        detail.Text=string.format("Step %d/5   |   %ds elapsed   |   STOP cancels",stage,request.seconds)
+        log("Preview "..stage.."/5 | "..message)
+    end
+end
+local function previewClock(request)
+    if not alive or checking~=request then return end
+    request.idle+=1
+    request.seconds+=1
+    if request.idle>=20 then
+        log("Preview stalled at "..tostring(request.message))
+        disarm()
+        inform("Check timed out. No order sent. Tap to retry.",true)
+        detail.Text="Stopped at "..tostring(request.message)
+        return
+    end
+    detail.Text=string.format("Step %d/5   |   %ds elapsed   |   STOP cancels",request.stage,request.seconds)
+    task.delay(1,previewClock,request)
+end
 local function paste(onlyLevel,request)
     if busy then inform("Already transferring. Use STOP if needed.",true);return end
     local bp=chooseBase()
@@ -3340,18 +3448,23 @@ local function paste(onlyLevel,request)
     local own=ownPlot()
     local origin=plotFrame(own)
     if not origin then disarm();inform("Your owned plot is unavailable",true);return end
-    if request then status.Text="Checking "..own.Name.." | Reading saved progress" end
+    previewStatus(request,1,own.Name.." | Reading saved progress")
     local progress,path=readProgress(bp,own)
     if request and checking~=request then return end
-    if request then
-        status.Text="Checking "..own.Name.." | "..#bp.parts.." saved pieces"
-    end
+    previewStatus(request,2,own.Name.." | Scanning destination")
     local last=os.clock()
     local function previewTick(label,i)
         if not alive or checking~=request then return false end
-        if os.clock()-last>=.012 or i%2048==0 then
-            request.updated=os.clock()
-            status.Text=own.Name.." | "..label.." "..i.."/"..#bp.parts
+        if os.clock()-last>=.012 or i%1024==0 or label=="Destination scanned" then
+            local stage,info=3,label.." "..i.."/"..#bp.parts
+            if label=="Scanning plot" or label=="Reading models" then
+                stage,info=2,label.." | "..i.." nodes"
+            elseif label=="Destination scanned" then
+                info=i.." on plot | "..#bp.parts.." saved | Comparing"
+            elseif label=="Floor access" then
+                stage,info=4,"Checking floor access"
+            end
+            previewStatus(request,stage,own.Name.." | "..info)
             task.wait()
             last=os.clock()
         end
@@ -3407,10 +3520,11 @@ local function paste(onlyLevel,request)
     end
     local profile,reason
     if onlyLevel==nil then
-        if request then status.Text=own.Name.." | Checking move settings" end
+        previewStatus(request,5,own.Name.." | Checking move settings")
         profile,reason=getProfile()
     end
     if request and checking~=request then return end
+    previewStatus(request,5,own.Name.." | Preparing confirmation")
     local approved,n={},0
     local tileBudget,tileTotal,ceilingJobs,ceilings={},0,{},0
     for i,issue in pairs(state.issues) do
@@ -3505,13 +3619,24 @@ local function requestPaste(level)
         disarm()
     end
     if deletion or (armed and armed.onlyLevel~=level) then disarm() end
-    local request={paste=true,level=level,updated=os.clock()}
+    local request={paste=true,level=level,seconds=0,idle=0}
     checking=request
-    inform("Checking "..(level and "F"..(level+1) or "all five floors").." on your plot...")
+    previewStatus(request,1,"Checking "..(level and "F"..(level+1) or "your plot").." | Finding destination")
+    if task.delay then task.delay(1,previewClock,request) end
     if level==nil then pasteButton.Text="CHECKING..." end
     task.wait()
     if not alive or checking~=request then return end
-    paste(level,request)
+    local ok,problem=pcall(paste,level,request)
+    if not ok and checking==request then
+        disarm()
+        inform("Check error: "..tostring(problem),true)
+        detail.Text="Stopped at "..tostring(request.message)
+        return
+    end
+    if not ok then
+        log("Ended check: "..tostring(problem))
+        return
+    end
     if checking==request then
         checking=nil
         if level==nil then pasteButton.Text="PASTE / REPAIR" end
@@ -3608,14 +3733,6 @@ task.spawn(function()
     while alive do
         task.wait(1.5)
         if (#panelMarks>0 or #targetMarks>0) and os.clock()>=marksExpire then clearMarks() end
-        -- A suspended file or module read must not leave every button
-        -- waiting indefinitely. A late return cannot confirm this request.
-        if alive and checking and checking.paste and os.clock()-checking.updated>20 then
-            log("Preview stalled at "..status.Text)
-            disarm()
-            inform("Check timed out. No order sent. Tap to retry.",true)
-            detail.Text="COPY LOG shows where the check stopped."
-        end
         if alive and deletion and os.clock()>deletion.untilTime then
             disarm()
             detail.Text="No save was removed."

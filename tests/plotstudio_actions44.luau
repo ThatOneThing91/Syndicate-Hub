@@ -78,13 +78,14 @@ do
     end
     sessionProgress={}
     -- STOP and a failed scan must both leave the next tap as a fresh preview.
-    local read=readfile
+    local read,exists=readfile,isfile
+    isfile=function() return true end
     readfile=function()
         stop()
         error("read cancelled")
     end
     pasteButton.Activated.Fire()
-    readfile=read
+    readfile,isfile=read,exists
     assert(not armed and not checking and status.Text:lower():find("cancel"),status.Text)
     local children=mock.plot.GetChildren
     mock.plot.GetChildren=function() error("test scan failure") end

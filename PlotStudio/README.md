@@ -1,10 +1,12 @@
-# Plot Studio 4.8
+# Plot Studio 4.9
 
 Select a saved base or copy a visible plot. **Check Spots** compares that blueprint with your own plot and makes no edits. Let your plot finish loading first. **Copy Log** lists sample differences in plot-local coordinates. A match requires a distinct object within 0.10 studs and 1° of the saved pose, with the expected dimensions and storey when available. Walls can swap ends, but both ends must line up.
 
 ## Start a large build
 
 Select the saved base and tap **Paste / Repair**. Check the destination plot name. When no build pieces are visible, the preview skips matching against an empty plot. If your plot is still loading, wait for it to appear before confirming. Tap **Confirm Repair** to build. The builder checks supports, ownership and the destination again before ordering.
+
+The preview displays five steps and elapsed seconds. It finds your plot and progress file, scans the destination, compares saved pieces, checks floor access, then prepares confirmation. A slow upper-floor access check holds that level while ground-floor work can proceed. **Copy Log** shows the last preview step and any pending access checks. Use **Paste / Repair** again after access is confirmed to finish held pieces.
 
 You can switch from a pending preview to a single floor by tapping its button. Tap the same floor again to confirm a deck repair. For the full base use **Paste / Repair**. **Stop** cancels a pending check or an active build. If a preview stalls for 20 seconds without progress, the controls reset and **Copy Log** identifies the last step.
 
