@@ -129,6 +129,14 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_podiums412.luau")
         self.assertIn("Podium verification passed", log)
 
+    def test_selling413(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_selling413.luau")
+        self.assertIn("Selling frame checks passed", log)
+
+    def test_plot3_413(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_plot3_413.luau")
+        self.assertIn("Plot3 alignment replay passed", log)
+
     def test_diagnostic_snapshot(self):
         self.run_luau("PlotStudio/PlotStudio_Diagnostic.lua", checks="""
             mock.item("101",CFrame.new(12,1,0),"chair001")

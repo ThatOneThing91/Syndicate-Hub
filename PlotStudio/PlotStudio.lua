@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.12 | Storage Hunters
+  PLOT COPIER V4.13 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.12"
+local VERSION="4.13"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -1041,6 +1041,38 @@ local function roofSettings(object)
     end
     return settings
 end
+function repair.isPodium(p)
+    if p.kind~="Item" or p.category~="Shelves" or tostring(p.id)~="114" or
+        p.deck or p.grouped or not validSize(p.size) then return false end
+    return p.name=="Wooden Large Floor Podium" or p.salePoints~=nil or p.legacyBounds or
+        (p.name~=nil and math.abs(p.size[1]-7.6)<.02 and math.abs(p.size[2]-.6)<.02 and
+            math.abs(p.size[3]-10.05)<.02)
+end
+-- The selling surface is defined by the shelf's attachments. Neither a
+-- bounding-box center nor a catalog-wide offset identifies this surface.
+function repair.salePoints(row)
+    if row.salePoints~=nil then return row.salePoints or nil end
+    local points,seen={},{}
+    for _,att in ipairs(row.object:GetDescendants()) do
+        if not att:IsA("Attachment") or not att.Name:match("^SnapPoint") then continue end
+        local name=att.Name
+        if seen[name] or #points>=32 or typeof(att.WorldCFrame)~="CFrame" then
+            row.salePoints=false
+            row.slotError="ambiguous selling points"
+            return
+        end
+        seen[name]=true
+        local w,d=tonumber(att:GetAttribute("SlotWidth")),tonumber(att:GetAttribute("SlotDepth"))
+        local point={name=name,cf=packCf(row.cf:ToObjectSpace(att.WorldCFrame))}
+        if w and d and w>0 and d>0 and w<=64 and d<=64 then
+            point.width,point.depth=w,d
+        end
+        table.insert(points,point)
+    end
+    table.sort(points,function(a,b) return a.name<b.name end)
+    row.salePoints=#points>0 and points or false
+    return row.salePoints or nil
+end
 local function capture(plot,items,ignored)
     local origin=plotFrame(plot)
     if not origin then return nil,"Could not read this plot's origin" end
@@ -1066,6 +1098,10 @@ local function capture(plot,items,ignored)
             row.boundsOffset=packCf(cf:ToObjectSpace(item.boundsCf))
             row.grouped=item.grouped or nil
             row.deck=item.deck
+            if repair.isPodium(row) then
+                row.salePoints=repair.salePoints(item)
+                row.slotError=item.slotError
+            end
         elseif item.kind=="Wall" then row.length=item.length;row.height=item.height
         elseif item.kind=="Roof" then
             row.style=item.style or "Hip"
@@ -1402,8 +1438,24 @@ local function deleteSelected()
     refresh()
     inform("Deleted saved base "..name..". Your plot is unchanged.")
 end
+-- Remove only round-off from a plot-space quarter-grid coordinate or
+-- cardinal rotation. Keep the exact height, free angles and custom offsets.
+function repair.podiumPose(p)
+    local cf=unpackCf(p.cf)
+    if not cf or p.legacyBounds then return cf end
+    local function clean(n)
+        local v=math.round(n*4)/4
+        return math.abs(v-n)<.0005 and v or n
+    end
+    local facing=cf.Rotation
+    local yaw=math.atan2(-cf.RightVector.Z,cf.RightVector.X)
+    local cardinal=CFrame.Angles(0,math.round(yaw/(math.pi/2))*(math.pi/2),0)
+    if (cardinal.RightVector-cf.RightVector).Magnitude<.0001 and
+        (cardinal.UpVector-cf.UpVector).Magnitude<.0001 then facing=cardinal end
+    return CFrame.new(clean(cf.X),cf.Y,clean(cf.Z))*facing
+end
 local function expectedCf(part,origin)
-    local cf=unpackCf(part.cf)
+    local cf=repair.isPodium(part) and repair.podiumPose(part) or unpackCf(part.cf)
     return cf and origin*cf or nil
 end
 -- A 0.25-stud grid step must never count as the same spot.
@@ -1455,8 +1507,16 @@ local function mismatch(p,desired,row)
     if not sameGeometry(p,row) then return "size" end
     local actual=observedCf(p,row)
     local delta=desired.Position-actual.Position
-    if delta.Magnitude>POSITION_EPS then return "position" end
-    if rotationError(desired,actual,p.kind=="Wall")>ANGLE_EPS then return "rotation" end
+    local podium=repair.isPodium(p)
+    if delta.Magnitude>(podium and .01 or POSITION_EPS) then return "position" end
+    if rotationError(desired,actual,p.kind=="Wall")>(podium and .15 or ANGLE_EPS) then return "rotation" end
+    if podium and not p.legacyBounds and p.boundsOffset then
+        local offset=unpackCf(p.boundsOffset)
+        if not offset then return "invalid podium offset" end
+        local box=desired*offset
+        if (box.Position-row.boundsCf.Position).Magnitude>.01 then return "podium box position" end
+        if rotationError(box,row.boundsCf)>.15 then return "podium box rotation" end
+    end
     if p.deck then
         -- A platform's pivot may match while its supporting surface is off.
         local box=desired*(unpackCf(p.boundsOffset) or CFrame.identity)
@@ -1850,6 +1910,11 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
                 issue.reason=mismatch(p,desired,row)
                 issue.distance=(desired.Position-actual.Position).Magnitude
                 issue.angle=rotationError(desired,actual,p.kind=="Wall")
+                if issue.reason=="podium box position" or issue.reason=="podium box rotation" then
+                    local box=desired*unpackCf(p.boundsOffset)
+                    issue.distance=(box.Position-row.boundsCf.Position).Magnitude
+                    issue.angle=rotationError(box,row.boundsCf)
+                end
                 issue.uniqueGuid=row.guid and byGuid[row.guid]==j
                 if p.kind=="Item" and issue.reason=="position" and issue.angle<=ANGLE_EPS then
                     local goal,got=unpackCf(p.cf),origin:ToObjectSpace(actual)
@@ -2125,7 +2190,9 @@ local function syncFinishes()
     local origin=plot and plotFrame(plot)
     if not origin then inform("Your owned plot is unavailable",true);return end
     local physical=scene(plot)
-    local _,confirmed,links,_,composite=reconcile(bp,origin,physical)
+    local effective,goals,index=repair.salePlan(bp,plot,origin,physical,{})
+    local matched,confirmed,links,issues,composite=reconcile(effective,origin,physical)
+    confirmed-=repair.sales(effective,goals,index,origin,matched,links,issues)
     local colorRemote=remote("ColorItem")
     local materialRemote=remote("MaterialItem")
     log("Finish remotes available: "..finishRemotes())
@@ -2251,7 +2318,8 @@ local freeStanding={Furniture=true,Shelves=true,Decorations=true,Decor=true,
 local function movable(p)
     return p.kind=="Item" and freeStanding[p.category] and not p.grouped and not p.deck
 end
-local function pivotTarget(p,origin,row)
+local function pivotTarget(p,origin,row,goal)
+    if goal and goal.pivot then return goal.pivot end
     local target=expectedCf(p,origin)
     if p.legacyBounds then
         -- Old saves contain the bounding box. MoveItem needs the model pivot.
@@ -2265,9 +2333,259 @@ local function halfExtent(cf,size)
     return (cf.RightVector:Abs()*size.X+cf.UpVector:Abs()*size.Y+
         cf.LookVector:Abs()*size.Z)*.5
 end
-function repair.isPodium(p)
-    return p.kind=="Item" and p.category=="Shelves" and tostring(p.id)=="114"
-        and p.name=="Wooden Large Floor Podium" and not p.deck and not p.grouped and validSize(p.size)
+-- Compare model-relative samples using full rotations. A square has the
+-- same outline after a quarter turn but its selling direction has changed.
+do
+    local function sameFrame(a,b)
+        return (a.Position-b.Position).Magnitude<=.01 and rotationError(a,b)<=.15
+    end
+    local function project(pivot,points)
+        if type(points)~="table" or #points<1 or #points>32 then return end
+        local slots,names={},{}
+        for _,entry in ipairs(points) do
+            if type(entry)~="table" or type(entry.name)~="string" or not entry.name:match("^SnapPoint")
+                or names[entry.name] then return end
+            local offset=unpackCf(entry.cf)
+            if not offset then return end
+            local w,d=entry.width,entry.depth
+            if w~=nil or d~=nil then
+                if type(w)~="number" or type(d)~="number" or not (w>0 and d>0 and w<=64 and d<=64) then return end
+            end
+            names[entry.name]=true
+            slots[#slots+1]={cf=pivot*offset,name=entry.name,width=w,depth=d}
+        end
+        return slots
+    end
+    local function difference(a,b)
+        if not b or #a~=#b then return "selling point count" end
+        for i,slot in ipairs(a) do
+            local other=b[i]
+            if slot.name~=other.name then return "selling point name" end
+            local distance=(slot.cf.Position-other.cf.Position).Magnitude
+            local angle=rotationError(slot.cf,other.cf)
+            if distance>.01 or angle>.15 then
+                return distance>.01 and "selling point position" or "selling point rotation",distance,angle
+            end
+            if slot.width and (not other.width or math.abs(slot.width-other.width)>.01 or
+                math.abs(slot.depth-other.depth)>.01) then return "selling area dimensions" end
+        end
+    end
+    local function alike(a,b)
+        return (a.size-b.size).Magnitude<.02 and sameFrame(a.offset,b.offset) and
+            not difference(a.slots,b.slots) and not difference(b.slots,a.slots)
+    end
+    -- Old files have no selling measurements. Only fit a template when
+    -- multiple live podiums agree in their own local coordinate systems.
+    local function measure(physical)
+        local examples,objects={},{}
+        local choice,votes=nil,0
+        for _,row in ipairs(physical) do
+            if row.kind~="Item" then continue end
+            objects[row.object]=row
+            if row.category~="Shelves" and row.id~="114" then continue end
+            local points=repair.salePoints(row)
+            if not points then continue end
+            row.slots=project(row.cf,points)
+            if row.id~="114" or row.grouped or not row.slots or
+                not sameType({kind="Item",category="Shelves",id="114"},row) then continue end
+            local sample={offset=row.cf:ToObjectSpace(row.boundsCf),size=row.size,
+                points=points,slots=project(CFrame.identity,points),row=row}
+            examples[#examples+1]=sample
+            if votes==0 then choice=sample end
+            votes+=alike(choice,sample) and 1 or -1
+        end
+        local n=0
+        for _,sample in ipairs(examples) do if alike(choice,sample) then n+=1 end end
+        if n<2 or n*2<=#examples then choice=nil end
+        return objects,choice,#examples
+    end
+    -- Flat rectangles intersect only when they overlap on all four axes.
+    -- Edge contact, surface height differences, and housing overhang are
+    -- separate from selling space. Never guess a size from the model box.
+    local function overlap(a,b)
+        local d=a.cf.Position-b.cf.Position
+        if math.abs(d.Y)>.25 then return false end
+        if not a.width or not b.width then return d.X*d.X+d.Z*d.Z<.0001 end
+        if math.abs(a.cf.UpVector.Y)<.9999 or math.abs(b.cf.UpVector.Y)<.9999 then return false end
+        local function radius(s,axis)
+            return (math.abs(s.cf.RightVector:Dot(axis))*s.width+math.abs(s.cf.LookVector:Dot(axis))*s.depth)*.5
+        end
+        for _,axis in ipairs({a.cf.RightVector,a.cf.LookVector,b.cf.RightVector,b.cf.LookVector}) do
+            if math.abs(d:Dot(axis))>=radius(a,axis)+radius(b,axis)-.01 then return false end
+        end
+        return true
+    end
+    -- Only compare nearby slots, even when a full plot is being restored.
+    local function add(index,slots,owner)
+        for _,s in ipairs(slots or {}) do
+            local r=s.width and (s.width+s.depth)*.5 or .01
+            for x=math.floor((s.cf.X-r)/16),math.floor((s.cf.X+r)/16) do
+                for z=math.floor((s.cf.Z-r)/16),math.floor((s.cf.Z+r)/16) do
+                    local key=x.."/"..z
+                    local list=index[key] or {}
+                    index[key]=list
+                    list[#list+1]={slot=s,owner=owner}
+                end
+            end
+        end
+    end
+    local function conflict(index,slots,exclude,level)
+        for _,s in ipairs(slots or {}) do
+            local r=s.width and (s.width+s.depth)*.5 or .01
+            for x=math.floor((s.cf.X-r)/16),math.floor((s.cf.X+r)/16) do
+                for z=math.floor((s.cf.Z-r)/16),math.floor((s.cf.Z+r)/16) do
+                    for _,entry in ipairs(index[x.."/"..z] or {}) do
+                        local other=entry.owner
+                        if other~=exclude and (not other.lv or other.lv==level) and overlap(s,entry.slot) then
+                            return other
+                        end
+                    end
+                end
+            end
+        end
+    end
+    -- If the original plot is still visible, use only the same saved
+    -- object at the same local pose. Never substitute a different plot's
+    -- contents, resave the blueprint, or rescan the source on every batch.
+    local function originalPoints(bp,plot,targets)
+        local result={}
+        if not bp.creator or bp.creator=="Unknown" then return result end
+        local wanted={}
+        for i in pairs(targets) do
+            local p=bp.parts[i]
+            if not p.salePoints and p.finishGuid and not p.legacyBounds then wanted[tostring(p.finishGuid)]=i end
+        end
+        if not next(wanted) then return result end
+        for _,other in ipairs(plots()) do
+            if other==plot then continue end
+            local owner=ownerInfo(other)
+            local origin=plotFrame(other)
+            if not owner or owner.Name~=bp.creator or not origin then continue end
+            local seen={}
+            for _,row in ipairs(scene(other,false)) do
+                local i=wanted[row.guid]
+                if not i then continue end
+                local p=bp.parts[i]
+                local cf=expectedCf(p,origin)
+                if seen[i] then result[i]=nil
+                elseif cf and not mismatch(p,cf,row) then result[i]=repair.salePoints(row) end
+                seen[i]=true
+            end
+            break
+        end
+        return result
+    end
+    function repair.salePlan(bp,plot,origin,physical,plan)
+        local targets,live,reserved={},{},{}
+        for i,p in ipairs(bp.parts) do
+            if repair.isPodium(p) and unpackCf(p.cf) then
+                targets[i]={i=i,lv=levelOf(p),pivot=expectedCf(p,origin)}
+            end
+        end
+        if not next(targets) then return bp,targets end
+        plan.sourceSlots=plan.sourceSlots or originalPoints(bp,plot,targets)
+        local objects,sample,n=measure(physical)
+        for _,row in pairs(objects) do if row.slots then add(live,row.slots,row) end end
+        local effective=bp
+        for i,goal in pairs(targets) do
+            local p=bp.parts[i]
+            local offset=unpackCf(p.boundsOffset)
+            local compatible=sample and sameGeometry(p,sample.row)
+            if p.slotError or (p.boundsOffset and not offset) then
+                goal.error="invalid podium reference"
+            elseif p.legacyBounds then
+                -- Very old files saved the center of the housing as cf.
+                if compatible then goal.pivot=goal.pivot*sample.offset:Inverse()
+                else goal.error="box-only save needs a measured pivot" end
+            end
+            local points=p.salePoints or plan.sourceSlots[i]
+            if points then
+                goal.source=p.salePoints and "saved" or "original"
+            elseif compatible and (p.legacyBounds or offset and sameFrame(offset,sample.offset)) then
+                points=sample.points
+                goal.source="inferred"
+            elseif n>=2 and not sample then
+                goal.error="inconsistent selling points"
+            elseif compatible and offset then
+                goal.error="podium reference changed"
+            end
+            if points then
+                goal.slots=project(goal.pivot,points)
+                if not goal.slots then goal.error="invalid selling point data" end
+            end
+            -- If the model's pivot convention changed, solve for the pivot
+            -- that reproduces BOTH the original housing and every slot.
+            -- Never rotate a shelf on the evidence of a square outline alone.
+            if compatible and goal.slots and not goal.error and not p.legacyBounds then
+                local candidate=goal.slots[1].cf*sample.slots[1].cf:Inverse()
+                if difference(goal.slots,project(candidate,sample.points)) or
+                    (offset and not sameFrame(goal.pivot*offset,candidate*sample.offset)) then
+                    goal.incompatible=true
+                elseif not sameFrame(candidate,goal.pivot) then
+                    if not offset then goal.incompatible=true
+                    else
+                        if effective==bp then
+                            effective=table.clone(bp)
+                            effective.parts=table.clone(bp.parts)
+                        end
+                        local adjusted=table.clone(p)
+                        adjusted.cf=packCf(origin:ToObjectSpace(candidate))
+                        adjusted.boundsOffset=packCf(sample.offset)
+                        effective.parts[i]=adjusted
+                        goal.pivot,goal.adjusted=expectedCf(adjusted,origin),true
+                    end
+                end
+            end
+            add(reserved,goal.slots,goal)
+        end
+        return effective,targets,{live=live,reserved=reserved,objects=objects}
+    end
+    function repair.sales(bp,targets,index,origin,matched,links,issues)
+        if not index then return 0 end
+        local removed=0
+        for i,goal in pairs(targets) do
+            local issue=issues[i]
+            local row=index.objects[links[i]] or issue and issue.row
+            goal.row=row
+            if matched[i] and goal.slots then
+                local why,dist,angle=difference(goal.slots,row and row.slots)
+                if why then
+                    removed+=1
+                    matched[i],links[i]=nil,nil
+                    issues[i]={kind="off",row=row,reason=why,distance=dist or 0,angle=angle or 0}
+                end
+            end
+            if row and row.slotError then goal.error=row.slotError end
+            issue=issues[i]
+            if issue and issue.kind~="missing" and issue.kind~="off" then continue end
+            if issue and issue.kind=="missing" and goal.incompatible then
+                goal.error="live podium shape and selling points disagree with save"
+            elseif issue and issue.kind=="off" and row and
+                (issue.reason=="position" or issue.reason=="rotation") then
+                issue.podiumPivot=origin:ToObjectSpace(goal.pivot)
+                local offset=unpackCf(bp.parts[i].boundsOffset)
+                if offset and not sameFrame(offset,row.cf:ToObjectSpace(row.boundsCf)) then
+                    goal.error="move would misalign podium housing"
+                elseif goal.slots and difference(goal.slots,project(goal.pivot,row.salePoints)) then
+                    goal.error="move would misalign selling points"
+                end
+            end
+            local other=conflict(index.live,goal.slots or (matched[i] and row and row.slots),row,goal.lv)
+            local planned=not matched[i] and conflict(index.reserved,goal.slots,goal,goal.lv)
+            local why=goal.error
+            if other then
+                why="selling area overlaps live shelf "..tostring(other.id).." at "..tostring(origin:ToObjectSpace(other.cf).Position)
+            elseif planned then why="selling area overlaps target #"..planned.i end
+            if why then
+                if matched[i] then
+                    matched[i],links[i]=nil,nil
+                    removed+=1
+                end
+                issues[i]={kind="blocked",reason=why,blocker=other,podium=true}
+            end
+        end
+        return removed
+    end
 end
 -- A podium's visible box can be offset from the editor pivot. Use that
 -- box only to rank crowded spots. The request still uses the saved pivot.
@@ -2337,25 +2655,38 @@ function repair.podiumGroups(bp,state,origin)
             return a.i<b.i
         end)
         local first=group[1]
-        log(string.format("F%d podiums | %d missing | first #%d at Y %.4f | %d overlapping boxes%s",
+        log(string.format("F%d podiums | %d missing | first #%d at Y %.4f | %d nearby model boxes%s",
             group.level+1,#group,first.i,first.y,first.overlaps,first.neighbor and (" including "..first.neighbor) or ""))
     end
     return groups,indexed
 end
 function repair.podiumReport(bp,state)
     local saved,matched,visible=0,0,0
+    local sources={saved=0,original=0,inferred=0}
+    local verified,measured=0,0
     for i,p in ipairs(bp.parts) do
         if repair.isPodium(p) then
             saved+=1
             if state.matched[i] then matched+=1 end
+            local goal=state.goals[i]
+            if goal and goal.slots then
+                sources[goal.source]+=1
+                if state.matched[i] then verified+=1 end
+                local full=true
+                for _,s in ipairs(goal.slots) do if not s.width then full=false end end
+                if full then measured+=1 end
+            end
         end
     end
     if saved==0 then return end
     for _,row in ipairs(state.physical) do
         if row.category=="Shelves" and row.id=="114" then visible+=1 end
     end
-    log(string.format("Wooden Large Floor Podium | %d/%d saved spots verified | %d Shelves 114 visible on plot",
-        matched,saved,visible))
+    log(string.format("Wooden Large Floor Podium | %d/%d matched | %d visible | %d selling poses checked and matched",
+        matched,saved,visible,verified))
+    log(string.format("Selling targets | %d saved | %d from original plot | %d inferred | %d model only | %d with dimensions",
+        sources.saved,sources.original,sources.inferred,saved-sources.saved-sources.original-sources.inferred,measured))
+    if measured<saved then log("Small cyan markers show centers only. Missing slot sizes cannot establish clearance.") end
     return saved-matched
 end
 local function stageSpot(plot,origin,p,physical,bp)
@@ -2684,6 +3015,9 @@ local function issueSummary(bp,issues,origin,separated)
                     " "..tostring(p.id or p.style or "").." F"..(levelOf(p)+1)..
                     " "..issue.kind.." | target "..tostring(desired and desired.Position)
                 if issue.kind=="blocked" then description=description.." | "..issue.reason end
+                if desired and repair.isPodium(p) then
+                    description..=string.format(" | pivot yaw %.2f deg",math.deg(math.atan2(-desired.RightVector.Z,desired.RightVector.X)))
+                end
                 if issue.kind=="missing" and p.kind=="Item" then
                     if type(p.name)=="string" and p.name~="Item" then
                         description..=" | model "..p.name:gsub("%c"," "):sub(1,45)
@@ -2815,8 +3149,10 @@ local function snapshot(bp,plot,origin,progress,plan,preview)
             elseif nearby==0 then empty[i]=true end
         end
     end
-    local matched,count,links,issues,_,separated=reconcile(bp,origin,physical,holds,plan,tick)
+    local effective,goals,index=repair.salePlan(bp,plot,origin,physical,plan)
+    local matched,count,links,issues,_,separated=reconcile(effective,origin,physical,holds,plan,tick)
     if not matched then return end
+    count-=repair.sales(effective,goals,index,origin,matched,links,issues)
     local attempts=progress.attempts or {}
     -- Before retrying a previously ordered item, look for an unclaimed copy
     -- beyond the normal two-stud search. Do not guess its identity or buy
@@ -2826,6 +3162,9 @@ local function snapshot(bp,plot,origin,progress,plan,preview)
         plan.priorHolds={}
         local used,unused={},{}
         for _,obj in pairs(links) do used[obj]=true end
+        for _,goal in pairs(goals) do
+            if goal.row then used[goal.row.object]=true end
+        end
         for _,issue in pairs(issues) do
             if issue.row then used[issue.row.object]=true end
         end
@@ -2873,11 +3212,38 @@ local function snapshot(bp,plot,origin,progress,plan,preview)
         if links[i] and record.guid and ids[record.guid] and
             links[i]:GetAttribute("GUID")~=record.guid then extras[i]=true end
     end
-    return {physical=physical,matched=matched,count=count,links=links,issues=issues,
+    return {physical=physical,matched=matched,count=count,links=links,issues=issues,goals=goals,
         ids=ids,objects=objects,empty=empty,extras=extras,plan=plan,separated=separated}
 end
 -- A local box is only a visual aid. It has no collision or inventory ID.
 -- Limit previews to the tail of a repair, never a whole fresh blueprint.
+function repair.poseText(cf)
+    return string.format("%.3f, %.4f, %.3f | yaw %.2f deg",cf.X,cf.Y,cf.Z,
+        math.deg(math.atan2(-cf.RightVector.Z,cf.RightVector.X)))
+end
+-- One entry per target. Sub-marks are destroyed with their parent.
+function repair.showSale(i,goal,floor,origin)
+    local root
+    for j,s in ipairs(goal.slots or {{cf=goal.pivot}}) do
+        local width,depth=s.width or .55,s.depth or .55
+        local localPose=floor.CFrame:ToObjectSpace(s.cf)
+        local ok,mark=pcall(make,"BoxHandleAdornment",{Name="PlotStudioTarget"..i,Adornee=floor,
+            CFrame=localPose,Size=Vector3.new(width,.075,depth),Color3=Color3.fromRGB(66,220,255),
+            Transparency=s.width and .65 or .12,AlwaysOnTop=true,ZIndex=1},root or workspace)
+        if not ok then continue end
+        if not root then root=mark;table.insert(targetMarks,mark) end
+        -- A bright bar traces the attachment's own local -Z direction.
+        local length=s.width and math.min(1.5,depth*.45) or 1
+        pcall(make,"BoxHandleAdornment",{Name="Facing",Adornee=floor,
+            CFrame=localPose*CFrame.new(0,.055,-length*.5),Size=Vector3.new(.14,.09,length),
+            Color3=Color3.fromRGB(236,254,255),Transparency=.05,AlwaysOnTop=true,ZIndex=2},mark)
+        if j==1 then
+            local size=s.width and string.format(" | %.2f x %.2f",width,depth) or " | center only"
+            log("Cyan #"..i.." | "..(goal.source or "model pivot").." | "..
+                repair.poseText(origin:ToObjectSpace(s.cf))..size)
+        end
+    end
+end
 local function showTargets(own,origin,bp,state)
     local remaining=#bp.parts-state.count
     if remaining>64 then return end
@@ -2888,6 +3254,11 @@ local function showTargets(own,origin,bp,state)
         local issue=state.issues[i]
         if not issue then continue end
         if remaining>12 and (p.category~="Shelves" or #targetMarks>=(repair.isPodium(p) and 24 or 12)) then continue end
+        local goal=state.goals[i]
+        if goal and (issue.kind=="missing" or issue.kind=="off" or issue.podium or issue.unassigned) then
+            repair.showSale(i,goal,floor,origin)
+            continue
+        end
         if issue.kind~="missing" and not issue.unassigned and
             not (issue.kind=="blocked" and openingCategory(p.category)) then continue end
         local cf=unpackCf(p.cf)
@@ -2988,6 +3359,13 @@ local function checkSpots()
         end
         for i,issue in pairs(state.issues) do
             if bp.parts[i].kind=="Roof" and issue.kind=="off" then mark(issue.row,COLORS.red) end
+            local goal=state.goals[i]
+            if goal and (issue.kind=="off" or issue.podium) then
+                mark(issue.blocker,COLORS.red)
+                mark(goal.row,COLORS.red)
+                local slot=goal.row and goal.row.slots and goal.row.slots[1]
+                if slot then log("Live selling point #"..i.." | "..repair.poseText(origin:ToObjectSpace(slot.cf))) end
+            end
             if isCeiling(bp.parts[i]) then
                 mark(issue.blocker,COLORS.red)
                 if issue.kind=="off" then mark(issue.row,COLORS.red) end
@@ -3038,8 +3416,8 @@ local function canMove(p,issue,profile)
         end
     end
     if profile and profile.grid and not p.legacyBounds then
-        local _,miss=bestGrid(unpackCf(p.cf),profile.step,profile.steps)
-        if miss>POSITION_EPS then return false end
+        local _,miss=bestGrid(issue.podiumPivot or unpackCf(p.cf),profile.step,profile.steps)
+        if miss>(repair.isPodium(p) and .01 or POSITION_EPS) then return false end
     end
     return (issue.reason=="position" or issue.reason=="rotation") and
         row.category==p.category and not row.grouped and row.object:GetAttribute("GUID")==row.guid
@@ -3239,7 +3617,22 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             log("Held opening #"..i..". The destination wall changed.")
             return false
         end
-        local ok,sentOK,reason=pcall(placeOne,tile or bp.parts[i],origin,tonumber(bp.storeyHeight) or 15,spot,wall,steps)
+        local goal=state.goals[i]
+        if goal then
+            local original=baseline.goals[i]
+            if spot or not state.issues[i] or state.issues[i].kind~="missing" then return false end
+            if not original or not baseline.issues[i] or baseline.issues[i].kind~="missing" or
+                (original.pivot.Position-goal.pivot.Position).Magnitude>.01 or
+                rotationError(original.pivot,goal.pivot)>.15 or (original.slots and not goal.slots) then
+                log("Held podium #"..i..". Selling target changed. Preview again.")
+                return false
+            end
+        end
+        if goal and goal.adjusted then
+            log("Aligned podium #"..i.." to saved selling points and housing | pivot "..repair.poseText(origin:ToObjectSpace(goal.pivot)))
+        end
+        local pose=spot or (goal and goal.pivot)
+        local ok,sentOK,reason=pcall(placeOne,tile or bp.parts[i],origin,tonumber(bp.storeyHeight) or 15,pose,wall,steps)
         progress.attempts[key]=(tonumber(progress.attempts[key]) or 0)+1
         if not ok or not sentOK then
             log("Placement #"..i.." failed: "..tostring(ok and reason or sentOK))
@@ -3337,6 +3730,11 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         -- original placement. Don't pay for another while that is unresolved.
         local used={}
         for _,obj in pairs(state.links) do used[obj]=true end
+        if includePrior then
+            for _,goal in pairs(state.goals) do
+                if goal.row and baseline.objects[goal.row.object] then used[goal.row.object]=true end
+            end
+        end
         for _,row in ipairs(state.physical) do
             if not used[row.object] and (includePrior or fromThisRun(row)) and sameType(p,row) then return true,row end
         end
@@ -3378,7 +3776,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     local function directPhase(pass,phase)
         local targets={}
         for _,i in ipairs(phase) do
-            if podiumFor[i] then continue end
+            if podiumFor[i] or (state.goals[i] and attempted[i]) then continue end
             local issue=state.issues[i]
             local probe=probeFor[i]
             if probe then
@@ -3555,9 +3953,9 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                     return
                 end
                 inform(string.format("Checking podium #%d | F%d | Y %.4f",i,group.level+1,entry.y))
-                local pivot=unpackCf(p.cf)
-                log(string.format("Podium #%d | saved pivot %.3f, %.4f, %.3f | %d prior attempts | %d overlapping boxes",
-                    i,pivot.X,pivot.Y,pivot.Z,entry.attempts,entry.overlaps))
+                local goal=state.goals[i]
+                log("Podium #"..i.." | pivot "..repair.poseText(origin:ToObjectSpace(goal.pivot))..
+                    " | "..(goal.source or "model only").." | "..entry.attempts.." prior attempts")
                 if not place(i) then return end
                 checkpoint()
                 for _,delay in ipairs({.35,.65,1,1.5}) do
@@ -3603,7 +4001,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         end
         hold(i,guid)
         if not active() then return false end
-        local target=pivotTarget(p,origin,row)
+        local target=pivotTarget(p,origin,row,state.goals[i])
         local step=profile.grid and bestGrid(origin:ToObjectSpace(target),profile.step,steps)
         local ok,err=pcall(sendMove,profile,guid,target,tonumber(p.lv) or 0,step)
         if ok then
@@ -3736,7 +4134,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             for _,i in ipairs(order) do
                 if not active() then break end
                 local issue=state.issues[i]
-                if issue and issue.kind=="missing" and attempted[i] and movable(bp.parts[i]) then
+                if issue and issue.kind=="missing" and attempted[i] and movable(bp.parts[i]) and not state.goals[i] then
                     task.wait(.05)
                     if not scan() then break end
                     issue=state.issues[i]
@@ -3984,9 +4382,16 @@ local function paste(onlyLevel,request)
     if request and checking~=request then return end
     previewStatus(request,5,own.Name.." | Preparing confirmation")
     local approved,n={},0
+    local podiumJobs,podiumCount,podiumHeld={},0,0
     local tileBudget,tileTotal,ceilingJobs,ceilings={},0,{},0
     for i,issue in pairs(state.issues) do
         if onlyLevel~=nil and (not isDeck(bp.parts[i]) or levelOf(bp.parts[i])~=onlyLevel) then continue end
+        if state.goals[i] then
+            if issue.kind=="missing" then
+                podiumJobs[i]=state.goals[i].pivot
+                podiumCount+=1
+            elseif issue.kind=="blocked" then podiumHeld+=1 end
+        end
         if isCeiling(bp.parts[i]) and (issue.kind=="missing" or issue.kind=="partial") then
             ceilingJobs[i]=true
             ceilings+=1
@@ -4012,11 +4417,18 @@ local function paste(onlyLevel,request)
         for i,guid in pairs(approved) do if armed.approved[i]~=guid then valid=false;break end end
         for i,limit in pairs(tileBudget) do if limit>(armed.tiles[i] or 0) then valid=false;break end end
         for i in pairs(ceilingJobs) do if not armed.ceilingJobs[i] then valid=false;break end end
+        for i,pivot in pairs(podiumJobs) do
+            local old=armed.podiumJobs and armed.podiumJobs[i]
+            if not old or (old.Position-pivot.Position).Magnitude>.01 or rotationError(old,pivot)>.15 then
+                valid=false
+                break
+            end
+        end
     end
     if not valid then
         disarm()
         showFloors(bp,state)
-        armed={bp=bp,plot=own,origin=origin,overlap=overlap,approved=approved,
+        armed={bp=bp,plot=own,origin=origin,overlap=overlap,approved=approved,podiumJobs=podiumJobs,
             matched=state.matched,moves=profile~=nil,tiles=tileBudget,onlyLevel=onlyLevel,ceilingJobs=ceilingJobs}
         local warning=(repeatPreview and "Plot changed. " or "")..(overlap and "Overlap risk. " or "")
         local ceilingPreview
@@ -4051,6 +4463,10 @@ local function paste(onlyLevel,request)
         end
         if tileTotal>0 then
             detail.Text="Up to "..tileTotal.." smaller deck tiles if needed. May cost currency. Moves: "..n
+            log(detail.Text)
+        end
+        if podiumHeld+podiumCount>0 and #bp.parts-state.count<=64 and tileTotal==0 then
+            detail.Text=string.format("Podiums | %d missing | %d held | %d total moves | May cost currency",podiumCount,podiumHeld,n)
             log(detail.Text)
         end
         if ceilingPreview then detail.Text=ceilingPreview.." Moves: "..n end
