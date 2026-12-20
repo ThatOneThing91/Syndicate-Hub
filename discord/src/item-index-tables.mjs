@@ -108,6 +108,12 @@ export function itemCardImageURL(value) {
     if (url.protocol !== 'https:' || url.hostname !== 'static.wikia.nocookie.net' ||
         url.username || url.password || (url.port && url.port !== '443') ||
         !url.pathname.startsWith('/storagehunters/images/')) return null;
+    // These seven Fandom resize URLs fail in Discord; retain the original wiki files.
+    if (["/storagehunters/images/b/b6/Hazmat_Gas_Mask.png","/storagehunters/images/7/72/Clown_Fish.png","/storagehunters/images/6/6e/Mining_Sack.png","/storagehunters/images/8/85/Shop_Metal_Detector.png","/storagehunters/images/7/71/Angklung.png","/storagehunters/images/c/c2/Snorkeling_Goggles.png","/storagehunters/images/e/ee/Sharks_Exhaust.png"].includes(url.pathname.split('/revision/latest')[0])) {
+      url.pathname = url.pathname.replace(/\/revision\/latest.*$/, '/revision/latest');
+      url.search = '';
+      return url.href;
+    }
     url.searchParams.set('format','png');
     url.pathname = url.pathname.replace(/\/scale-to-width-down\/\d+/, '/scale-to-width-down/240');
     return url.href;

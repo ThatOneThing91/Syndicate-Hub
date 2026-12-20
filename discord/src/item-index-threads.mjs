@@ -142,7 +142,7 @@ async function publishArea(env,options,manifest,section,row,call){
  const recordVerification=(item,hash,message)=>{
   item.hash=hash;item.pendingBody=null;item.verifiedHash=hash;item.verifiedSnapshot=manifest.snapshot_id;item.verifiedRevision=options.renderRevision;item.verifiedAt=new Date(options.now()).toISOString();
   const pictures=(message.embeds||[]).filter(embed=>embed.thumbnail?.url);
-  item.pictureCount=pictures.length;item.resolvedPictures=pictures.filter(embed=>Number(embed.thumbnail.width)>0&&Number(embed.thumbnail.height)>0).length;
+  item.pictureCount=pictures.length;item.resolvedPictures=pictures.filter(embed=>Number(embed.thumbnail.width)>0&&Number(embed.thumbnail.height)>0).length;item.unresolvedPictures=pictures.filter(embed=>!(Number(embed.thumbnail.width)>0&&Number(embed.thumbnail.height)>0)).map(embed=>({name:embed.title||'',url:embed.thumbnail.url}));
  };
  const deleteRecorded=async item=>{
   call.reserve(2);
@@ -254,7 +254,7 @@ async function auditPictures(env,options,manifest,call){
      const message=byId.get(String(item.id))||await call('/channels/'+row.thread_id+'/messages/'+item.id);
      if(!owns(message,options.applicationId)||String(message.channel_id)!==String(row.thread_id)||String(message.id)!==String(item.id)||!desired[slot]||!matches(message,desired[slot]))throw Error('Picture audit message did not match its recorded collection');
      const pictures=(message.embeds||[]).filter(embed=>embed.thumbnail?.url);
-     item.pictureCount=pictures.length;item.resolvedPictures=pictures.filter(embed=>Number(embed.thumbnail.width)>0&&Number(embed.thumbnail.height)>0).length;
+     item.pictureCount=pictures.length;item.resolvedPictures=pictures.filter(embed=>Number(embed.thumbnail.width)>0&&Number(embed.thumbnail.height)>0).length;item.unresolvedPictures=pictures.filter(embed=>!(Number(embed.thumbnail.width)>0&&Number(embed.thumbnail.height)>0)).map(embed=>({name:embed.title||'',url:embed.thumbnail.url}));
      item.pictureAuditError=null;
     }catch(error){
      if(budgetYield(error))throw error;

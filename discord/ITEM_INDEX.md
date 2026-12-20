@@ -84,3 +84,10 @@ Category message IDs: Special Sources `1584169301286330490`, Limited Events `158
 
 
 Compact layout verification completed at 2026-12-20T11:47:49Z. The parent channel history contains **exactly one message**, the retained compact landing panel with four dropdowns. All **35 thread-created notices** and **3 retired category panels** are verified removed. Before/after content checks preserved every collection’s first and last table messages (all 43 messages in this snapshot); all **35 threads** remain ready. The cleanup audit reports no remaining notices, no pending operations and no error. The compact panel’s four dropdowns were verified against Discord’s message response.
+
+
+## Picture-card rollout verification
+
+Completed at 2026-12-20T22:23:27.092Z: all **35 collection threads** are ready under `native-picture-cards-v2`, with **172 consecutive messages** containing all **1,568 item cards**. Discord readbacks confirm **1,561 of 1,561 supplied wiki pictures have resolved dimensions**; seven source entries genuinely have no image and are labeled unavailable. The parent channel contains exactly one compact menu. The wiki check at 2026-12-20T22:01:00.392Z succeeded; no source, panel, thread or image-audit errors remain.
+
+Seven resized CDN URLs initially failed to display in Discord. Their cards now use the original files on the same wiki CDN: Hazmat Gas Mask, Clown Fish, Mining Sack, Shop Metal Detector, Angklung, Snorkeling Goggles and Sharks Exhaust. The fallback is restricted to those exact source-image paths. All seven original URL transformations and the foreign-host rejection were checked, then every image was verified live. The preceding full bot suite passed 163 tests. Image audits also retain unresolved item names/URLs for diagnosis without altering user messages.
