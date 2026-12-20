@@ -1,4 +1,4 @@
-# Plot Studio 4.11
+# Plot Studio 4.12
 
 Select a saved base or copy a visible plot. **Check Spots** compares that blueprint with your own plot and makes no edits. Let your plot finish loading first. **Copy Log** lists sample differences in plot-local coordinates. A match requires a distinct object within 0.10 studs and 1° of the saved pose, with the expected dimensions and storey when available. Walls can swap ends, but both ends must line up.
 
@@ -9,6 +9,15 @@ Select the saved base and tap **Paste / Repair**. Check the destination plot nam
 The preview displays five steps and elapsed seconds. It finds your plot and progress file, scans the destination, compares saved pieces, checks floor access, then prepares confirmation. A slow upper-floor access check holds that level while ground-floor work can proceed. **Copy Log** shows the last preview step and any pending access checks. Use **Paste / Repair** again after access is confirmed to finish held pieces.
 
 You can switch from a pending preview to a single floor by tapping its button. Tap the same floor again to confirm a deck repair. For the full base use **Paste / Repair**. **Stop** cancels a pending check or an active build. If a preview stalls for 20 seconds without progress, the controls reset and **Copy Log** identifies the last step.
+
+## Check an existing barrel roof
+
+If **Check Spots** reports an **off** barrel, the plot already contains a roof near that location. Placing another can stack two roofs. The copier leaves existing roofs in place.
+
+1. Select the same save and let the plot load fully. Tap **Test Roof**. Missing barrels take priority. When none are missing, the copier highlights one conflicting barrel in red for 30 seconds and shows its index and floor. This step makes no changes.
+2. Check **Copy Log** for the saved dimensions, height, overhang and rotation alongside the existing settings. The angle in the comparison measures the orientation of the generated roof section. Use the saved rotation value in the editor.
+3. If the editor lets you correct the existing roof, retest after editing. To replace a roof instead, first verify the red piece, the floor and the cost in the game. Only clear that one piece if you want to replace it. The copier never removes a roof for you.
+4. Tap **Check #** for the highlighted roof. When its spot is empty, the copier previews that same index. Confirm only if the index and floor match. A different missing roof, a moved original or a previously verified piece disappearing cancels the guided preview. Verify the result before moving on.
 
 ## Test a missing barrel roof
 
@@ -24,7 +33,9 @@ Height, overhang and rotation now come from saved attributes when present. A **f
 Open the same saved base and press **Check Spots**. The five floor buttons inspect the saved decks. Use **Paste / Repair** for individual objects and openings. Leave verified floors in place.
 
 - **Copy Log** lists all issues when 64 or fewer remain, including totals by missing item type. Barrel roof entries compare saved and live attributes when available. **Bounds only** means the save lacks a separate width and depth. A curved roof's model bounds can differ from the building footprint. Review the existing roof before placing another. Repair never sells or resizes an existing roof.
-- After three previous attempts, repair tests one repeatedly missing shelf or barrel roof per ID and level. It holds the rest of that group until the test piece verifies. With 13 to 64 unresolved entries, **Check Spots** marks up to 12 missing shelf locations in cyan.
+- After three previous attempts, repair normally tests one repeatedly missing shelf or barrel roof per ID and level. It holds the rest of that group until the test piece verifies. With 13 to 64 unresolved entries, **Check Spots** marks up to 12 missing shelf locations in cyan. For Wooden Large Floor Podiums it can show up to 24 targets.
+- For a nearly complete build with up to 64 unresolved entries, **Paste / Repair** checks repeatedly missing Wooden Large Floor Podiums at up to two distinct saved heights per floor. It starts with a less-tried spot and uses fewer overlapping boxes to break ties. It waits for each arrival before continuing. If a spot fails, other spots at that height wait. A displaced, unassigned copy pauses further requests for review.
+- **Copy Log** gives the pivot used for each podium request and counts visible and verified pieces. The center of a cyan box can be offset from the pivot. Overlap counts are estimates, and the game may have its own placement limits. If neither height verifies, try one indicated spot in the editor and check for a placement warning before confirming further purchases.
 - Very thin upright cubes that cross a storey boundary use their center and height to correct stale floor labels. Repair removes small measurement errors from basic cube and cylinder dimensions while keeping the saved verification targets.
 
 - A **grid offset** means the object is present at the nearest quarter-stud point and still outside tolerance. Repair keeps the saved coordinates and never buys a replacement for that offset. If the editor lists a finer grid, Plot Studio can use it for outdoor items and lights. Moving an existing object requires a verified move sample. A coarse grid that would miss the target leaves the offset unresolved.
@@ -89,4 +100,4 @@ When enabled, repair can move a uniquely identified free-standing item. If direc
 
 ## Local tests
 
-With the Luau CLI on your path, run `python tests/test_plotstudio.py -v` from the repository root. Set `LUAU` to the executable path if needed. The tests replay the seven reported mismatches on a simulated 352-piece destination with stand-ins for the other items. Other cases cover the eight reported ceiling rectangles, a five-level 352-piece build, touch callbacks, deletion failures, rotated plots, grouped floors, storefront openings, delayed placement, moves and finishes. They do not contact a live game.
+With the Luau CLI on your path, run `python tests/test_plotstudio.py -v` from the repository root. Set `LUAU` to the executable path if needed. The Plot3 replay uses the measured roof and podium data, reconstructs missing axes and fills out the rest of the 903-piece layout with simulated pieces. It checks the 882 initial matches, both guided roof repairs and the two podium height groups. Additional simulations cover rejected, late and misplaced podiums, the 352-piece build, touch controls, deletion failures, rotated plots, grouped floors, storefront openings, moves and finishes. These tests run offline.
