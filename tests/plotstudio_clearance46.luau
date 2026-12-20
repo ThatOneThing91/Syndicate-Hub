@@ -1,6 +1,4 @@
--- Replay the three observed 8 x .3 x 8 arrivals. For the five other
--- rectangles the log omitted the blocker positions, so simulate offsets
--- beyond the two-stud search radius while retaining horizontal overlap.
+-- Replay all eight raised panels at the positions from the 22:45:39 log.
 do
     mock.clear()
     mock.plot:SetAttribute("OriginX",122)
@@ -14,11 +12,11 @@ do
     for _,row in ipairs({
         -- Source index, target X/Z, width, depth, existing X/Z
         {248,40,-40,20,20,40,-39.999939},
-        {263,25,17.5000305,10,75,25,25},
-        {279,55,-42.499939,10,14.999998,55,-45},
+        {263,25,17.5000305,10,75,25,20},
+        {279,55,-42.499939,10,14.999998,55,-40},
         {280,55,-27.499969,10,15,55,-25},
-        {281,44.999878,17.5000305,30,75,40,15},
-        {294,-5,2.5,50,105,-10,-5},
+        {281,44.999878,17.5000305,30,75,45,20},
+        {294,-5,2.5,50,105,-5,5},
         {308,25,-39.999969,10,20,25.000061,-40.000031},
         {312,45,-24.999969,10,10,45,-25},
     }) do

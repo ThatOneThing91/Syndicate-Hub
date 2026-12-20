@@ -93,6 +93,18 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_door45.luau")
         self.assertIn("Plot Studio door checks passed", log)
 
+    def test_staging47(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_staging47.luau")
+        self.assertIn("Plot Studio staging checks passed", log)
+
+    def test_door47(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_door47.luau")
+        self.assertIn("Plot Studio legacy door checks passed", log)
+
+    def test_grid47(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_grid47.luau")
+        self.assertIn("Plot Studio grid checks passed", log)
+
     def test_diagnostic_snapshot(self):
         self.run_luau("PlotStudio/PlotStudio_Diagnostic.lua", checks="""
             mock.item("101",CFrame.new(12,1,0),"chair001")

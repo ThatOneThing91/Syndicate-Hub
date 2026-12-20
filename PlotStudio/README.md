@@ -1,10 +1,19 @@
-# Plot Studio 4.6
+# Plot Studio 4.7
 
 Select a saved base or copy a visible plot. **Check Spots** compares that blueprint with your own plot and makes no edits. Let your plot finish loading first. **Copy Log** lists sample differences in plot-local coordinates. A match requires a distinct object within 0.10 studs and 1° of the saved pose, with the expected dimensions and storey when available. Walls can swap ends, but both ends must line up.
 
+## Finish a nearly complete build
+
+Open the same saved base and press **Check Spots**. The five floor buttons inspect the saved decks. Use **Paste / Repair** for individual objects and openings. Leave verified floors in place.
+
+- A **grid offset** means the object is present at the nearest quarter-stud point and still outside tolerance. Repair keeps the saved coordinates and never buys a replacement for that offset. If the editor lists a finer grid, Plot Studio can use it for outdoor items and lights. Moving an existing object requires a verified move sample. A coarse grid that would miss the target leaves the offset unresolved.
+- When 12 or fewer spots remain, **cyan boxes** show saved bounds for missing items and blocked openings for 30 seconds. These are local guides. A cyan box does not count as a placed object. **Copy Log** shows the missing item's saved model name when available, size, target and recorded attempts.
+- On a later repair, an unassigned item of the same category and ID elsewhere on your plot can indicate a delayed arrival. Check that item before ordering another. If it is the right piece, move it into the cyan box and check again.
+- Some older saves flagged two parallel walls as possible hosts for a closed door. Repair can now attach it when only one wall is flush and both the saved and current geometry rule out the other wall. For an unexplained link to a single wall, the log can suggest a manual installation. Close the door and check again. If the link remains unclear, close the original door and capture the source under a new name.
+
 ## Repair a missing upstairs ceiling or deck
 
-1. Open the existing save and run **Check Spots**. Version 4.6 reads the dimensions of thin `Ceilings 40` panels from older saves in memory. A new copy is unnecessary for these panels.
+1. Open the existing save and run **Check Spots**. Plot Studio reads the dimensions of thin `Ceilings 40` panels from older saves in memory. A new copy is unnecessary for these panels.
 2. Inspect the outlines on your own plot. **Red** marks conflicts or an unexpected panel from a previous request. **Amber** marks existing objects with room for a separate ceiling. Leave the amber objects in place during repair. **Check Spots** outlines up to 12 objects for 30 seconds. **Copy Log** lists the blocker position, dimensions, vertical gap and how many pieces need the panel.
 3. Tap **F2** and then **F2 FIX?** to repair just the deck above the ground floor. Check the preview for possible charges. If placement pauses at a ceiling, inspect the result and **Copy Log** before retrying.
 4. Once the supports are verified, use **Paste / Repair** and confirm to finish the lights and other fixtures.
@@ -12,8 +21,6 @@ Select a saved base or copy a visible plot. **Check Spots** compares that bluepr
 When a thick object has the same ceiling ID as a thin saved panel, the checker projects its rotated dimensions onto the panel's vertical axis. More than 0.02 studs of clearance allows a separate panel. The existing object stays in place and does not count as deck support. A new request that produces another misplaced object pauses the build. Check the result before trying again.
 
 The ceiling placement method is experimental. The script uses a sized `PlaceFloor` request with the original ceiling category, item ID, box center, width and depth. A new capture preserves the ceiling's source storey when consistent with the surface. For V4.4 saves, it infers the room immediately below the surface. The first missing ceiling must verify before the script proceeds with others. If a later large panel fails to appear, smaller ceiling tiles can fill the saved rectangle. A ceiling and a floor above it are checked separately.
-
-An item that lands on the nearest quarter-stud grid point can still miss its target. The checker keeps the original tolerance and labels those offsets in the log. If a door from an older save has an unclear wall link, close it on the original plot and recapture under a new name. The new capture checks the gap between parallel walls and the door before choosing a host.
 
 ## Saved bases
 
@@ -26,6 +33,7 @@ To remove a save, select its row on the right. Tap **Delete Base**, check the di
 Each button shows the number of deck pieces and the total number of parts on that level, including the deck. **F1** is ground, **F5** is the fifth level. The game uses numbers 0 through 4. Plot Studio passes the corresponding number with each placement. It leaves your editor view alone.
 
 - **F2 Deck 0** with **49 parts** means the save has upstairs objects but no recognized floor there. Check the original before confirming a paste. Plot Studio cannot recover geometry that never made it into the save. It leaves stair openings and unsaved areas alone.
+- **F3 21/21 parts only** means all 21 saved objects on that level match and the save contains no floor slabs there. The button checks the count without ordering a floor. It cannot confirm whether the original had additional geometry outside the save.
 - **F2 3/8** after **Check Spots** means three of eight saved deck pieces on the second floor are verified. **Copy Log** separates regular slabs from possible platforms and lists requests and results for each level.
 
 Plot Studio checks heights in older saves in memory. It uses the actual bounds of a piece when its pivot sits elsewhere. Thin, horizontal shapes and structural or ceiling panels at least 6 by 6 studs near an upper storey boundary count as possible platforms. This is a geometry estimate. The original item type, size and placement are preserved. A platform never gets split into generic floor tiles.
@@ -52,12 +60,12 @@ Horizontal floors can match by equivalent rectangular coverage, including a quar
 
 ## Enable automatic moves
 
-Direct paste and spot checks work without setup. To enable moves, run [PlotStudio_Diagnostic.lua](PlotStudio_Diagnostic.lua) once on your own plot. Pick an ordinary free-standing chair, start a move and cancel it. Move the same chair to a new spot and wait for it to settle. Press **Finish + Copy Report**. The diagnostic writes a local file and copies its contents to the clipboard. Keep the report private.
+Direct paste and spot checks work without setup. To enable moves, run [PlotStudio_Diagnostic.lua](PlotStudio_Diagnostic.lua) once on your own plot. Look for **Plot diagnostics: capturing**. A snapshot alone cannot verify a move. Select the finest grid offered in build mode. Pick an ordinary free-standing chair, start a move and cancel it. Move the same chair to a new spot and wait for it to settle. Press **Finish + Copy Report**. The diagnostic writes a local file and copies its contents to the clipboard. Keep the report private.
 
 Press **Check Spots** in Plot Studio. Look for **Move sample verified**. If it says **Moves off**, see **Copy Log**. The copier requires a readable local report and a supported move example whose item ID and final position can be verified. An unavailable or unfamiliar move format leaves automatic movement and temporary placement disabled.
 
-When enabled, repair can move a uniquely identified free-standing item. If direct placement fails, it looks for an unoccupied spot on the same storey, places one temporary item, and verifies its new destination GUID before moving it to the saved location. A failed move pauses further staging. Review any remaining temporary item before retrying. Walls, floors, possible platforms, roofs, windows, doors and grouped objects are excluded from temporary placement.
+When enabled, repair can move a uniquely identified free-standing item. If direct placement fails, it looks for an unoccupied spot on the same storey, places one temporary item, and verifies its new destination GUID before moving it to the saved location. The search checks each surface before trying wider rings and aligns the temporary pivot in plot coordinates. Small grid corrections run after temporary placements. A failed move pauses further staging. If no temporary item appears, the script holds the order and can still correct existing pieces. A ground light with verified bounds can receive a horizontal adjustment. Lights are never placed temporarily. Review any remaining temporary item before retrying. Walls, floors, possible platforms, roofs, windows, doors and grouped objects are excluded from temporary placement.
 
 ## Local tests
 
-With the Luau CLI on your path, run `python tests/test_plotstudio.py -v` from the repository root. Set `LUAU` to the executable path if needed. The tests simulate the eight reported ceiling rectangles, a five-level 352-piece build, touch callbacks, deletion failures, rotated plots, grouped floors, storefront openings, delayed placement, moves and finishes. They do not contact a live game.
+With the Luau CLI on your path, run `python tests/test_plotstudio.py -v` from the repository root. Set `LUAU` to the executable path if needed. The tests replay the seven reported mismatches on a simulated 352-piece destination with stand-ins for the other items. Other cases cover the eight reported ceiling rectangles, a five-level 352-piece build, touch callbacks, deletion failures, rotated plots, grouped floors, storefront openings, delayed placement, moves and finishes. They do not contact a live game.
