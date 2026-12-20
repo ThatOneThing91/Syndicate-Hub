@@ -26,10 +26,12 @@ function landingWithDirectory(directory) {
 // This job runs on its own cron, so unrelated bot jobs cannot consume its budget.
 export function itemIndexBudgetedAPI(discordApi,limit=42) {
  let remaining=limit;
- return async(...args)=>{
+ const bounded=async(...args)=>{
   if(remaining--<=0)throw Error('Item index request budget reached; continuing next update');
   return discordApi(...args);
  };
+ bounded.remainingRequests=()=>Math.max(0,remaining);
+ return bounded;
 }
 export async function maintainItemIndexFeature(env,options) {
  options={...options,discordApi:itemIndexBudgetedAPI(options.discordApi)};
@@ -46,7 +48,7 @@ export async function maintainItemIndexFeature(env,options) {
   await env.DB.prepare('UPDATE item_index_state SET panel_next_check=0 WHERE id=1').run();
   await maintainItemIndex(env,{...config,buildLanding:landingWithDirectory(directory)});
  }
- await maintainItemIndexCleanup(env,{...options,manifest:directory,maxDeletes:8,maxRequests:40,maxMillis:40000});
+ await maintainItemIndexCleanup(env,{...options,manifest:directory,maxDeletes:8,maxRequests:Math.min(40,options.discordApi.remainingRequests()),maxMillis:40000});
 }
 
 const indexFailurePayload=()=>({content:'The item index could not open this view. Please try the area picker again in 📚・item-index.',embeds:[],components:[],allowed_mentions:{parse:[]}});

@@ -8,6 +8,7 @@ const CATEGORY_TITLES={special:'✨ Special sources • Item Index',limited:'�
 const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
 const hash=async value=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(canonical(value)))))].map(x=>x.toString(16).padStart(2,'0')).join('');
 const errorText=error=>String(error?.message||error).slice(0,500);
+const budgetYield=error=>['Index cleanup request budget reached','Item index request budget reached; continuing next update'].includes(String(error?.message||error));
 const owned=(message,options)=>String(message?.author?.id||'')===String(options.applicationId)&&String(message?.channel_id||'')===String(options.manifest.channelId);
 const parse=value=>{try{return JSON.parse(value);}catch{return null;}};
 
@@ -195,7 +196,7 @@ export async function maintainItemIndexCleanup(env,configuration={}){
     // A network/429 failure after DELETE remains resumable. An observed content
     // or identity mismatch halts the cleanup instead of allowing more deletes.
     const mismatch=/changed during|identity did not match|ownership did not match|still appears/.test(errorText(error));
-    await mark(entry,(deleting||entry.status==='deleting')&&mismatch?'verification_failed':entry.status==='deleting'||deleting?'deleting':'discovered',errorText(error));
+    await mark(entry,(deleting||entry.status==='deleting')&&mismatch?'verification_failed':entry.status==='deleting'||deleting?'deleting':'discovered',budgetYield(error)?null:errorText(error));
     throw error;
    }
   }
@@ -207,9 +208,10 @@ export async function maintainItemIndexCleanup(env,configuration={}){
   pending=Number((await env.DB.prepare("SELECT COUNT(*) AS count FROM item_index_cleanup_journal WHERE status IN ('discovered','deleting','verification_failed')").first())?.count||0);
   complete=!failure&&pending===0&&!!audit?.complete&&!audit.remainingOwnedNoticeIds?.length&&!audit.remainingCategoryIds?.length;
   if(audit)audit={...audit,complete:complete&&audit.complete,pending,canaryVerified:!!job.canary_verified};
-  const delay=failure?(failure.retryMs||MINUTE):complete?5*MINUTE:0;
+  const yielded=budgetYield(failure);
+  const delay=failure&&!yielded?(failure.retryMs||MINUTE):complete?5*MINUTE:0;
   await env.DB.prepare('UPDATE item_index_cleanup_job SET fingerprint=?,next_attempt=?,cooldown_until=?,audit_json=?,last_error=?,updated_at=? WHERE id=1 AND lease_token=?')
-   .bind(fingerprint,delay?options.now()+delay:0,failure?.status===429?options.now()+delay:0,audit?JSON.stringify(audit):null,failure?errorText(failure):null,stamp(),token).run();
+   .bind(fingerprint,delay?options.now()+delay:0,failure?.status===429?options.now()+delay:0,audit?JSON.stringify(audit):null,failure&&!yielded?errorText(failure):null,stamp(),token).run();
  }finally{await env.DB.prepare('UPDATE item_index_cleanup_job SET lease_token=NULL,lease_until=0 WHERE id=1 AND lease_token=?').bind(token).run();}
- return {deleted,pending,complete,audit,error:failure?errorText(failure):null,requests};
+ return {deleted,pending,complete,audit,error:failure&&!budgetYield(failure)?errorText(failure):null,requests};
 }

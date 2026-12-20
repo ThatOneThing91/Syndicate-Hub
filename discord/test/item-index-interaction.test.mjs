@@ -127,8 +127,10 @@ test('legacy manifests without collection counts retain the saved-area fallback'
 test('index API budget stops before external requests exceed the hosting limit',async()=>{
  const {itemIndexBudgetedAPI}=await import('../src/item-index.mjs');
  let calls=0;const api=itemIndexBudgetedAPI(async(...args)=>{calls++;return args;},2);
+ assert.equal(api.remainingRequests(),2);
  assert.deepEqual(await api('env','/channels/1'),['env','/channels/1']);
+ assert.equal(api.remainingRequests(),1);
  await api('env','/channels/2');
  await assert.rejects(api('env','/channels/3'),/request budget reached/);
- assert.equal(calls,2);
+ assert.equal(calls,2);assert.equal(api.remainingRequests(),0);
 });

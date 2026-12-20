@@ -157,3 +157,21 @@ test('Discord rate limits delay retries without deleting any messages during coo
  f.state.now+=60000;await f.run();assert.equal(f.state.calls.length,before);assert.equal(f.state.deleted.length,0);
  f.state.now+=60001;await f.finish();assert.equal(f.state.deleted.length,6);f.sql.close();
 });
+
+test('shared request-budget exhaustion yields immediately without an error backoff',async()=>{
+ const f=await fixture({threadCount:5,categories:false,chunks:1});
+ const original=f.options.discordApi;let sharedRemaining=37;
+ f.options.maxDeletes=8;f.options.maxRequests=40;
+ f.options.discordApi=async(...args)=>{
+  if(sharedRemaining--<=0)throw Error('Item index request budget reached; continuing next update');
+  return original(...args);
+ };
+ // Main + history + five fully verified notice deletions use 37 calls. The
+ // shared wrapper then yields before the final parent audit can start.
+ const first=await f.run();assert.equal(f.state.deleted.length,5);assert.equal(first.error,null);assert.equal(first.complete,false);
+ const job=f.sql.prepare('SELECT next_attempt,last_error FROM item_index_cleanup_job WHERE id=1').get();
+ assert.ok(job.next_attempt<=f.state.now);assert.equal(job.last_error,null);
+ const before=f.state.calls.length;sharedRemaining=40;
+ const second=await f.run();assert.ok(f.state.calls.length>before);assert.equal(second.complete,true);assert.equal(second.error,null);
+ assert.equal(f.state.deleted.length,5);f.sql.close();
+});
