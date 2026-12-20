@@ -77,3 +77,7 @@ Run all bot tests with `node --test discord/test/*.test.mjs`. The 146 tests cove
 Native rollout verification completed at 2026-12-20T11:29:46Z: all **35 distinct threads** were ready and verified, containing **43 distinct table messages** and all **1,568 source entries**. Group counts were 12 regular areas, 8 limited collections, 14 special sources and 1 admin-event collection. All three category panels passed Discord message readback, and the main panel was verified after the final tables at 11:29:25Z. No thread, directory or panel publication errors remained.
 
 Category message IDs: Special Sources `1584169301286330490`, Limited Events `1584169303299727434`, Admin Events `1584169306239930380`. The existing main panel remains `1584161795499626518`. Source freshness and the hourly schedule remain unchanged by table publication.
+
+
+Compact layout verification completed at 2026-12-20T11:47:49Z. The parent channel history contains **exactly one message**, the retained compact landing panel with four dropdowns. All **35 thread-created notices** and **3 retired category panels** are verified removed. Before/after content checks preserved every collection’s first and last table messages (all 43 messages in this snapshot); all **35 threads** remain ready. The cleanup audit reports no remaining notices, no pending operations and no error. The compact panel’s four dropdowns were verified against Discord’s message response.
+
