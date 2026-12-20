@@ -72,3 +72,8 @@ Use `redirect: 'manual'` for the fixed wiki endpoint. The existing compatibility
 The original deployment on 2026-12-20 verified all 35 collections/1,568 entries, successful scheduled sync and the channel/message readbacks. The native-table revision replaces image browsing while retaining the same source snapshot and hourly refresh. Channel `1584161793129848982`, landing message `1584161795499626518`. The public `/item-index/status` route exposes only counts, source freshness and snapshot identity; operational errors remain in D1. Chart URLs are immutable per snapshot and older snapshots remain available for seven days.
 
 Run all bot tests with `node --test discord/test/*.test.mjs`. The 132 tests cover existing bot features plus wiki parsing, atomic sync, error retention, duplicate prevention, full-table rendering, thread publication and recovery, native category links, legacy interaction delivery, dedicated cron routing, request budgets and chart compatibility.
+
+
+Native rollout verification completed at 2026-12-20T11:29:46Z: all **35 distinct threads** were ready and verified, containing **43 distinct table messages** and all **1,568 source entries**. Group counts were 12 regular areas, 8 limited collections, 14 special sources and 1 admin-event collection. All three category panels passed Discord message readback, and the main panel was verified after the final tables at 11:29:25Z. No thread, directory or panel publication errors remained.
+
+Category message IDs: Special Sources `1584169301286330490`, Limited Events `1584169303299727434`, Admin Events `1584169306239930380`. The existing main panel remains `1584161795499626518`. Source freshness and the hourly schedule remain unchanged by table publication.
