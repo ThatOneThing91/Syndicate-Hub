@@ -10,6 +10,7 @@ const scratch=mkdtempSync(join(tmpdir(),"syndicate-panels-"));
 const fetchKey=Symbol.for("syndicate.panels.test.fetch");
 after(()=>{delete globalThis[fetchKey];rmSync(scratch,{recursive:true,force:true});});
 const source=readFileSync(new URL("../src/index.js",import.meta.url),"utf8")
+ .replace(/from "\.\/item-index\.mjs"/, "from "+JSON.stringify(new URL("../src/item-index.mjs",import.meta.url).href))
  .replaceAll(/import \{ (DurableObject|WorkerEntrypoint) \} from "cloudflare:workers";/g,(_,name)=>"class "+name+" {}")
  +"\nexport {ensurePlatformPanel,togglePlatformRole,platformPayload,PLATFORM_PANEL_REVISION,refreshClubServerNotice,refreshCommunityPanelPresentation,ensureClubEventTables};\n";
 const path=join(scratch,"fixture.mjs");

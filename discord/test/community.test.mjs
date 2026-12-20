@@ -13,6 +13,7 @@ const fetchKey=Symbol.for("syndicate.test.fetch");
 after(()=>{delete globalThis[fetchKey];rmSync(scratch,{recursive:true,force:true});});
 const key=publicKey.export({format:"der",type:"spki"}).subarray(-32).toString("hex");
 const tested=readFileSync(new URL("../src/index.js",import.meta.url),"utf8")
+ .replace(/from "\.\/item-index\.mjs"/, "from "+JSON.stringify(new URL("../src/item-index.mjs",import.meta.url).href))
  .replaceAll(/import \{ (DurableObject|WorkerEntrypoint) \} from "cloudflare:workers";/g,(_,name)=>"class "+name+" {}")
  .replace(/const PUBLIC_KEY = "[a-f0-9]+";/,"const PUBLIC_KEY = "+JSON.stringify(key)+";")
  +"\nexport {purgeMessages,verifyPurgeCommand,PURGE_COMMAND,ensureBetaHubAccess,betaOverwrites,verifyVipVisibility,syncExistingKeyAccessPanel,keyAccessPanelPayload,modal,retirePurchaseFlow,maintainRobloxUsernameRoles,verifyAdminLinkCommand,ensureRobloxLinkTables,withRobloxMemberLock,maintainRobloxUnlinks,encryptRobloxRefreshToken,verifyUnlinkCommand,refreshRobloxUpdates,refreshWelcomeMemberStats,UNLINK_ROBLOX_COMMAND,nicknameBeforeRobloxLink,syncPublicRobloxAccounts,ensureStaffTicketTables,retryStaffTicketDeletions,staffTicketOpeningPayload,staffTicketPanelPayload,ensureStaffTicketPanel};\n";

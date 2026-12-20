@@ -1,3 +1,4 @@
+import { maintainItemIndexFeature, handleItemIndexInteraction, handleItemIndexPublicRequest } from "./item-index.mjs";
 async function memberJoinDiag(env,event,detail){
  try{
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS member_join_diagnostics(id INTEGER PRIMARY KEY AUTOINCREMENT,event TEXT NOT NULL,detail TEXT,created_at TEXT NOT NULL)").run();
@@ -5079,6 +5080,7 @@ async function refreshCommunityPanelPresentation(env){
 export default {
 async scheduled(event,env,ctx){
   if(!env.DISCORD_BOT_TOKEN)return;
+  ctx.waitUntil(maintainItemIndexFeature(env,{discordApi,guildId:GUILD_ID,applicationId:APPLICATION_ID}).catch(e=>console.error("item index maintenance",String(e))));
   try{await runShadowPeppersLetterCleanup(env)}catch(e){console.error("Shadow Peppers letter cleanup",String(e))}
   try{await runShadowPeppersEmojiTransfer(env)}catch(e){console.error("Shadow Peppers emoji transfer",String(e))}
   // Refresh one panel group per tick before routine jobs consume the request budget.
@@ -5137,6 +5139,7 @@ async scheduled(event,env,ctx){
  },
  async fetch(req,env,ctx) {
   const url=new URL(req.url);
+  if(url.pathname.startsWith("/item-index/"))return handleItemIndexPublicRequest(req,env,ctx);
   if(req.method==="POST"&&url.pathname==="/internal/mutations-sync")return acceptMutationSync(req,env);
   if(req.method==="POST"&&url.pathname==="/internal/script-release")return acceptScriptRelease(req,env,ctx);
   if(req.method==="GET"&&url.pathname==="/roblox/oauth/callback")return robloxOAuthCallback(req,env);
@@ -5157,6 +5160,7 @@ async scheduled(event,env,ctx){
   let i;try{i=JSON.parse(raw)}catch{return new Response("Invalid JSON",{status:400})}
   if(i.type===1)return new Response(JSON.stringify({type:1}),{headers:{"content-type":"application/json"}});
   if(![2,3,4,5].includes(i.type)||i.guild_id!==GUILD_ID)return reply("This bot is only available in the Syndicate Hub server.");
+  if(i.type===3&&String(i.data?.custom_id||"").startsWith("item_index:"))return handleItemIndexInteraction(i,env,ctx,{applicationId:APPLICATION_ID});
   const staffTicketAction=String(i.data?.custom_id||"");
   if([3,5].includes(i.type)&&/^(syndicate_free_|syndicate_premium_)/.test(staffTicketAction))return reply("24-hour keys and premium purchases have been retired.");
   if(i.type===3&&staffTicketAction==="staff_ticket_panel_open"){
