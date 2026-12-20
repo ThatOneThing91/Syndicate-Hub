@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.7 | Storage Hunters
+  PLOT COPIER V4.8 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.7"
+local VERSION="4.8"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -801,11 +801,17 @@ local function flushDoor(cf,length,height,box,size,pivot)
 end
 -- Persist only piece indices as attachment references. Reconstruct them for
 -- older saves from geometry. Never use a source GUID for a destination call.
-local function supportPlan(bp,items)
+local function supportPlan(bp,items,tick)
     local plan={openings={},supports={}}
     local walls,floors={},{}
+    -- Index horizontal decks in plot space. Rotated slabs need their full
+    -- projected footprint. Keep tilted and oversized spans in a spill list.
+    local cells,spill={},{}
+    local function key(x,z) return x..":"..z end
     local h=tonumber(bp.storeyHeight) or 15
     for i,p in ipairs(bp.parts) do
+        if tick and i%128==0 and not tick("Indexing decks",i) then return end
+        if p.kind~="Wall" and not isDeck(p) then continue end
         local cf=unpackCf(p.cf)
         if cf and p.kind=="Wall" then
             walls[#walls+1]={i=i,cf=cf,p=p}
@@ -816,10 +822,27 @@ local function supportPlan(bp,items)
                 cf,size=platformBounds(cf*(unpackCf(p.boundsOffset) or CFrame.identity),size)
                 dims={size.X,size.Y,size.Z}
             end
-            floors[#floors+1]={i=i,cf=cf,dims=dims}
+            if cf.Y<h*.5 or math.abs(cf.UpVector.Y)<.9999 then continue end
+            local floor={i=i,cf=cf,dims=dims}
+            floors[#floors+1]=floor
+            local half=cf.RightVector:Abs()*(tonumber(dims[1])*.5+.02)+
+                cf.LookVector:Abs()*(tonumber(dims[3])*.5+.02)
+            local x0,x1=math.floor((cf.X-half.X)/16),math.floor((cf.X+half.X)/16)
+            local z0,z1=math.floor((cf.Z-half.Z)/16),math.floor((cf.Z+half.Z)/16)
+            if math.abs(cf.UpVector.X)+math.abs(cf.UpVector.Z)>0 or (x1-x0+1)*(z1-z0+1)>64 then
+                spill[#spill+1]=floor
+            else
+                for x=x0,x1 do for z=z0,z1 do
+                    local k=key(x,z)
+                    local list=cells[k] or {}
+                    cells[k]=list
+                    list[#list+1]=floor
+                end end
+            end
         end
     end
     for i,p in ipairs(bp.parts) do
+        if tick and i%128==0 and not tick("Linking supports",i) then return end
         local opening=openingCategory(p.category)
         if p.kind~="Item" or p.deck or (not opening and #floors==0) then continue end
         local pivot=unpackCf(p.cf)
@@ -890,8 +913,14 @@ local function supportPlan(bp,items)
             -- Storey tags alone don't distinguish a light hanging underneath
             -- a deck from an ornament standing on it. Use the actual contact.
             local hanger=p.category=="Lights" or p.category=="Ceilings"
-            for _,f in ipairs(floors) do
-                if f.cf.Y<h*.5 or math.abs(f.cf.UpVector.Y)<.9999 then continue end
+            local nearby=cells[key(math.floor(box.X/16),math.floor(box.Z/16))]
+            local candidates=nearby or spill
+            if nearby and #spill>0 then
+                candidates=table.clone(nearby)
+                for _,f in ipairs(spill) do table.insert(candidates,f) end
+                table.sort(candidates,function(a,b) return a.i<b.i end)
+            end
+            for _,f in ipairs(candidates) do
                 local dims=f.dims
                 local up=f.cf.UpVector
                 local pos=f.cf:PointToObjectSpace(box.Position)
@@ -1540,9 +1569,27 @@ local function floorCoverage(p,goal,rows,claimed,separated)
     end
     if #tiles>0 then return tiles,gaps end
 end
-local function reconcile(bp,origin,physical,holds,plan)
+local function reconcile(bp,origin,physical,holds,plan,tick)
     local matched,links,issues={},{},{}
-    local buckets,byGuid={},{}
+    -- A transfer reuses one immutable blueprint across many scene scans.
+    local valid=plan and plan.valid or {}
+    if plan then plan.valid=valid end
+    local function supported(i,p)
+        if valid[i]==nil then valid[i]=canPlace(p) end
+        return valid[i]
+    end
+    -- No nearest-neighbor matching, sorting or tile coverage is needed
+    -- without any destination pieces. Preserve interrupted-placement holds.
+    if #physical==0 then
+        for i,p in ipairs(bp.parts) do
+            if tick and i%256==0 and not tick("Reading save",i) then return end
+            local held=holds and holds[tostring(i)]
+            issues[i]={kind=not supported(i,p) and "unsupported" or held and "pending" or "missing"}
+        end
+        checkSupport(bp,plan or supportPlan(bp),origin,physical,{},matched,links,issues)
+        return matched,0,links,issues,{},{}
+    end
+    local buckets,byGuid,kinds,itemIds={},{},{},{}
     local function bucketKey(x,y,z)
         return x..":"..y..":"..z
     end
@@ -1557,6 +1604,8 @@ local function reconcile(bp,origin,physical,holds,plan)
     local needBounds=false
     for _,p in ipairs(bp.parts) do if p.legacyBounds then needBounds=true;break end end
     for j,row in ipairs(physical) do
+        kinds[row.kind]=true
+        if row.kind=="Item" and row.id then itemIds[tostring(row.id)]=true end
         local key=bucketKey(bucketCoord(row.cf.Position))
         index(j,key)
         if needBounds then
@@ -1568,8 +1617,10 @@ local function reconcile(bp,origin,physical,holds,plan)
         end
     end
     -- Assign exact matches first. Nearby objects are diagnostics, never successes.
-    local candidates,near,order={},{},{}
+    local candidates,near,order,none={},{},{},{}
     for i,p in ipairs(bp.parts) do
+        if tick and i%128==0 and not tick("Matching pieces",i) then return end
+        if not kinds[p.kind] or (p.kind=="Item" and not itemIds[tostring(p.id)]) then continue end
         local edges,neighbors,seen={},{},{}
         local desired=expectedCf(p,origin)
         if desired then
@@ -1601,7 +1652,7 @@ local function reconcile(bp,origin,physical,holds,plan)
             return a.distance<b.distance
         end)
         candidates[i],near[i]=edges,neighbors
-        order[i]=i
+        if #edges>0 then order[#order+1]=i end
     end
     table.sort(order,function(a,b)
         local ac,bc=#candidates[a],#candidates[b]
@@ -1642,7 +1693,7 @@ local function reconcile(bp,origin,physical,holds,plan)
         if not matched[i] then
             local hold=holds and holds[tostring(i)]
             local issue={kind="missing"}
-            if not canPlace(p) then
+            if not supported(i,p) then
                 issue.kind="unsupported"
             elseif hold then
                 local j=byGuid[hold.guid]
@@ -1653,7 +1704,7 @@ local function reconcile(bp,origin,physical,holds,plan)
                     issue.kind="pending"
                 end
             else
-                for _,j in ipairs(near[i]) do
+                for _,j in ipairs(near[i] or none) do
                     if not assigned[j] and not reserved[j] then
                         if issue.index then issue.kind="ambiguous" end
                         issue.index=j
@@ -1700,6 +1751,8 @@ local function reconcile(bp,origin,physical,holds,plan)
     end
     for i,p in ipairs(bp.parts) do
         local issue=issues[i]
+        if #floors==0 then break end
+        if tick and i%128==0 and not tick("Checking slabs",i) then return end
         if p.kind~="Floor" then continue end
         if not issue then
             -- A delayed full slab and its fallback tile can coexist. Exclude
@@ -2408,9 +2461,16 @@ local function panelCount(physical,spot)
     end
     return n,last
 end
-local function snapshot(bp,plot,origin,progress,plan)
-    plan=plan or supportPlan(bp)
+local function snapshot(bp,plot,origin,progress,plan,preview)
     local physical=scene(plot)
+    if not plan and preview and #physical==0 then
+        -- Empty previews need deck budgets and lock checks only. Do not
+        -- reuse this placeholder for a transfer or a full CHECK SPOTS.
+        plan={openings={},supports={},deferred=true}
+    end
+    local tick=type(preview)=="function" and preview or nil
+    plan=plan or supportPlan(bp,nil,tick)
+    if not plan then return end
     local ids,objects={},{}
     for _,row in ipairs(physical) do
         objects[row.object]=true
@@ -2449,7 +2509,8 @@ local function snapshot(bp,plot,origin,progress,plan)
             elseif nearby==0 then empty[i]=true end
         end
     end
-    local matched,count,links,issues,_,separated=reconcile(bp,origin,physical,holds,plan)
+    local matched,count,links,issues,_,separated=reconcile(bp,origin,physical,holds,plan,tick)
+    if not matched then return end
     local attempts=progress.attempts or {}
     -- Before retrying a previously ordered item, look for an unclaimed copy
     -- beyond the normal two-stud search. Do not guess its identity or buy
@@ -3148,6 +3209,27 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         return false,state.empty[i] and not unknownArrival(p)
     end
     log("Starting "..tostring(bp.name).." on "..own.Name..". "..state.count.."/"..total.." already correct.")
+    if baseline.plan.deferred then
+        -- Always rebuild real dependencies before any placement. The scan
+        -- below also refreshes ownership, locks, holds and late arrivals.
+        local last=os.clock()
+        local function tick(label,i)
+            if i%1024==0 or os.clock()-last>=.012 then
+                status.Text=own.Name.." | "..label.." "..i.."/"..total
+                task.wait()
+                last=os.clock()
+                return active()
+            end
+            return true
+        end
+        local valid=baseline.plan.valid
+        baseline.plan=supportPlan(bp,nil,tick)
+        if baseline.plan then baseline.plan.valid=valid end
+        if not baseline.plan then
+            inform(stopped or "STOPPED | No placements sent.",true)
+            return
+        end
+    end
     if onlyLevel==nil and next(baseline.empty) then
         -- Only retry an empty staging record on a newly confirmed run, after
         -- two independent scans with no arrival at the saved temporary spot.
@@ -3160,7 +3242,13 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             end
         end
     end
-    if scan() then direct(1) end
+    if scan() then
+        if #baseline.physical==0 and #state.physical>0 and state.count==0 then
+            stopped="Plot changed during setup. Preview again before building."
+        else
+            direct(1)
+        end
+    end
     if onlyLevel==nil and active() and state.count<total then
         -- Even a single blocked piece gets a recovery attempt. Give replication
         -- time to catch up before deciding that anything is missing.
@@ -3252,10 +3340,30 @@ local function paste(onlyLevel,request)
     local own=ownPlot()
     local origin=plotFrame(own)
     if not origin then disarm();inform("Your owned plot is unavailable",true);return end
+    if request then status.Text="Checking "..own.Name.." | Reading saved progress" end
     local progress,path=readProgress(bp,own)
     if request and checking~=request then return end
-    local state=snapshot(bp,own,origin,progress)
-    if request and checking~=request then return end
+    if request then
+        status.Text="Checking "..own.Name.." | "..#bp.parts.." saved pieces"
+    end
+    local last=os.clock()
+    local function previewTick(label,i)
+        if not alive or checking~=request then return false end
+        if os.clock()-last>=.012 or i%2048==0 then
+            request.updated=os.clock()
+            status.Text=own.Name.." | "..label.." "..i.."/"..#bp.parts
+            task.wait()
+            last=os.clock()
+        end
+        return alive and checking==request
+    end
+    local state=snapshot(bp,own,origin,progress,nil,request and previewTick or true)
+    if not state or (request and checking~=request) then return end
+    if not sameDestination(own,origin) then
+        disarm()
+        inform("Destination changed. Check your plot again.",true)
+        return
+    end
     local floorRows=showFloors(bp,state)
     if onlyLevel~=nil then
         local row=floorRows[onlyLevel]
@@ -3298,7 +3406,10 @@ local function paste(onlyLevel,request)
         return
     end
     local profile,reason
-    if onlyLevel==nil then profile,reason=getProfile() end
+    if onlyLevel==nil then
+        if request then status.Text=own.Name.." | Checking move settings" end
+        profile,reason=getProfile()
+    end
     if request and checking~=request then return end
     local approved,n={},0
     local tileBudget,tileTotal,ceilingJobs,ceilings={},0,{},0
@@ -3371,8 +3482,9 @@ local function paste(onlyLevel,request)
             log(detail.Text)
         end
         if ceilingPreview then detail.Text=ceilingPreview.." Moves: "..n end
-        inform(warning..own.Name.." | "..state.count.."/"..#bp.parts..
-            " correct. Tap again to build.",overlap)
+        local summary=state.plan.deferred and ("No pieces detected | "..#bp.parts.." saved") or
+            (state.count.."/"..#bp.parts.." correct")
+        inform(warning..own.Name.." | "..summary..". Tap again to build.",overlap)
         return
     end
     disarm()
@@ -3388,9 +3500,12 @@ end
 -- STOP or selecting a different save invalidates the queued check.
 local function requestPaste(level)
     if busy then inform("Already transferring. Use STOP if needed.",true);return end
-    if checking then inform("Still checking the plot. STOP cancels.");return end
+    if checking then
+        if not checking.paste or checking.level==level then return end
+        disarm()
+    end
     if deletion or (armed and armed.onlyLevel~=level) then disarm() end
-    local request={}
+    local request={paste=true,level=level,updated=os.clock()}
     checking=request
     inform("Checking "..(level and "F"..(level+1) or "all five floors").." on your plot...")
     if level==nil then pasteButton.Text="CHECKING..." end
@@ -3493,6 +3608,14 @@ task.spawn(function()
     while alive do
         task.wait(1.5)
         if (#panelMarks>0 or #targetMarks>0) and os.clock()>=marksExpire then clearMarks() end
+        -- A suspended file or module read must not leave every button
+        -- waiting indefinitely. A late return cannot confirm this request.
+        if alive and checking and checking.paste and os.clock()-checking.updated>20 then
+            log("Preview stalled at "..status.Text)
+            disarm()
+            inform("Check timed out. No order sent. Tap to retry.",true)
+            detail.Text="COPY LOG shows where the check stopped."
+        end
         if alive and deletion and os.clock()>deletion.untilTime then
             disarm()
             detail.Text="No save was removed."

@@ -105,6 +105,10 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_grid47.luau")
         self.assertIn("Plot Studio grid checks passed", log)
 
+    def test_large_preview(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_large48.luau")
+        self.assertIn("Plot Studio large preview passed", log)
+
     def test_diagnostic_snapshot(self):
         self.run_luau("PlotStudio/PlotStudio_Diagnostic.lua", checks="""
             mock.item("101",CFrame.new(12,1,0),"chair001")
