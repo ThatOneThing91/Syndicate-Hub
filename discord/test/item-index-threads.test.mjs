@@ -57,6 +57,26 @@ function largeCollection(f,{chunks=12,timestamps=false}={}){
   embeds:[{title:area.name,description:'Chunk '+n+' '+area.items[0].value,footer:{text:'Items '+(n*10+1)+'–'+((n+1)*10)}}],components:[],allowed_mentions:{parse:[]}}));
 }
 
+function pictureCollection({chunks=1,allSections=false}={}){
+ const f=fixture();if(!allSections)f.manifest.sections=f.manifest.sections.filter(s=>s.id==='Lost');
+ f.options.buildMessages=area=>Array.from({length:chunks},(_,n)=>({embeds:[{title:area.name,description:'Picture item '+n,thumbnail:{url:'https://wiki.test/picture-'+n+'.png'}}],components:[],allowed_mentions:{parse:[]}}));
+ const api=f.options.discordApi;f.state.pictureDimensions=false;f.state.auditFault=null;
+ f.options.discordApi=async(...args)=>{
+  const result=await api(...args);
+  if((args[2]||'GET')==='GET'&&/^\/channels\/\d+\/messages(?:\/\d+|\?limit=100)$/.test(args[1])){
+   const messages=Array.isArray(result.data)?result.data:[result.data];
+   for(let n=0;n<messages.length;n++){
+    if(f.state.auditFault){const altered=f.state.auditFault({status:result.status,data:messages[n]});if(altered.status!==200)return altered;messages[n]=altered.data;}
+    if(f.state.pictureDimensions&&messages[n]?.embeds?.[0]?.thumbnail)Object.assign(messages[n].embeds[0].thumbnail,{width:64,height:48,proxy_url:'https://images.discord.test/picture.png'});
+   }
+   result.data=Array.isArray(result.data)?messages:messages[0];
+  }
+  return result;
+ };
+ f.messageState=(section='Lost')=>JSON.parse(f.sql.prepare('SELECT message_state FROM item_index_threads WHERE section_id=?').get(section).message_state);
+ return f;
+}
+
 test('publishes full collections in bot-owned threads, prioritizes special sources and skips unchanged ticks',async()=>{
  const f=fixture();const result=await f.run();assert.equal(result.ready,2);assert.equal(result.total,2);assert.equal(result.directoryChanged,true);assert.deepEqual(result.errors,[]);
  assert.equal(f.state.threads[0].name,'📚 Lost');assert.equal(f.state.threads.length,2);
@@ -241,4 +261,81 @@ test('a long missing-middle suffix is repaired across small budgets without revi
   const path='/channels/'+threadId+'/messages/'+id;assert.equal(repairCalls.filter(c=>c.path===path&&c.method==='DELETE').length,1);assert.equal(repairCalls.filter(c=>c.path===path&&c.method==='GET').length,1);
  }
  assert.equal(f.state.threads.length,1);f.sql.close();
+});
+
+test('unresolved pictures get a delayed read-only audit after thirty seconds',async()=>{
+ const f=pictureCollection({chunks:3});assert.equal((await f.run()).ready,1);
+ assert.ok(f.messageState().every(m=>m.pictureCount===1&&m.resolvedPictures===0&&!m.pictureAuditAt));
+ const verifiedAt=f.messageState().map(m=>m.verifiedAt);
+ const before=f.state.calls.length;f.state.now+=29000;await f.run();assert.equal(f.state.calls.length,before);
+ f.state.pictureDimensions=true;f.state.now+=2000;const result=await f.run();assert.equal(result.ready,1);assert.deepEqual(result.errors,[]);
+ const calls=f.state.calls.slice(before);assert.equal(calls.length,1);assert.ok(calls.every(c=>c.method==='GET'&&/^\/channels\/\d+\/messages\?limit=100$/.test(c.path)));
+ assert.ok(f.messageState().every(m=>m.pictureCount===1&&m.resolvedPictures===1&&m.pictureAuditAt&&!m.pictureAuditError));
+ assert.deepEqual(f.messageState().map(m=>m.verifiedAt),verifiedAt);
+ const directory=await readItemIndexThreadDirectory(f.env);assert.equal(directory.Lost.threadReady,true);assert.equal(directory.Lost.threadStatus,'ready');f.sql.close();
+});
+
+test('missing picture dimensions retain ready status and are audited at most once every five minutes',async()=>{
+ const f=pictureCollection({chunks:2});await f.run();f.state.now+=31000;
+ const before=f.state.calls.length;await f.run();assert.equal(f.state.calls.length-before,1);const audited=f.state.calls.length;
+ assert.ok(f.messageState().every(m=>m.pictureAuditAt&&m.resolvedPictures===0));
+ f.state.now+=60000;await f.run();assert.equal(f.state.calls.length,audited);
+ f.state.now+=240001;await f.run();assert.equal(f.state.calls.length-audited,1);
+ assert.ok(f.state.calls.slice(before).every(c=>c.method==='GET'));const directory=await readItemIndexThreadDirectory(f.env);assert.equal(directory.Lost.threadStatus,'ready');assert.equal(directory.Lost.threadReady,true);f.sql.close();
+});
+
+test('picture audits wait until every collection is ready for the current snapshot, renderer and check time',async()=>{
+ const f=pictureCollection({allSections:true});assert.equal((await f.run()).ready,2);f.state.now+=31000;f.options.maxAreas=0;
+ const row=f.sql.prepare("SELECT * FROM item_index_threads WHERE section_id='Junk_Yard'").get(),before=f.state.calls.length;
+ for(const changes of [{status:'publishing'},{render_revision:'old-layout'},{snapshot_id:'old-snapshot'},{checked_at:'2025-01-01T00:00:00Z'}]){
+  const changed={...row,...changes};f.sql.prepare("UPDATE item_index_threads SET status=?,render_revision=?,snapshot_id=?,checked_at=? WHERE section_id='Junk_Yard'").run(changed.status,changed.render_revision,changed.snapshot_id,changed.checked_at);
+  await f.run();assert.equal(f.state.calls.length,before,'Audit ran while a collection was stale');assert.ok(f.messageState().every(m=>!m.pictureAuditAt));
+ }
+ f.sql.prepare("UPDATE item_index_threads SET status=?,render_revision=?,snapshot_id=?,checked_at=? WHERE section_id='Junk_Yard'").run(row.status,row.render_revision,row.snapshot_id,row.checked_at);
+ await f.run();assert.equal(f.state.calls.length-before,2);f.sql.close();
+});
+
+test('maxPictureAudits bounds read-only work and lets later unresolved messages advance',async()=>{
+ const f=pictureCollection({chunks:5});await f.run();f.state.now+=31000;f.options.maxPictureAudits=2;
+ for(const expected of [2,4,5]){
+  const before=f.state.calls.length;const result=await f.run();assert.equal(result.ready,1);assert.equal(f.state.calls.length-before,1);assert.ok(f.state.calls.slice(before).every(c=>c.method==='GET'));assert.equal(f.messageState().filter(m=>m.pictureAuditAt).length,expected);
+ }
+ assert.equal(f.messageState().filter(m=>m.pictureAuditAt).length,5);assert.ok(f.messageState().every(m=>m.resolvedPictures===0));f.sql.close();
+});
+
+test('maxPictureAuditCollections caps grouped history reads across collections',async()=>{
+ const f=pictureCollection({allSections:true});await f.run();f.state.now+=31000;f.options.maxPictureAuditCollections=1;
+ for(const expected of [1,2]){
+  const before=f.state.calls.length;await f.run();assert.equal(f.state.calls.length-before,1);
+  assert.equal([...f.messageState('Lost'),...f.messageState('Junk_Yard')].filter(m=>m.pictureAuditAt).length,expected);
+ }
+ f.sql.close();
+});
+
+test('bad picture-audit metadata records an audit error without changing collection readiness',async()=>{
+ for(const fault of [
+  ()=>({status:404,data:{code:10008}}),
+  result=>{result.data.author.id='1563150574805983253';return result;},
+  result=>{result.data.channel_id=PARENT;return result;},
+  result=>{result.data.embeds[0].description='Changed table content';return result;}
+ ]){
+  const f=pictureCollection();await f.run();const original=structuredClone([...f.state.messages]);f.state.now+=31000;f.state.auditFault=fault;
+  const before=f.state.calls.length;await f.run();assert.equal(f.state.calls.length-before,1);assert.ok(f.messageState()[0].pictureAuditError);assert.ok(f.messageState()[0].pictureAuditAt);
+  const row=f.sql.prepare("SELECT status,last_error FROM item_index_threads WHERE section_id='Lost'").get();assert.equal(row.status,'ready');assert.equal(row.last_error,null);assert.equal((await readItemIndexThreadDirectory(f.env)).Lost.threadReady,true);
+  assert.deepEqual([...f.state.messages],original);const audited=f.state.calls.length;f.state.now+=60000;await f.run();assert.equal(f.state.calls.length,audited);f.sql.close();
+ }
+});
+
+test('grouped picture audit ignores unrelated history and reads a missing recorded ID directly',async()=>{
+ const f=pictureCollection({chunks:2});await f.run();f.state.now+=31000;f.state.pictureDimensions=true;
+ const threadId=f.state.threads[0].id,missingId=f.messageState()[0].id,unrelatedId='799999999999999999';
+ const api=f.options.discordApi;
+ f.options.discordApi=async(...args)=>{
+  const result=await api(...args);
+  if(args[1]==='/channels/'+threadId+'/messages?limit=100')result.data=[...result.data.filter(m=>m.id!==missingId),{id:unrelatedId,channel_id:threadId,author:{id:'1563150574805983253'},embeds:[{thumbnail:{url:'https://wiki.test/unrelated.png',width:12,height:12}}]}];
+  return result;
+ };
+ const before=f.state.calls.length;await f.run();const calls=f.state.calls.slice(before);
+ assert.equal(calls.length,2);assert.ok(calls.every(c=>c.method==='GET'));assert.ok(calls.some(c=>c.path==='/channels/'+threadId+'/messages/'+missingId));assert.ok(calls.every(c=>!c.path.endsWith('/'+unrelatedId)));
+ assert.ok(f.messageState().every(m=>m.resolvedPictures===1&&m.pictureAuditAt&&!m.pictureAuditError));assert.equal((await readItemIndexThreadDirectory(f.env)).Lost.threadStatus,'ready');f.sql.close();
 });

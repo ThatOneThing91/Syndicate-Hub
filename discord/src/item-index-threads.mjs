@@ -219,10 +219,71 @@ async function publishArea(env,options,manifest,section,row,call){
  await complete();return true;
 }
 
+async function auditPictures(env,options,manifest,call){
+ const report={checked:0,collections:0,pictureCount:0,resolvedPictures:0,errors:[],cooldownUntil:0};
+ const rows=(await env.DB.prepare('SELECT * FROM item_index_threads').all()).results||[];
+ const bySection=new Map(rows.map(row=>[row.section_id,row]));
+ const current=manifest.sections.map(section=>bySection.get(section.id));
+ if(current.some(row=>!row||row.status!=='ready'||row.snapshot_id!==manifest.snapshot_id||row.checked_at!==(manifest.checkedAt||null)||row.render_revision!==options.renderRevision))return report;
+ const now=options.now(),stamp=new Date(now).toISOString(),groups=[];
+ for(const row of current){
+  if(String(row.guild_id)!==String(options.guildId)||String(row.parent_id)!==String(manifest.channelId))continue;
+  const messages=JSON.parse(row.message_state||'[]');
+  const eligible=messages.map((item,slot)=>({item,slot})).filter(({item})=>safeId(item.id)&&Number(item.pictureCount)>Number(item.resolvedPictures||0)&&
+   now-Date.parse(item.verifiedAt||'')>=30_000&&(!item.pictureAuditAt||now-Date.parse(item.pictureAuditAt)>=5*MINUTE));
+  if(eligible.length)groups.push({row,messages,eligible,oldest:Math.min(...eligible.map(({item})=>Date.parse(item.pictureAuditAt||'')||0))});
+ }
+ // First audits take priority over retries, so a large directory cannot leave
+ // later collections waiting behind repeatedly unresolved early collections.
+ groups.sort((a,b)=>a.oldest-b.oldest);
+ for(const {row,messages,eligible} of groups){
+  if(report.checked>=options.maxPictureAudits||report.collections>=options.maxPictureAuditCollections)break;
+  const selected=eligible.sort((a,b)=>(Date.parse(a.item.pictureAuditAt||'')||0)-(Date.parse(b.item.pictureAuditAt||'')||0)).slice(0,options.maxPictureAudits-report.checked);
+  const save=()=>env.DB.prepare('UPDATE item_index_threads SET message_state=? WHERE section_id=?').bind(JSON.stringify(messages),row.section_id).run();
+  try{
+   call.reserve(1);
+   const area=await options.readArea(env,row.section_id,manifest.snapshot_id);
+   if(!area)throw Error('Picture audit source snapshot is unavailable');
+   const desired=options.buildMessages(area,{checkedAt:manifest.checkedAt,lastError:manifest.lastError,revision:area.sourceRevision??manifest.revision,manifest,supplementalTables:manifest.supplementalTables});
+   const history=await call('/channels/'+row.thread_id+'/messages?limit=100');
+   if(!Array.isArray(history))throw Error('Picture audit history is not an array');
+   report.collections++;
+   const byId=new Map(history.map(message=>[String(message.id),message]));
+   for(const {item,slot} of selected){
+    try{
+     const message=byId.get(String(item.id))||await call('/channels/'+row.thread_id+'/messages/'+item.id);
+     if(!owns(message,options.applicationId)||String(message.channel_id)!==String(row.thread_id)||String(message.id)!==String(item.id)||!desired[slot]||!matches(message,desired[slot]))throw Error('Picture audit message did not match its recorded collection');
+     const pictures=(message.embeds||[]).filter(embed=>embed.thumbnail?.url);
+     item.pictureCount=pictures.length;item.resolvedPictures=pictures.filter(embed=>Number(embed.thumbnail.width)>0&&Number(embed.thumbnail.height)>0).length;
+     item.pictureAuditError=null;
+    }catch(error){
+     if(budgetYield(error))throw error;
+     item.pictureAuditError=String(error.message||error).slice(0,300);
+     report.errors.push({section:row.section_id,messageId:item.id,error:item.pictureAuditError});
+     if(error.status===429)report.cooldownUntil=options.now()+error.retryAfter;
+    }
+    item.pictureAuditAt=stamp;report.checked++;
+    report.pictureCount+=Number(item.pictureCount||0);report.resolvedPictures+=Number(item.resolvedPictures||0);
+    await save();
+    if(report.cooldownUntil)break;
+   }
+  }catch(error){
+   if(budgetYield(error))break;
+   const detail=String(error.message||error).slice(0,300);
+   for(const {item} of selected)if(item.pictureAuditAt!==stamp){item.pictureAuditAt=stamp;item.pictureAuditError=detail;report.checked++;}
+   await save();report.errors.push({section:row.section_id,error:detail});
+   if(error.status===429)report.cooldownUntil=options.now()+error.retryAfter;
+   break;
+  }
+  if(report.cooldownUntil)break;
+ }
+ return report;
+}
+
 export async function maintainItemIndexThreads(env,configuration={}){
  if(!env.DB||!env.DISCORD_BOT_TOKEN)return {processed:0,ready:0,total:0,errors:[],directoryChanged:false};
  const options={now:()=>Date.now(),readManifest:readItemIndex,readArea:readItemIndexArea,buildMessages:buildAreaThreadMessages,
-  renderRevision:TABLE_RENDER_REVISION,maxAreas:10,maxRequests:100,maxMillis:55_000,...configuration};
+  renderRevision:TABLE_RENDER_REVISION,maxAreas:10,maxRequests:100,maxMillis:55_000,maxPictureAudits:32,maxPictureAuditCollections:6,...configuration};
  if(typeof options.discordApi!=='function'||!safeId(options.guildId)||!safeId(options.applicationId))throw Error('Thread publisher requires its Discord bot and server context');
  const manifest=options.manifest||await options.readManifest(env);
  if(!manifest?.channelId||!manifest?.sections?.length)return {processed:0,ready:0,total:0,errors:[],directoryChanged:false};
@@ -230,7 +291,7 @@ export async function maintainItemIndexThreads(env,configuration={}){
  const now=options.now(),token=crypto.randomUUID();
  const claim=await env.DB.prepare('UPDATE item_index_thread_job SET lease_token=?,lease_until=? WHERE id=1 AND lease_until<=? AND cooldown_until<=?').bind(token,now+300_000,now,now).run();
  if(!Number(claim.meta?.changes||0))return {processed:0,ready:Object.values(await readItemIndexThreadDirectory(env)).filter(r=>r.threadReady).length,total:manifest.sections.length,errors:[],directoryChanged:false};
- let processed=0,directoryChanged=false;const errors=[];
+ let processed=0,directoryChanged=false,pictureAudit=null;const errors=[];
  const deadline=Date.now()+Math.max(1000,options.maxMillis),budget={remaining:options.maxRequests};
  const call=makeAPI(env,options,deadline,budget);
  try{
@@ -263,7 +324,9 @@ export async function maintainItemIndexThreads(env,configuration={}){
     if(Date.now()>=deadline||budget.remaining<8)break;
    }
   }
+  pictureAudit=await auditPictures(env,options,manifest,call);
+  if(pictureAudit.cooldownUntil)await env.DB.prepare('UPDATE item_index_thread_job SET cooldown_until=? WHERE id=1 AND lease_token=?').bind(pictureAudit.cooldownUntil,token).run();
  }finally{await env.DB.prepare('UPDATE item_index_thread_job SET lease_token=NULL,lease_until=0 WHERE id=1 AND lease_token=?').bind(token).run();}
  const directory=await readItemIndexThreadDirectory(env);
- return {processed,ready:manifest.sections.filter(s=>directory[s.id]?.threadReady).length,total:manifest.sections.length,errors,directoryChanged};
+ return {processed,ready:manifest.sections.filter(s=>directory[s.id]?.threadReady).length,total:manifest.sections.length,errors,directoryChanged,pictureAudit};
 }

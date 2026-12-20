@@ -41,7 +41,7 @@ export async function maintainItemIndexFeature(env,options) {
  await maintainItemIndex(env,config);
  const manifest=await readItemIndex(env);
  if(!manifest?.channelId)return;
- const threads=await maintainItemIndexThreads(env,{...options,manifest,maxAreas:4,maxRequests:Math.min(36,options.discordApi.remainingRequests()),maxMillis:40000,priorityIds:['Military_Base']});
+ const threads=await maintainItemIndexThreads(env,{...options,manifest,maxAreas:4,maxRequests:Math.min(36,options.discordApi.remainingRequests()),maxMillis:40000,priorityIds:['Military_Base'],maxPictureAudits:200,maxPictureAuditCollections:35});
  let directory=await readItemIndexBrowsingManifest(env);
  if(threads.directoryChanged){
   directory=await readItemIndexBrowsingManifest(env);
