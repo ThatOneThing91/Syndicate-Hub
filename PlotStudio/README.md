@@ -1,4 +1,4 @@
-# Plot Studio 4.9
+# Plot Studio 4.10
 
 Select a saved base or copy a visible plot. **Check Spots** compares that blueprint with your own plot and makes no edits. Let your plot finish loading first. **Copy Log** lists sample differences in plot-local coordinates. A match requires a distinct object within 0.10 studs and 1° of the saved pose, with the expected dimensions and storey when available. Walls can swap ends, but both ends must line up.
 
@@ -13,6 +13,10 @@ You can switch from a pending preview to a single floor by tapping its button. T
 ## Finish a nearly complete build
 
 Open the same saved base and press **Check Spots**. The five floor buttons inspect the saved decks. Use **Paste / Repair** for individual objects and openings. Leave verified floors in place.
+
+- **Copy Log** lists all issues when 64 or fewer remain, including totals by missing item type. Barrel roof entries compare saved and live attributes when available. **Bounds only** means the save lacks a separate width and depth. A curved roof's model bounds can differ from the building footprint. Review the existing roof before placing another. Repair never sells or resizes an existing roof.
+- After three previous attempts, repair tests one repeatedly missing shelf or barrel roof per ID and level. It holds the rest of that group until the test piece verifies. With 13 to 64 unresolved entries, **Check Spots** marks up to 12 missing shelf locations in cyan.
+- Very thin upright cubes that cross a storey boundary use their center and height to correct stale floor labels. Repair removes small measurement errors from basic cube and cylinder dimensions while keeping the saved verification targets.
 
 - A **grid offset** means the object is present at the nearest quarter-stud point and still outside tolerance. Repair keeps the saved coordinates and never buys a replacement for that offset. If the editor lists a finer grid, Plot Studio can use it for outdoor items and lights. Moving an existing object requires a verified move sample. A coarse grid that would miss the target leaves the offset unresolved.
 - When 12 or fewer spots remain, **cyan boxes** show saved bounds for missing items and blocked openings for 30 seconds. These are local guides. A cyan box does not count as a placed object. **Copy Log** shows the missing item's saved model name when available, size, target and recorded attempts.

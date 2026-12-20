@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.9 | Storage Hunters
+  PLOT COPIER V4.10 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.9"
+local VERSION="4.10"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -61,7 +61,7 @@ local logs={}
 local folder="SyndicateHub/SavedBases"
 local function log(msg)
     table.insert(logs,os.date("%H:%M:%S").." "..tostring(msg))
-    if #logs>80 then table.remove(logs,1) end
+    if #logs>180 then table.remove(logs,1) end
     print("[Plot Copier] "..tostring(msg))
 end
 local function connect(sig,fn)
@@ -459,7 +459,7 @@ local function platformBounds(box,size)
 end
 -- Run the same geometry checks on captured models, older blueprints and
 -- replicated arrivals. A custom platform keeps its own ID, pivot and size.
-local function structuralLevel(kind,category,tag,box,size,base,h)
+local function structuralLevel(kind,category,tag,box,size,base,h,id)
     if kind=="Floor" then return slabPlane(box,size.Y,base,h,tag) or tag end
     if kind~="Item" and kind~="Wall" then return tag end
     if kind=="Item" and (category=="Shapes" or category=="Structural" or category=="Structures" or category=="Ceilings") then
@@ -468,6 +468,17 @@ local function structuralLevel(kind,category,tag,box,size,base,h)
         if plane and plane>0 and math.min(dims.X,dims.Z)>=6 and
             math.abs(surface.Y-base-h*plane)<=dims.Y*.5+.25 then
             return plane,true
+        end
+    end
+    -- A thin upright cube can extend into both adjacent slabs. Recover
+    -- only one-storey panels whose center and bottom identify the same level.
+    if category=="Shapes" and tostring(id)=="258" and math.abs(box.UpVector.Y)>.9999
+        and math.min(size.X,size.Z)<=.051 and size.Y>h and size.Y<=h+1.5 then
+        local center=box.Y-base
+        local level=math.round(center/h-.5)
+        if level>=1 and level<=4 and (not tag or tag==0 or tag==level-1) and
+            math.abs(center-(level+.5)*h)<=.5 and math.abs(center-size.Y*.5-level*h)<=1 then
+            return level
         end
     end
     if tag and tag~=0 then return tag end
@@ -510,7 +521,7 @@ local function normalizeLevels(bp)
         end
         local tag=tonumber(p.lv)
         local size=Vector3.new(tonumber(p.size[1]),tonumber(p.size[2]),tonumber(p.size[3]))
-        local plane,deck=structuralLevel(p.kind,p.category,tag,box,size,0,h)
+        local plane,deck=structuralLevel(p.kind,p.category,tag,box,size,0,h,p.id)
         if isCeiling(p) then
             plane,p.ceilingStorey=ceilingLevels(box,size,0,h,tonumber(p.ceilingStorey))
             if not plane then continue end
@@ -782,7 +793,7 @@ local function scene(plot,includeIgnored,pulse)
                             local raw=tonumber(m:GetAttribute("Storey"))
                             local lv,deck,ceilingStorey=raw
                             if frame then
-                                lv,deck=structuralLevel(kind,cat,lv,kind=="Wall" and cf or box,size,frame.Y,h)
+                                lv,deck=structuralLevel(kind,cat,lv,kind=="Wall" and cf or box,size,frame.Y,h,id)
                                 if cat=="Ceilings" and tostring(id)=="40" then
                                     local surface,owner=ceilingLevels(box,size,frame.Y,h,raw)
                                     lv,ceilingStorey=surface or lv,owner
@@ -1012,6 +1023,15 @@ local function supportPlan(bp,items,tick)
     end
     return plan
 end
+local function roofSettings(object)
+    local settings={}
+    for _,key in ipairs({"RoofPitch","RoofHeight","RoofSlope","RoofWidth","RoofDepth",
+        "RoofLength","RoofX","RoofZ","RoofRotation","RoofOverhang","RoofThickness"}) do
+        local value=object:GetAttribute(key)
+        if type(value)=="number" then settings[key]=value end
+    end
+    return settings
+end
 local function capture(plot,items,ignored)
     local origin=plotFrame(plot)
     if not origin then return nil,"Could not read this plot's origin" end
@@ -1040,13 +1060,7 @@ local function capture(plot,items,ignored)
         elseif item.kind=="Wall" then row.length=item.length;row.height=item.height
         elseif item.kind=="Roof" then
             row.style=item.style or "Hip"
-            row.roofSettings={}
-            for _,key in ipairs({"RoofPitch","RoofHeight","RoofSlope",
-                "RoofWidth","RoofDepth","RoofLength","RoofX","RoofZ",
-                "RoofRotation","RoofOverhang","RoofThickness"}) do
-                local value=object:GetAttribute(key)
-                if type(value)=="number" then row.roofSettings[key]=value end
-            end
+            row.roofSettings=roofSettings(object)
         end
         bp.parts[#bp.parts+1]=row
     end
@@ -1662,7 +1676,7 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
         checkSupport(bp,plan or supportPlan(bp),origin,physical,{},matched,links,issues)
         return matched,0,links,issues,{},{}
     end
-    local buckets,byGuid,kinds,itemIds={},{},{},{}
+    local buckets,byGuid,kinds,itemIds,roofs={},{},{},{},{}
     local function bucketKey(x,y,z)
         return x..":"..y..":"..z
     end
@@ -1678,6 +1692,7 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
     for _,p in ipairs(bp.parts) do if p.legacyBounds then needBounds=true;break end end
     for j,row in ipairs(physical) do
         kinds[row.kind]=true
+        if row.kind=="Roof" then roofs[#roofs+1]=j end
         if row.kind=="Item" and row.id then itemIds[tostring(row.id)]=true end
         local key=bucketKey(bucketCoord(row.cf.Position))
         index(j,key)
@@ -1719,6 +1734,20 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
                     end
                 end
             end end end
+        end
+        -- Curved roof bounds can shift vertically farther than the normal
+        -- search radius. Never buy another at the same center just for that.
+        if desired and p.kind=="Roof" and p.style=="Barrel" then
+            for _,j in ipairs(roofs) do
+                local row=physical[j]
+                local delta=row.cf.Position-desired.Position
+                if sameType(p,row) and math.abs(delta.Y)>3 and
+                    math.abs(delta.Y)<(tonumber(bp.storeyHeight) or 15)*.75 and
+                    delta.X^2+delta.Z^2<=POSITION_EPS^2 and
+                    (row.lv==nil or row.lv==tonumber(p.lv)) then
+                    neighbors[#neighbors+1]=j
+                end
+            end
         end
         table.sort(edges,function(a,b)
             if a.distance==b.distance then return a.index<b.index end
@@ -1903,6 +1932,25 @@ local function bestGrid(cf,initial,steps)
     end
     return step,miss
 end
+-- Do not send 0.049999993 for a 0.05-stud cube or inflate a nominal
+-- 14 x 60 x 14 cylinder. Keep the original bounds for verification.
+local function shapeSize(p)
+    local id=tostring(p.id)
+    local function dimension(value)
+        local n=tonumber(value)
+        local nominal=math.round(n*20)/20
+        local tolerance=id=="260" and .0045 or id=="258" and .00001 or 0
+        if nominal>0 and math.abs(nominal-n)<=tolerance then return nominal end
+        return n
+    end
+    return Vector3.new(dimension(p.size[1]),dimension(p.size[2]),dimension(p.size[3]))
+end
+local function roofFootprint(p)
+    local a=type(p.roofSettings)=="table" and p.roofSettings or {}
+    local w,d=tonumber(a.RoofWidth),tonumber(a.RoofDepth or a.RoofLength)
+    if w and d and w>0 and d>0 and w<10000 and d<10000 then return w,d,true end
+    return tonumber(p.size[1]),tonumber(p.size[3]),false
+end
 local function placeOne(part,origin,storey,stagingCf,wall,steps)
     local cf=stagingCf or expectedCf(part,origin)
     if not cf then return false,"Invalid captured CFrame" end
@@ -1943,10 +1991,7 @@ local function placeOne(part,origin,storey,stagingCf,wall,steps)
         if part.wallIndex or part.wallUnresolved then return false,"Unconfirmed wall" end
         local r=remote("Item")
         if not r then return false,"PlaceItem remote unavailable" end
-        local sz=part.size or {2,2,2}
-        local optionalSize=part.category=="Shapes" and
-            Vector3.new(tonumber(sz[1]) or 2,tonumber(sz[2]) or 2,
-                tonumber(sz[3]) or 2) or nil
+        local optionalSize=part.category=="Shapes" and shapeSize(part) or nil
         -- Preserve actual item ID and category instead of replacing it
         -- with a guessed generic item.
         local step=.25
@@ -1965,9 +2010,8 @@ local function placeOne(part,origin,storey,stagingCf,wall,steps)
         local color=type(rgb)=="table" and Color3.new(
             tonumber(rgb[1]) or .5,tonumber(rgb[2]) or .5,
             tonumber(rgb[3]) or .5) or Color3.fromRGB(90,90,90)
-        r:FireServer(roofStyle,pos.X,pos.Z,
-            tonumber(part.size and part.size[1]) or 10,
-            tonumber(part.size and part.size[3]) or 10,
+        local w,d=roofFootprint(part)
+        r:FireServer(roofStyle,pos.X,pos.Z,w,d,
             .6,.8,.4,color,tostring(part.material or "Slate"),nil,lv)
     else
         return false,"Unsupported captured type"
@@ -2470,18 +2514,24 @@ local function panelInfo(row,origin,gap)
 end
 local function issueSummary(bp,issues,origin,separated)
     local counts={snapped=0,off=0,missing=0,pending=0,ambiguous=0,unsupported=0,blocked=0,partial=0}
-    local shown,structural=0,0
+    local shown,structural,total=0,0,0
+    local missingByType={}
     local waiting={}
     for _,issue in pairs(issues) do
+        total+=1
         if issue.support then waiting[issue.support]=(waiting[issue.support] or 0)+1 end
     end
     for i,p in ipairs(bp.parts) do
         local issue=issues[i]
         if issue then
             counts[issue.kind]=counts[issue.kind]+1
+            if issue.kind=="missing" then
+                local label=tostring(p.category or p.kind).." "..tostring(p.id or p.style or "")
+                missingByType[label]=(missingByType[label] or 0)+1
+            end
             if issue.gridSnap then counts.snapped+=1 end
             local priority=openingCategory(p.category) or isDeck(p) or p.kind=="Roof"
-            if priority and structural<18 or not priority and shown<12 then
+            if total<=64 or priority and structural<18 or not priority and shown<12 then
                 local desired=unpackCf(p.cf)
                 local description="#"..i.." "..tostring((p.kind=="Item" or isCeiling(p)) and p.category or p.kind)..
                     " "..tostring(p.id or p.style or "").." F"..(levelOf(p)+1)..
@@ -2494,7 +2544,19 @@ local function issueSummary(bp,issues,origin,separated)
                     if issue.attempts then description..=" | prior attempts "..issue.attempts end
                 end
                 if waiting[i] then description=description.." | waiting on this piece: "..waiting[i] end
-                if (isDeck(p) or issue.kind=="missing") and validSize(p.size) then
+                if p.kind=="Roof" and validSize(p.size) then
+                    local w,d,explicit=roofFootprint(p)
+                    local fields={}
+                    if type(p.roofSettings)=="table" then
+                        for key,value in pairs(p.roofSettings) do
+                            if type(value)=="number" then table.insert(fields,tostring(key).."="..value) end
+                        end
+                    end
+                    table.sort(fields)
+                    description..=string.format(" | %s %.3f x %.3f | settings %s",
+                        explicit and "footprint" or "bounds only",w,d,#fields>0 and table.concat(fields,", ") or "none")
+                end
+                if (isDeck(p) or issue.kind=="missing" or p.kind=="Roof") and validSize(p.size) then
                     description=description.." | size "..table.concat(p.size," x ")
                     if issue.gaps then description=description.." | "..#issue.gaps.." uncovered rectangles" end
                 end
@@ -2502,7 +2564,15 @@ local function issueSummary(bp,issues,origin,separated)
                     local actual=origin:ToObjectSpace(observedCf(p,issue.row))
                     description=description..string.format(" | got %s | %s, %.3f studs, %.2f deg",
                         tostring(actual.Position),issue.reason,issue.distance,issue.angle)
-                    if isCeiling(p) then
+                    if p.kind=="Roof" then
+                        local fields={}
+                        for key,value in pairs(roofSettings(issue.row.object)) do
+                            table.insert(fields,key.."="..value)
+                        end
+                        table.sort(fields)
+                        if #fields>0 then description..=" | live settings "..table.concat(fields,", ") end
+                    end
+                    if isCeiling(p) or p.kind=="Roof" then
                         local size=issue.row.size
                         description..=string.format(" | actual %.3f x %.3f x %.3f",size.X,size.Y,size.Z)
                     elseif issue.gridSnap then
@@ -2518,10 +2588,17 @@ local function issueSummary(bp,issues,origin,separated)
             end
         end
     end
+    if total>shown+structural then log("Showing "..(shown+structural).." of "..total.." unresolved entries.") end
     counts.separate=0
     for _,entry in pairs(separated or {}) do
         counts.separate+=1
         if counts.separate<=12 then log("Separate layer | "..panelInfo(entry.row,origin,entry.gap)) end
+    end
+    if counts.missing>0 and total<=64 then
+        local labels={}
+        for key,n in pairs(missingByType) do labels[#labels+1]=key.." x"..n end
+        table.sort(labels)
+        log("Missing by type | "..table.concat(labels,", "))
     end
     counts.floorNote,counts.floorInfo=floorReport(bp,issues,true)
     log(string.format("Spots: %d off, %d missing, %d partial, %d blocked, %d ambiguous, %d pending, %d unsupported",
@@ -2655,12 +2732,15 @@ end
 -- A local box is only a visual aid. It has no collision or inventory ID.
 -- Limit previews to the tail of a repair, never a whole fresh blueprint.
 local function showTargets(own,origin,bp,state)
-    if #bp.parts-state.count>12 then return end
+    local remaining=#bp.parts-state.count
+    if remaining>64 then return end
     local base=own:FindFirstChild("Base")
     local floor=base and base:FindFirstChild("Floor")
     if not floor or not floor:IsA("BasePart") then return end
-    for i,issue in pairs(state.issues) do
-        local p=bp.parts[i]
+    for i,p in ipairs(bp.parts) do
+        local issue=state.issues[i]
+        if not issue then continue end
+        if remaining>12 and (p.category~="Shelves" or #targetMarks>=12) then continue end
         if issue.kind~="missing" and not issue.unassigned and
             not (issue.kind=="blocked" and openingCategory(p.category)) then continue end
         local cf=unpackCf(p.cf)
@@ -2991,6 +3071,15 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                     lv+1,p.deck and "PlaceItem (deck)" or "PlaceFloor",i,lv,p.cf[2],tonumber(p.size[1]),tonumber(p.size[3]),tile and " tile" or ""))
             end
         end
+        if not spot and not tile and not isDeck(bp.parts[i]) and
+            (tonumber(progress.attempts[key]) or 0)>=3 then
+            local p=bp.parts[i]
+            if p.category=="Shapes" then
+                log("Retry shape #"..i.." F"..(levelOf(p)+1).." | requested size "..tostring(shapeSize(p)))
+            elseif p.category=="Shelves" or p.kind=="Roof" then
+                log("Retry #"..i.." "..tostring(p.id).." F"..(levelOf(p)+1).." | checking arrival")
+            end
+        end
         attempted[i]=true
         if isCeiling(bp.parts[i]) then return verifyCeiling(i,tile) end
         return true
@@ -3076,10 +3165,42 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             tonumber(p.size[2]),tonumber(p.size[3]))}
         return true
     end
+    -- If several shelves or curved roofs have failed repeatedly, try the
+    -- least-attempted spot first. Only release the others after a fresh
+    -- scan proves that one worked. This never applies to deck pieces.
+    local probes,probeFor={},{}
+    for i,p in ipairs(bp.parts) do
+        local issue=baseline.issues[i]
+        if not issue or issue.kind~="missing" or (issue.attempts or 0)<3 then continue end
+        if not ((p.kind=="Item" and p.category=="Shelves" and not p.deck) or
+            (p.kind=="Roof" and p.style=="Barrel")) then continue end
+        local key=p.kind.."/"..tostring(p.id).."/"..levelOf(p)
+        local probe=probes[key]
+        if not probe then
+            probe={first=i,count=0}
+            probes[key]=probe
+        end
+        if issue.attempts<baseline.issues[probe.first].attempts then probe.first=i end
+        probe.count+=1
+        probeFor[i]=probe
+    end
     local function directPhase(pass,phase)
         local targets={}
         for _,i in ipairs(phase) do
             local issue=state.issues[i]
+            local probe=probeFor[i]
+            if probe then
+                if i==probe.first then
+                    if attempted[i] then continue end
+                elseif not state.matched[probe.first] then
+                    if pass==2 and not probe.reported then
+                        log("No verified result for #"..probe.first..". Held "..(probe.count-1)..
+                            " similar requests on F"..(phase.level+1)..".")
+                        probe.reported=true
+                    end
+                    continue
+                end
+            end
             -- A movable item that got no response takes the staging path
             -- after settling. An off-target item is never placed a second time.
             if issue and issue.kind=="missing" and

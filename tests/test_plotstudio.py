@@ -113,6 +113,10 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_preview49.luau")
         self.assertIn("Plot Studio preview recovery passed", log)
 
+    def test_large_repair410(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_large_repair410.luau")
+        self.assertIn("Large repair checks passed", log)
+
     def test_diagnostic_snapshot(self):
         self.run_luau("PlotStudio/PlotStudio_Diagnostic.lua", checks="""
             mock.item("101",CFrame.new(12,1,0),"chair001")
