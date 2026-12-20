@@ -1,4 +1,4 @@
-# Plot Studio 4.10
+# Plot Studio 4.11
 
 Select a saved base or copy a visible plot. **Check Spots** compares that blueprint with your own plot and makes no edits. Let your plot finish loading first. **Copy Log** lists sample differences in plot-local coordinates. A match requires a distinct object within 0.10 studs and 1° of the saved pose, with the expected dimensions and storey when available. Walls can swap ends, but both ends must line up.
 
@@ -9,6 +9,15 @@ Select the saved base and tap **Paste / Repair**. Check the destination plot nam
 The preview displays five steps and elapsed seconds. It finds your plot and progress file, scans the destination, compares saved pieces, checks floor access, then prepares confirmation. A slow upper-floor access check holds that level while ground-floor work can proceed. **Copy Log** shows the last preview step and any pending access checks. Use **Paste / Repair** again after access is confirmed to finish held pieces.
 
 You can switch from a pending preview to a single floor by tapping its button. Tap the same floor again to confirm a deck repair. For the full base use **Paste / Repair**. **Stop** cancels a pending check or an active build. If a preview stalls for 20 seconds without progress, the controls reset and **Copy Log** identifies the last step.
+
+## Test a missing barrel roof
+
+1. Select the existing save and use **Check Spots**. A red outline can indicate a roof that is present but differs from the save. Review **Copy Log** for its index and the saved and live settings.
+2. Tap **Test Roof** to preview the first missing barrel roof. Check its number, floor, center and dimensions. The preview makes no changes.
+3. Tap **Confirm #** with that roof number to request only that piece. Placement can cost currency. The test never orders shelves, other roofs or floors. A changed selection requires a new preview.
+4. Inspect the result. If it does not verify, keep the roof in place and copy the log before trying anything else. Automatic repair pauses further barrel requests for that run after the first unconfirmed placement. Existing roofs are never sold, replaced or resized by these buttons.
+
+Height, overhang and rotation now come from saved attributes when present. A **footprint** uses saved width and depth. An **estimated footprint** uses the measured ridge, overhang, arch bounds, height and a five-stud building grid. The estimate was fitted to six observed barrels and can be wrong. **Bounds only** falls back to the model dimensions when the estimate does not fit. Check the preview before buying. Verification still compares the placed object with the original save, including its settings.
 
 ## Finish a nearly complete build
 

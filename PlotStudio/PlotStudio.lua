@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.10 | Storage Hunters
+  PLOT COPIER V4.11 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.10"
+local VERSION="4.11"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -37,7 +37,7 @@ local current=nil
 local selectedPlot=nil
 local selectedBase=nil
 local library={}
-local armed,pasteButton,deleteButton,deletion,checking,detail
+local armed,pasteButton,deleteButton,deletion,checking,detail,roofButton
 local floorButtons={}
 local panelMarks,targetMarks,marksExpire={},{},0
 local function clearMarks()
@@ -54,6 +54,7 @@ local function disarm()
     end
     if checking and checking.paste and detail then detail.Text="" end
     armed,deletion,checking=nil,nil,nil
+    if roofButton then roofButton.Text="TEST ROOF" end
     if deleteButton then deleteButton.Text="DELETE BASE" end
     if pasteButton then pasteButton.Text="PASTE / REPAIR" end
 end
@@ -1436,6 +1437,13 @@ local function mismatch(p,desired,row)
     if not sameType(p,row) then return "identity" end
     if isCeiling(p) and not row.ceilingStorey then return "ceiling size or height" end
     if row.lv and tonumber(p.lv) and row.lv~=tonumber(p.lv) then return "storey" end
+    if p.kind=="Roof" and type(p.roofSettings)=="table" then
+        for _,field in ipairs({"RoofHeight","RoofOverhang","RoofRotation","RoofPitch"}) do
+            local wanted=tonumber(p.roofSettings[field])
+            local got=row.object and tonumber(row.object:GetAttribute(field))
+            if wanted and (not got or math.abs(wanted-got)>.001) then return field end
+        end
+    end
     if not sameGeometry(p,row) then return "size" end
     local actual=observedCf(p,row)
     local delta=desired.Position-actual.Position
@@ -1741,9 +1749,9 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
             for _,j in ipairs(roofs) do
                 local row=physical[j]
                 local delta=row.cf.Position-desired.Position
-                if sameType(p,row) and math.abs(delta.Y)>3 and
+                if sameType(p,row) and delta.Magnitude>3 and
                     math.abs(delta.Y)<(tonumber(bp.storeyHeight) or 15)*.75 and
-                    delta.X^2+delta.Z^2<=POSITION_EPS^2 and
+                    delta.X^2+delta.Z^2<=1.5^2 and
                     (row.lv==nil or row.lv==tonumber(p.lv)) then
                     neighbors[#neighbors+1]=j
                 end
@@ -1945,11 +1953,48 @@ local function shapeSize(p)
     end
     return Vector3.new(dimension(p.size[1]),dimension(p.size[2]),dimension(p.size[3]))
 end
-local function roofFootprint(p)
+-- Roof bounds are measured along a generated segment. The other two
+-- axes can be tilted across the arch. Fit only the observed five-stud
+-- barrel family, never use a low-confidence estimate as a verified match.
+local function roofPlan(p)
     local a=type(p.roofSettings)=="table" and p.roofSettings or {}
+    local cf=unpackCf(p.cf)
+    if not cf or not validSize(p.size) then return end
     local w,d=tonumber(a.RoofWidth),tonumber(a.RoofDepth or a.RoofLength)
-    if w and d and w>0 and d>0 and w<10000 and d<10000 then return w,d,true end
-    return tonumber(p.size[1]),tonumber(p.size[3]),false
+    local barrel=p.style=="Barrel" or p.id=="Roof_Barrel"
+    local function option(key,default)
+        local value=tonumber(a[key])
+        if value and value>=0 and value<10000 then return value end
+        return default
+    end
+    local plan={x=cf.X,z=cf.Z,height=option("RoofHeight",.6),overhang=option("RoofOverhang",.8),
+        rotation=option("RoofRotation",barrel and 0 or .4),source="footprint"}
+    if w and d and w>0 and d>0 and w<10000 and d<10000 then
+        plan.w,plan.d=w,d
+        return plan
+    end
+    plan.source="bounds only"
+    plan.w,plan.d=tonumber(p.size[1]),tonumber(p.size[3])
+    if not barrel or not tonumber(a.RoofHeight) or not tonumber(a.RoofOverhang) then return plan end
+    local along=cf.RightVector:Abs()
+    local trim=2*plan.overhang+.5
+    local length=plan.w-trim
+    -- Empirical correction from the six logged barrel envelopes. Require
+    -- agreement with grid-aligned edges and a nearly horizontal ridge.
+    local span=math.sqrt(tonumber(p.size[2])^2+plan.d^2)-trim-.4*plan.height
+    local l,b=math.round(length/5)*5,math.round(span/5)*5
+    if math.abs(length-l)>.03 or math.abs(span-b)>.5 or math.min(l,b)<5 or
+        math.max(along.X,along.Z)<.9999 then return plan end
+    if along.X>along.Z then w,d=l,b else w,d=b,l end
+    local x=math.round((cf.X-w/2)/5)*5+w/2
+    local z=math.round((cf.Z-d/2)/5)*5+d/2
+    if math.abs(x-cf.X)>1.1 or math.abs(z-cf.Z)>1.1 then return plan end
+    plan.x,plan.z,plan.w,plan.d,plan.source=x,z,w,d,"estimated footprint"
+    return plan
+end
+local function roofDescription(plan)
+    return string.format("%s %.3f x %.3f at %.3f, %.3f | height %.4f overhang %.4f rotation %g",
+        plan.source,plan.w,plan.d,plan.x,plan.z,plan.height,plan.overhang,plan.rotation)
 end
 local function placeOne(part,origin,storey,stagingCf,wall,steps)
     local cf=stagingCf or expectedCf(part,origin)
@@ -2003,16 +2048,17 @@ local function placeOne(part,origin,storey,stagingCf,wall,steps)
     elseif part.kind=="Roof" then
         local r=remote("Roof")
         if not r then return false,"PlaceRoof remote unavailable" end
-        local pos=origin:ToObjectSpace(cf).Position
         local roofStyle=part.style or
             tostring(part.id or ""):match("^Roof_(.+)") or "Hip"
         local rgb=part.color
         local color=type(rgb)=="table" and Color3.new(
             tonumber(rgb[1]) or .5,tonumber(rgb[2]) or .5,
             tonumber(rgb[3]) or .5) or Color3.fromRGB(90,90,90)
-        local w,d=roofFootprint(part)
-        r:FireServer(roofStyle,pos.X,pos.Z,w,d,
-            .6,.8,.4,color,tostring(part.material or "Slate"),nil,lv)
+        local plan=roofPlan(part)
+        if not plan then return false,"Invalid roof geometry" end
+        log("F"..(lv+1).." "..roofStyle.." | "..roofDescription(plan))
+        r:FireServer(roofStyle,plan.x,plan.z,plan.w,plan.d,
+            plan.height,plan.overhang,plan.rotation,color,tostring(part.material or "Slate"),nil,lv)
     else
         return false,"Unsupported captured type"
     end
@@ -2545,7 +2591,7 @@ local function issueSummary(bp,issues,origin,separated)
                 end
                 if waiting[i] then description=description.." | waiting on this piece: "..waiting[i] end
                 if p.kind=="Roof" and validSize(p.size) then
-                    local w,d,explicit=roofFootprint(p)
+                    local plan=roofPlan(p)
                     local fields={}
                     if type(p.roofSettings)=="table" then
                         for key,value in pairs(p.roofSettings) do
@@ -2553,8 +2599,8 @@ local function issueSummary(bp,issues,origin,separated)
                         end
                     end
                     table.sort(fields)
-                    description..=string.format(" | %s %.3f x %.3f | settings %s",
-                        explicit and "footprint" or "bounds only",w,d,#fields>0 and table.concat(fields,", ") or "none")
+                    description..=" | "..(plan and roofDescription(plan) or "invalid roof")..
+                        " | ridge "..tostring(desired and desired.RightVector).." | settings "..(#fields>0 and table.concat(fields,", ") or "none")
                 end
                 if (isDeck(p) or issue.kind=="missing" or p.kind=="Roof") and validSize(p.size) then
                     description=description.." | size "..table.concat(p.size," x ")
@@ -2806,6 +2852,7 @@ local function checkSpots()
             if ok then marked[row.object]=true;table.insert(panelMarks,highlight) end
         end
         for i,issue in pairs(state.issues) do
+            if bp.parts[i].kind=="Roof" and issue.kind=="off" then mark(issue.row,COLORS.red) end
             if isCeiling(bp.parts[i]) then
                 mark(issue.blocker,COLORS.red)
                 if issue.kind=="off" then mark(issue.row,COLORS.red) end
@@ -2923,6 +2970,12 @@ end
 local function transfer(bp,own,origin,state,progress,path,profile,approved,tileBudget,onlyLevel)
     local baseline=state
     local order,phases=orderedTargets(bp,onlyLevel)
+    local roofIndex=onlyLevel=="roof" and approved.roofIndex
+    if roofIndex then
+        order={roofIndex}
+        phases={{roofIndex,kind="Roof",level=levelOf(bp.parts[roofIndex])}}
+    end
+    local barrelPaused=false
     local floorSends,heldLevels={ [0]=0,0,0,0,0 },{}
     local activeFloor
     local sent,moved,staged,total=0,0,0,#bp.parts
@@ -3174,6 +3227,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         if not issue or issue.kind~="missing" or (issue.attempts or 0)<3 then continue end
         if not ((p.kind=="Item" and p.category=="Shelves" and not p.deck) or
             (p.kind=="Roof" and p.style=="Barrel")) then continue end
+        if roofIndex then continue end
         local key=p.kind.."/"..tostring(p.id).."/"..levelOf(p)
         local probe=probes[key]
         if not probe then
@@ -3223,9 +3277,13 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                 return a<b
             end)
         end
-        local batch=phase.kind=="Floor" and 3 or openingCategory(bp.parts[phase[1]].category) and 1 or (pass==1 and 7 or 4)
+        local batch=phase.kind=="Floor" and 3 or
+            (phase.kind=="Roof" or openingCategory(bp.parts[phase[1]].category)) and 1 or (pass==1 and 7 or 4)
         for first=1,#targets,batch do
             local before=state
+            local index=targets[first]
+            local barrel=phase.kind=="Roof" and bp.parts[index].style=="Barrel"
+            if barrel and (barrelPaused or attempted[index]) then continue end
             local last=math.min(first+batch-1,#targets)
             for j=first,last do
                 if not active() then return end
@@ -3240,6 +3298,17 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             if not active() then return end
             task.wait(pass==1 and .4 or .7)
             if not scan() then return end
+            if barrel and not state.matched[index] then
+                for _,delay in ipairs({.5,1,1.5}) do
+                    if not active() or state.matched[index] then break end
+                    task.wait(delay)
+                    if not scan() then return end
+                end
+                if not state.matched[index] then
+                    barrelPaused=true
+                    log("Barrel roof #"..index.." did not verify. Paused further barrel requests.")
+                end
+            end
             -- A server snap can be farther than the normal two-stud search.
             -- Only associate a new GUID when exactly one request and one new
             -- free-standing model in this batch share that identity.
@@ -3505,6 +3574,13 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         inform(stopped,true)
         return
     end
+    if roofIndex then
+        local verified=state.matched[roofIndex]
+        detail.Text="Only this roof was checked for placement. See COPY LOG for dimensions."
+        inform((cancel and "STOPPED | " or "").."Roof #"..roofIndex..
+            (verified and " verified" or " unconfirmed").." | "..sent.." requests",not verified)
+        return
+    end
     if onlyLevel~=nil then
         local row=floors[onlyLevel]
         detail.Text=row.reason or (row.verified<row.saved and "Floor still incomplete. COPY LOG shows the requests and missing areas." or
@@ -3599,6 +3675,45 @@ local function paste(onlyLevel,request)
         return
     end
     local floorRows=showFloors(bp,state)
+    if onlyLevel=="roof" then
+        local i
+        for index,p in ipairs(bp.parts) do
+            local issue=state.issues[index]
+            if p.kind=="Roof" and p.style=="Barrel" and issue and issue.kind=="missing" then
+                i=index
+                break
+            end
+        end
+        if not i or next(state.extras) or state.count==0 and #state.physical>0 then
+            disarm()
+            inform(not i and "No missing barrel roof. CHECK SPOTS marks incorrect roofs red." or
+                "Check the destination before testing a roof.",true)
+            return
+        end
+        local plan=roofPlan(bp.parts[i])
+        local confirmed=armed and armed.onlyLevel=="roof" and armed.bp==bp and armed.plot==own
+            and armed.roofIndex==i and sameDestination(own,armed.origin)
+        if confirmed then
+            for j in pairs(armed.matched) do if not state.matched[j] then confirmed=false;break end end
+        end
+        disarm()
+        if not confirmed then
+            armed={onlyLevel="roof",roofIndex=i,bp=bp,plot=own,origin=origin,matched=state.matched}
+            roofButton.Text="CONFIRM #"..i
+            detail.Text=roofDescription(plan)
+            log("Roof #"..i.." | "..detail.Text)
+            inform(own.Name.." | Test one F"..(levelOf(bp.parts[i])+1).." roof #"..i..". May cost currency.")
+            return
+        end
+        busy=true;cancel=false
+        inform("Testing roof #"..i.." on "..own.Name)
+        task.spawn(function()
+            local ok,problem=pcall(transfer,bp,own,origin,state,progress,path,nil,{roofIndex=i},{},"roof")
+            busy=false
+            if not ok then inform("Roof test error: "..tostring(problem),true) end
+        end)
+        return
+    end
     if onlyLevel~=nil then
         local row=floorRows[onlyLevel]
         local prefix="F"..(onlyLevel+1).." | "
@@ -3742,7 +3857,7 @@ local function requestPaste(level)
     if deletion or (armed and armed.onlyLevel~=level) then disarm() end
     local request={paste=true,level=level,seconds=0,idle=0}
     checking=request
-    previewStatus(request,1,"Checking "..(level and "F"..(level+1) or "your plot").." | Finding destination")
+    previewStatus(request,1,"Checking "..(level=="roof" and "roofs" or level and "F"..(level+1) or "your plot").." | Finding destination")
     if task.delay then task.delay(1,previewClock,request) end
     if level==nil then pasteButton.Text="CHECKING..." end
     task.wait()
@@ -3821,8 +3936,11 @@ end,true)
 action(2,1,"SAVE BASE",saveCurrent,true)
 deleteButton=action(3,1,"DELETE BASE",deleteSelected)
 deleteButton.TextColor3=COLORS.red
-pasteButton=btn(win,"PASTE / REPAIR",14,buttonY+37,2*bw+9,35,
+pasteButton=btn(win,"PASTE / REPAIR",14,buttonY+37,bw,35,
     function() requestPaste(nil) end,true)
+roofButton=btn(win,"TEST ROOF",14+bw+9,buttonY+37,bw,35,
+    function() requestPaste("roof") end,true)
+if W<460 then pasteButton.TextSize=10;roofButton.TextSize=10 end
 action(3,2,"STOP",function()
     local preview=armed or deletion or checking
     cancel=true
