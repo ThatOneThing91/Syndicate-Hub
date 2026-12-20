@@ -1,9 +1,8 @@
 -- Plot Studio Diagnostic Capture
 -- Read-only snapshot + temporary passive capture of plot build remotes.
 -- It does not place, move, paint, group, or bulldoze anything.
--- Defaults match the recent test: source Plot3, destination Plot5.
--- Execute this, then for up to 3 minutes manually move ONE misaligned wall,
--- place ONE Shape (258/260 if available), and place ONE Barrel roof correctly.
+-- To calibrate Plot Studio, on your own plot select a free-standing chair,
+-- cancel the move, then move that same chair to a new spot and let it settle.
 -- Press "Finish + Copy Report" when done. The report is also saved locally.
 
 local Players = game:GetService("Players")
@@ -15,7 +14,30 @@ local player = Players.LocalPlayer
 if not player then return end
 
 local SOURCE_PLOT_NAME = "Plot3"
-local TARGET_PLOT_NAME = "Plot5"
+local function destinationName()
+    local plots = workspace:FindFirstChild("_Plots")
+    if plots then
+        for _, plot in ipairs(plots:GetChildren()) do
+            local id = tonumber(plot:GetAttribute("OwnerUserId") or plot:GetAttribute("OwnerId")
+                or plot:GetAttribute("OwnerID") or plot:GetAttribute("PlayerUserId") or plot:GetAttribute("UserId"))
+            local name = plot:GetAttribute("OwnerUsername") or plot:GetAttribute("OwnerName")
+                or plot:GetAttribute("Owner")
+            local owner = plot:FindFirstChild("Owner") or plot:FindFirstChild("OwnerPlayer")
+            local sign = plot:FindFirstChild("OwnerHeadshot",true)
+            local label = sign and sign:FindFirstChild("OwnerName",true)
+            if not name and label then
+                if label:IsA("TextLabel") then name = label.Text
+                elseif label:IsA("StringValue") then name = label.Value end
+            end
+            if type(name)=="string" then name=name:match("@([%w_]+)") or name end
+            if id == player.UserId or (not id and (name == player.Name or
+                (owner and owner:IsA("ObjectValue") and owner.Value == player))) then
+                return plot.Name
+            end
+        end
+    end
+end
+local TARGET_PLOT_NAME = destinationName() or "Plot5"
 local BLUEPRINT_PATH = "SyndicateHub/SavedBases/festive.json"
 local CAPTURE_SECONDS = 180
 local MAX_REMOTE_CALLS = 80
@@ -347,6 +369,8 @@ local function compareBlueprintWalls(blueprint, targetSnapshot)
 end
 
 local function buildReport()
+    local ownedName = destinationName()
+    TARGET_PLOT_NAME = ownedName or TARGET_PLOT_NAME
     local plotFolder = workspace:FindFirstChild("_Plots")
     local source = plotFolder and plotFolder:FindFirstChild(SOURCE_PLOT_NAME)
     local target = plotFolder and plotFolder:FindFirstChild(TARGET_PLOT_NAME)
@@ -359,6 +383,7 @@ local function buildReport()
         placeId=game.PlaceId, jobId=game.JobId,
         player={name=player.Name, userId=player.UserId},
         sourcePlotName=SOURCE_PLOT_NAME, targetPlotName=TARGET_PLOT_NAME,
+        ownTargetVerified=ownedName~=nil,
         hookInstalled=hookInstalled, hookError=hookError,
         capturedRemoteCalls=capturedCalls,
         availablePlotRemotes=listPlotRemotes(),
@@ -406,6 +431,7 @@ end
 local watched = {
     PlaceWall=true, PlaceItem=true, PlaceShapeGroup=true, GroupShapes=true,
     UngroupShapes=true, PlaceRoof=true, MoveItem=true, MoveGroup=true,
+    BeginMoveItem=true, CancelMoveItem=true,
     PaintWallSide=true, ColorItem=true, MaterialItem=true, PlaceWindow=true
 }
 local plotEvents = RS:FindFirstChild("Events")
@@ -504,7 +530,7 @@ local okGui, guiResult = pcall(function()
     hint.TextSize = 9
     hint.TextWrapped = true
     hint.TextColor3 = Color3.fromRGB(175, 166, 195)
-    hint.Text = "Move one bad wall, then test one Shape and the Barrel roof."
+    hint.Text = "Cancel a chair move, then move the same chair. Wait for it to settle."
     hint.Parent = panel
     return screen
 end)
@@ -514,7 +540,7 @@ ENV[ENV_KEY] = finish
 log("Read-only snapshot ready for " .. SOURCE_PLOT_NAME .. " -> " .. TARGET_PLOT_NAME .. ".")
 log("Blueprint path: " .. BLUEPRINT_PATH)
 if hookInstalled then
-    log("For 3 minutes, manually move one bad wall, place one Shape 258/260, and place one Barrel roof.")
+    log("On your plot cancel a chair move, move that chair, wait for it to settle, then finish.")
 else
     log("Remote-call capture unavailable; snapshot will still include plots, blueprint, and remote names.")
 end

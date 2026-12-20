@@ -1,0 +1,45 @@
+"""Run the production scripts in a simulated Roblox plot. Set LUAU to the CLI path."""
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class PlotStudioTests(unittest.TestCase):
+    def run_luau(self, *files, checks=""):
+        paths = ["tests/plotstudio_mock.luau", *files]
+        source = "\n".join((ROOT / name).read_text(encoding="utf-8") for name in paths)
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "studio.luau"
+            script.write_text(source + "\n" + checks, encoding="utf-8")
+            result = subprocess.run([os.environ.get("LUAU", "luau"), str(script)],
+                                    capture_output=True, timeout=30, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout
+
+    def test_spots(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_geometry.luau")
+        self.assertIn("Plot Studio geometry checks passed", log)
+
+    def test_repair(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_repair.luau")
+        self.assertIn("Plot Studio repair checks passed", log)
+
+    def test_diagnostic_snapshot(self):
+        self.run_luau("PlotStudio/PlotStudio_Diagnostic.lua", checks="""
+            mock.item("101",CFrame.new(12,1,0),"chair001")
+            local report=buildReport()
+            assert(report.ownTargetVerified and report.targetPlotName=="Plot1")
+            assert(report.targetPlot.objects[1].attributes.GUID=="chair001")
+            assert(report.targetPlot.objects[1].cframe.components[1]==12)
+            assert(watched.BeginMoveItem and watched.CancelMoveItem and watched.MoveItem)
+            mock.plot:SetAttribute("OwnerUserId",99)
+            assert(not buildReport().ownTargetVerified)
+        """)
+
+
+if __name__ == "__main__":
+    unittest.main()

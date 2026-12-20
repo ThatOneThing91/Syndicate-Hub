@@ -1,11 +1,11 @@
 --[[
-  PLOT COPIER V3.9 | Storage Hunters
+  PLOT COPIER V4.0 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
   Optional public GitHub library: SavedBases/index.json
   Paste is experimental, verifies each supported category, and never deletes items.
-  Existing structures must be cleared by the owner before a fresh paste.
+  CHECK SPOTS is read-only. PASTE / REPAIR always targets your own plot.
 ]]
 local Players=game:GetService("Players")
 local RS=game:GetService("ReplicatedStorage")
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="3.9"
+local VERSION="4.0"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -37,7 +37,11 @@ local current=nil
 local selectedPlot=nil
 local selectedBase=nil
 local library={}
-local armed=false
+local armed,pasteButton
+local function disarm()
+    armed=nil
+    if pasteButton then pasteButton.Text="PASTE / REPAIR" end
+end
 local logs={}
 local folder="SyndicateHub/SavedBases"
 local baseUrl="https://raw.githubusercontent.com/ThatOneThing91/Syndicate-Hub/main/SavedBases/"
@@ -253,6 +257,10 @@ local function ownerInfo(plot)
     return nil,candidate
 end
 local function plotOwner(plot)
+    for _,key in ipairs({"OwnerUserId","OwnerId","OwnerID","PlayerUserId","UserId"}) do
+        local id=tonumber(plot:GetAttribute(key))
+        if id and id>0 then return id==player.UserId end
+    end
     local owner=ownerInfo(plot)
     return owner==player
 end
@@ -313,7 +321,12 @@ local function unpackCf(a)
     for _,n in ipairs(a) do
         if type(n)~="number" or n~=n or math.abs(n)>10000000 then return nil end
     end
-    return CFrame.new(unpackArgs(a))
+    local cf=CFrame.new(unpackArgs(a))
+    local r,u,f=cf.RightVector,cf.UpVector,cf.LookVector
+    if math.abs(r.Magnitude-1)>.002 or math.abs(u.Magnitude-1)>.002 or
+        math.abs(f.Magnitude-1)>.002 or math.abs(r:Dot(u))>.002 or
+        (r:Cross(u)+f).Magnitude>.003 then return nil end
+    return cf
 end
 local function safeName(n)
     return tostring(n or "Base"):gsub("[^%w_%-%s]",""):gsub("%s+","_"):sub(1,58)
@@ -353,6 +366,11 @@ local function getBPfromText(source)
         or type(data.parts)~="table" or #data.parts>12000 then
         return nil,"Invalid Plot Copier JSON"
     end
+    for _,piece in ipairs(data.parts) do
+        if type(piece)~="table" or type(piece.kind)~="string" then
+            return nil,"Invalid blueprint piece"
+        end
+    end
     local migrated=normalizeBlueprint(data)
     if migrated>0 then
         log("Reclassified "..migrated.." old shelf/display pieces from Floor to Item.")
@@ -372,7 +390,7 @@ local function classify(rootName,category,id,name,wallCf,wallLength,roofStyle)
     -- of the Rooves folder. Detect those before the generic Item fallback.
     local objectName=tostring(name or ""):lower()
     local itemId=tostring(id or "")
-    if category=="Roofs" or rootName=="Roofs" or roofStyle~=nil or
+    if category=="Roofs" or rootName=="Roofs" or rootName=="Rooves" or roofStyle~=nil or
         itemId:match("^Roof_") then
         return "Roof"
     end
@@ -423,6 +441,61 @@ local function extractFinish(object)
     elseif type(attrMaterial)=="string" then material=attrMaterial end
     return color and {color.R,color.G,color.B} or nil,material,sample
 end
+-- Physical plot inventory. Never count nearby arbitrary new models as success:
+-- every placed piece must match the saved item's type, identity, geometry
+-- and position. A single destination model can satisfy ONE source piece.
+local ROOTS={"Structures","Floors","Furniture","Shapes","Decorations","Roofs",
+    "Rooves","Outdoor","Shelves","Doors","Windows"}
+local function scene(plot,includeIgnored)
+    local result,seen,ignored={},{},0
+    for _,rootName in ipairs(ROOTS) do
+        local root=plot:FindFirstChild(rootName)
+        if root then
+            for _,m in ipairs(root:GetDescendants()) do
+                local isModel=m:IsA("Model")
+                local isPart=m:IsA("BasePart")
+                local outer=m:FindFirstAncestorOfClass("Model")
+                if (isModel and (not outer or not outer:IsDescendantOf(root)) or
+                    isPart and (not outer or not outer:IsDescendantOf(root))) and
+                    not seen[m] then
+                    seen[m]=true
+                    local wallCf=m:GetAttribute("WallCFrame")
+                    local wallLen=m:GetAttribute("WallLength")
+                    local id=m:GetAttribute("ItemId")
+                    local cat=tostring(m:GetAttribute("Category") or
+                        m:GetAttribute("ItemCategory") or rootName)
+                    local kind=classify(rootName,cat,id,m.Name,
+                        wallCf,wallLen,m:GetAttribute("RoofStyle"))
+                    if kind then
+                        local ok,box,size=pcall(function()
+                            if m:IsA("BasePart") then return m.CFrame,m.Size end
+                            return m:GetBoundingBox()
+                        end)
+                        if ok and typeof(box)=="CFrame" and typeof(size)=="Vector3" then
+                            local cf=kind=="Wall" and wallCf or box
+                            if kind=="Item" and m:IsA("Model") then
+                                local op,pivot=pcall(function()return m:GetPivot()end)
+                                if op then cf=pivot end
+                            end
+                            local guid=m:GetAttribute("GUID")
+                            if guid~=nil and tostring(guid)=="" then guid=nil end
+                            result[#result+1]={object=m,kind=kind,
+                                id=id~=nil and tostring(id) or nil,
+                                category=cat,cf=cf,boundsCf=box,
+                                size=size,length=wallLen,lv=tonumber(m:GetAttribute("Storey")),
+                                style=m:GetAttribute("RoofStyle") or tostring(id):match("^Roof_(.+)") or
+                                    (kind=="Roof" and "Hip" or nil),
+                                guid=guid and tostring(guid) or nil,
+                                grouped=m:GetAttribute("GroupId")~=nil or m:GetAttribute("GroupGUID")~=nil}
+                        else ignored=ignored+1 end
+                    else ignored=ignored+1 end
+                end
+            end
+        end
+    end
+    if includeIgnored then return result,ignored end
+    return result
+end
 local function capture(plot)
     local origin=plotFrame(plot)
     if not origin then return nil,"Could not read this plot's origin" end
@@ -433,68 +506,32 @@ local function capture(plot)
             return owner and owner.Name or raw or "Unknown"
         end)(),
         sourcePlot=plot.Name,created=os.time(),storeyHeight=getStoreyHeight(),parts={}}
-    local seen={}
-    local ignored=0
-    for _,rootName in ipairs({"Structures","Floors","Roofs","Furniture","Shapes","Decorations"}) do
-        local root=plot:FindFirstChild(rootName)
-        if root then
-            for _,object in ipairs(root:GetDescendants()) do
-                if #bp.parts>=5000 then break end
-                local isModel=object:IsA("Model")
-                local isPart=object:IsA("BasePart")
-                local ancestor=object:FindFirstAncestorOfClass("Model")
-                local outermost=isModel and (not ancestor or not ancestor:IsDescendantOf(root))
-                local standalone=isPart and (not ancestor or not ancestor:IsDescendantOf(root))
-                if (outermost or standalone) and not seen[object] then
-                    seen[object]=true
-                    local id=object:GetAttribute("ItemId")
-                    local cat=tostring(object:GetAttribute("Category") or
-                        object:GetAttribute("ItemCategory") or rootName)
-                    local level=object:GetAttribute("Storey")
-                    local wallCf=object:GetAttribute("WallCFrame")
-                    local wallLen=object:GetAttribute("WallLength")
-                    local kind=classify(rootName,cat,id,object.Name,
-                        wallCf,wallLen,object:GetAttribute("RoofStyle"))
-                    if kind then
-                        local ok,cf,size=pcall(function()
-                            if object:IsA("BasePart") then return object.CFrame,object.Size end
-                            return object:GetBoundingBox()
-                        end)
-                        if ok and typeof(cf)=="CFrame" and typeof(size)=="Vector3" then
-                            local effectiveCf=kind=="Wall" and wallCf or cf
-                            if kind=="Item" and object:IsA("Model") then
-                                local pivotOk,pivot=pcall(function() return object:GetPivot() end)
-                                if pivotOk then effectiveCf=pivot end
-                            end
-                            local lv=type(level)=="number" and level or
-                                math.floor((effectiveCf.Position.Y-origin.Position.Y)/bp.storeyHeight+.1)
-                            lv=math.clamp(math.floor(lv),0,4)
-                            local row={kind=kind,id=id~=nil and tostring(id) or nil,
-                                category=cat,lv=lv,name=object.Name,
-                                cf=packCf(origin:ToObjectSpace(effectiveCf)),
-                                size={size.X,size.Y,size.Z}}
-                            row.color,row.material,row.finishParts=extractFinish(object)
-                            row.finishGuid=object:GetAttribute("GUID")
-                            if kind=="Wall" then row.length=wallLen end
-                            if kind=="Roof" then
-                                row.style=object:GetAttribute("RoofStyle") or
-                                    (type(id)=="string" and id:match("^Roof_(.+)")) or "Hip"
-                                row.roofSettings={}
-                                for _,key in ipairs({"RoofPitch","RoofHeight","RoofSlope",
-                                    "RoofWidth","RoofDepth","RoofLength","RoofX","RoofZ",
-                                    "RoofRotation","RoofOverhang","RoofThickness"}) do
-                                    local value=object:GetAttribute(key)
-                                    if type(value)=="number" then
-                                        row.roofSettings[key]=value
-                                    end
-                                end
-                            end
-                            bp.parts[#bp.parts+1]=row
-                        else ignored=ignored+1 end
-                    else ignored=ignored+1 end
-                end
+    local items,ignored=scene(plot,true)
+    if #items>12000 then return nil,"Plot exceeds the 12,000 piece save limit" end
+    for _,item in ipairs(items) do
+        local object,cf,size=item.object,item.cf,item.size
+        local lv=item.lv or math.floor((cf.Position.Y-origin.Position.Y)/bp.storeyHeight+.1)
+        local row={kind=item.kind,id=item.id,category=item.category,
+            lv=math.clamp(math.floor(lv),0,4),name=object.Name,
+            cf=packCf(origin:ToObjectSpace(cf)),size={size.X,size.Y,size.Z}}
+        row.color,row.material,row.finishParts=extractFinish(object)
+        row.finishGuid=object:GetAttribute("GUID")
+        if item.kind=="Item" then
+            -- The model pivot can sit at a foot or hinge, well outside the box center.
+            row.boundsOffset=packCf(cf:ToObjectSpace(item.boundsCf))
+            row.grouped=item.grouped or nil
+        elseif item.kind=="Wall" then row.length=item.length
+        elseif item.kind=="Roof" then
+            row.style=item.style or "Hip"
+            row.roofSettings={}
+            for _,key in ipairs({"RoofPitch","RoofHeight","RoofSlope",
+                "RoofWidth","RoofDepth","RoofLength","RoofX","RoofZ",
+                "RoofRotation","RoofOverhang","RoofThickness"}) do
+                local value=object:GetAttribute(key)
+                if type(value)=="number" then row.roofSettings[key]=value end
             end
         end
+        bp.parts[#bp.parts+1]=row
     end
     if #bp.parts==0 then return nil,"No supported structures visible; plot may not have streamed in" end
     local byCategory={}
@@ -522,8 +559,17 @@ local function capture(plot)
     end
     return bp,ignored
 end
+local function validSize(size)
+    if type(size)~="table" or #size~=3 then return false end
+    for i=1,3 do
+        local n=tonumber(size[i])
+        if not n or not (n>0 and n<10000) then return false end
+    end
+    return true
+end
 local function canPlace(part)
-    if part.kind=="Wall" then return part.id~=nil end
+    if not unpackCf(part.cf) or not validSize(part.size) then return false end
+    if part.kind=="Wall" then return part.id~=nil and (tonumber(part.length) or 0)>=1 end
     if part.kind=="Floor" or part.kind=="Roof" then return true end
     if part.kind=="Item" then
         -- Keep the game's captured category rather than silently dropping
@@ -545,7 +591,7 @@ local function stat(bp)
 end
 local panelW=math.floor((W-44)/2)
 local panelY=91
-local panelH=math.max(118,H-344)
+local panelH=H-316
 local left=round(make("Frame",{Position=UDim2.fromOffset(14,panelY),
     Size=UDim2.fromOffset(panelW,panelH),BackgroundColor3=COLORS.side,
     BorderSizePixel=0},win),9)
@@ -627,8 +673,9 @@ end
 refresh=function()
     updatePlotRows(true)
     fillScroll(rightScroll,sortedLibrary(),selectedBase,function(value)
+        if busy then return end
         selectedBase=value
-        armed=false
+        disarm()
         local item=library[value]
         if item and item.bp then
             current=item.bp
@@ -650,7 +697,8 @@ local function loadLocal()
     local ok,items=pcall(listfiles,folder)
     if not ok or type(items)~="table" then return end
     for _,filePath in ipairs(items) do
-        if type(filePath)=="string" and filePath:lower():match("%.json$") then
+        if type(filePath)=="string" and filePath:lower():match("%.json$") and
+            not filePath:match("_progress_") and not filePath:match("plotstudio_diagnostic%.json$") then
             local got,contents=pcall(readfile,filePath)
             if got then
                 local bp=getBPfromText(contents)
@@ -710,6 +758,8 @@ local function chooseBase()
     return current
 end
 local function saveCurrent()
+    if busy then inform("Stop the current transfer first",true);return end
+    disarm()
     if not current then inform("Copy a plot or select a base first",true);return end
     local newName=nameEntry.Text
     if newName=="" then newName=current.name or "CopiedBase" end
@@ -746,138 +796,89 @@ local function copyJson()
             "Could not copy JSON",not ok)
     end
 end
--- Physical plot inventory. Never count nearby arbitrary new models as success:
--- every placed piece must match the saved item's type, identity, geometry
--- and position. A single destination model can satisfy ONE source piece.
-local ROOTS={"Structures","Floors","Furniture","Shapes","Decorations","Roofs"}
-local function scene(plot)
-    local result,seen={},{}
-    for _,rootName in ipairs(ROOTS) do
-        local root=plot:FindFirstChild(rootName)
-        if root then
-            for _,m in ipairs(root:GetDescendants()) do
-                local isModel=m:IsA("Model")
-                local isPart=m:IsA("BasePart")
-                local outer=m:FindFirstAncestorOfClass("Model")
-                if (isModel and (not outer or not outer:IsDescendantOf(root)) or
-                    isPart and (not outer or not outer:IsDescendantOf(root))) and
-                    not seen[m] then
-                    seen[m]=true
-                    local wallCf=m:GetAttribute("WallCFrame")
-                    local wallLen=m:GetAttribute("WallLength")
-                    local id=m:GetAttribute("ItemId")
-                    local cat=tostring(m:GetAttribute("Category") or
-                        m:GetAttribute("ItemCategory") or rootName)
-                    local kind=classify(rootName,cat,id,m.Name,
-                        wallCf,wallLen,m:GetAttribute("RoofStyle"))
-                    if kind then
-                        local ok,box,size=pcall(function()
-                            if m:IsA("BasePart") then return m.CFrame,m.Size end
-                            return m:GetBoundingBox()
-                        end)
-                        if ok and typeof(box)=="CFrame" and typeof(size)=="Vector3" then
-                            local cf=kind=="Wall" and wallCf or box
-                            if kind=="Item" and m:IsA("Model") then
-                                local op,pivot=pcall(function()return m:GetPivot()end)
-                                if op then cf=pivot end
-                            end
-                            result[#result+1]={object=m,kind=kind,
-                                id=id~=nil and tostring(id) or nil,
-                                category=cat,cf=cf,boundsCf=box,
-                                size=size,length=wallLen}
-                        end
-                    end
-                end
-            end
-        end
-    end
-    return result
-end
 local function expectedCf(part,origin)
     local cf=unpackCf(part.cf)
     return cf and origin*cf or nil
 end
-local function closeSize(a,b,kind)
-    if type(a)~="table" or #a~=3 then return false end
-    local limits=kind=="Item" and .32 or .16
-    local absolute=kind=="Item" and 1.5 or 1.0
-    for i,v in ipairs({b.X,b.Y,b.Z}) do
-        if math.abs((tonumber(a[i]) or 0)-v)>math.max(absolute,v*limits) then
-            return false
-        end
-    end
-    return true
+-- A 0.25-stud grid step must never count as the same spot.
+local POSITION_EPS,SIZE_EPS,ANGLE_EPS=.10,.10,1
+local function rotationError(a,b,wall)
+    local horizontal=a.RightVector:Dot(b.RightVector)+a.LookVector:Dot(b.LookVector)
+    -- A wall may swap ends, but cannot also turn upside down.
+    local trace=a.UpVector:Dot(b.UpVector)+(wall and math.abs(horizontal) or horizontal)
+    return math.deg(math.acos(math.clamp((trace-1)*.5,-1,1)))
 end
-local function matches(part,expected,found)
-    if not expected or found.kind~=part.kind then return false end
-    if part.kind=="Item" then
-        if not part.id or not found.id or
-            tostring(part.id)~=tostring(found.id) then return false end
-        if part.category~=found.category and
-            found.category~="Furniture" and
-            found.category~="Structures" and
-            found.category~="Decorations" then
-            return false
-        end
-    elseif part.kind=="Wall" then
-        if part.id and found.id and tostring(part.id)~=tostring(found.id) then return false end
-        if not part.length or not found.length or
-            math.abs(part.length-found.length)>math.max(.8,part.length*.09) then
-            return false
-        end
-    elseif part.kind=="Floor" then
-        if part.id and found.id and tostring(part.id)~=tostring(found.id) then return false end
-    elseif part.kind=="Roof" then
-        if part.style and found.object:GetAttribute("RoofStyle") and
-            tostring(part.style)~=tostring(found.object:GetAttribute("RoofStyle")) then
-            return false
-        end
+local function sameType(p,row)
+    if p.kind~=row.kind then return false end
+    if p.kind=="Item" then
+        return p.id~=nil and row.id==tostring(p.id) and
+            (p.category==row.category or row.category=="Furniture" or
+            row.category=="Structures" or row.category=="Decorations")
     end
-    local observed=part.legacyBounds and found.boundsCf or found.cf
-    if not observed then return false end
-    local distance=(expected.Position-observed.Position).Magnitude
-    local radius=part.kind=="Item" and 2.0 or part.kind=="Roof" and 3.0 or 1.5
-    if distance>radius then return false end
-    local alignment=expected.RightVector:Dot(observed.RightVector)
-    -- A wall is reversible, but a shelf or decorative item facing
-    -- backward is NOT the same copied object.
-    if part.kind=="Wall" then
-        if math.abs(alignment)<.94 then return false end
-    elseif alignment<.94 then
-        return false
-    end
-    if part.kind=="Wall" then return true end
-    return closeSize(part.size,found.size,part.kind)
+    if p.kind=="Roof" then return not p.style or row.style==p.style end
+    return not p.id or row.id==tostring(p.id)
 end
--- Spatial index makes validation close to O(n) on large furnished plots;
--- scanning every source piece against every model caused avoidable lag.
-local function reconcile(bp,origin,physical)
-    local matched,links={},{}
-    local buckets={}
+local function sameGeometry(p,row)
+    if not validSize(p.size) then return false end
+    if p.kind=="Wall" then
+        return tonumber(p.length) and row.length and
+            math.abs(tonumber(p.length)-row.length)<=SIZE_EPS
+    end
+    local size=row.size
+    return math.abs(tonumber(p.size[1])-size.X)<=SIZE_EPS and
+        math.abs(tonumber(p.size[2])-size.Y)<=SIZE_EPS and
+        math.abs(tonumber(p.size[3])-size.Z)<=SIZE_EPS
+end
+local function observedCf(p,row)
+    return p.legacyBounds and row.boundsCf or row.cf
+end
+local function mismatch(p,desired,row)
+    if not sameType(p,row) then return "identity" end
+    if row.lv and tonumber(p.lv) and row.lv~=tonumber(p.lv) then return "storey" end
+    if not sameGeometry(p,row) then return "size" end
+    local actual=observedCf(p,row)
+    local delta=desired.Position-actual.Position
+    if delta.Magnitude>POSITION_EPS then return "position" end
+    if rotationError(desired,actual,p.kind=="Wall")>ANGLE_EPS then return "rotation" end
+    if p.kind=="Wall" then
+        local sign=desired.RightVector:Dot(actual.RightVector)<0 and -1 or 1
+        local span=(desired.RightVector*tonumber(p.length)-actual.RightVector*(sign*row.length))*.5
+        if (delta+span).Magnitude>POSITION_EPS or (delta-span).Magnitude>POSITION_EPS then
+            return "wall ends"
+        end
+    end
+end
+local function reconcile(bp,origin,physical,holds)
+    local matched,links,issues={},{},{}
+    local buckets,byGuid={},{}
     local function bucketKey(x,y,z)
-        return tostring(x)..":"..tostring(y)..":"..tostring(z)
+        return x..":"..y..":"..z
     end
     local function bucketCoord(position)
-        return math.floor(position.X/8),math.floor(position.Y/8),
-            math.floor(position.Z/8)
+        return math.floor(position.X/4),math.floor(position.Y/4),math.floor(position.Z/4)
     end
-    for j,item in ipairs(physical) do
-        local x,y,z=bucketCoord(item.cf.Position)
-        local key=bucketKey(x,y,z)
+    local function index(j,key)
         local list=buckets[key]
-        if not list then
-            list={}
-            buckets[key]=list
-        end
+        if not list then list={};buckets[key]=list end
         list[#list+1]=j
     end
-
-    -- Build candidate edges first, then assign the most constrained blueprint
-    -- pieces before ambiguous repeated shapes. A greedy pass can consume the
-    -- only nearby match for a later piece and falsely report it missing.
-    local candidates,order={},{}
+    local needBounds=false
+    for _,p in ipairs(bp.parts) do if p.legacyBounds then needBounds=true;break end end
+    for j,row in ipairs(physical) do
+        local key=bucketKey(bucketCoord(row.cf.Position))
+        index(j,key)
+        if needBounds then
+            local other=bucketKey(bucketCoord(row.boundsCf.Position))
+            if other~=key then index(j,other) end
+        end
+        if row.guid then
+            if byGuid[row.guid]~=nil then byGuid[row.guid]=false else byGuid[row.guid]=j end
+        end
+    end
+    -- Assign exact matches first. Nearby objects are diagnostics, never successes.
+    local candidates,near,order={},{},{}
     for i,p in ipairs(bp.parts) do
-        local edges={}
+        local edges,neighbors,seen={},{},{}
         local desired=expectedCf(p,origin)
         if desired then
             local x,y,z=bucketCoord(desired.Position)
@@ -886,52 +887,113 @@ local function reconcile(bp,origin,physical)
                 if list then
                     for _,j in ipairs(list) do
                         local real=physical[j]
-                        if matches(p,desired,real) then
-                            local observed=p.legacyBounds and real.boundsCf or real.cf
-                            edges[#edges+1]={index=j,
-                                distance=(desired.Position-observed.Position).Magnitude}
+                        if not seen[j] and sameType(p,real) then
+                            seen[j]=true
+                            local observed=observedCf(p,real)
+                            local distance=(desired.Position-observed.Position).Magnitude
+                            if distance<=(p.kind=="Roof" and 3 or 2) or
+                                (p.legacyBounds and (desired.Position-real.cf.Position).Magnitude<=POSITION_EPS) then
+                                if not mismatch(p,desired,real) then
+                                    edges[#edges+1]={index=j,distance=distance}
+                                else
+                                    neighbors[#neighbors+1]=j
+                                end
+                            end
                         end
                     end
                 end
             end end end
         end
-        table.sort(edges,function(a,b)return a.distance<b.distance end)
-        candidates[i]=edges
-        order[#order+1]=i
+        table.sort(edges,function(a,b)
+            if a.distance==b.distance then return a.index<b.index end
+            return a.distance<b.distance
+        end)
+        candidates[i],near[i]=edges,neighbors
+        order[i]=i
     end
     table.sort(order,function(a,b)
         local ac,bc=#candidates[a],#candidates[b]
         if ac==bc then return a<b end
         return ac<bc
     end)
-
-    -- Kuhn-style augmenting assignment finds a maximum-cardinality match,
-    -- while sorted edges prefer the nearest physical object.
-    local assignedToPhysical={}
-    local function assign(partIndex,seen)
-        for _,edge in ipairs(candidates[partIndex]) do
-            local physicalIndex=edge.index
-            if not seen[physicalIndex] then
-                seen[physicalIndex]=true
-                local previous=assignedToPhysical[physicalIndex]
-                if not previous or assign(previous,seen) then
-                    assignedToPhysical[physicalIndex]=partIndex
+    local assigned={}
+    local function assign(i,seen)
+        for _,edge in ipairs(candidates[i]) do
+            local j=edge.index
+            if not seen[j] then
+                seen[j]=true
+                if not assigned[j] or assign(assigned[j],seen) then
+                    assigned[j]=i
                     return true
                 end
             end
         end
         return false
     end
-    for _,partIndex in ipairs(order) do
-        assign(partIndex,{})
-    end
+    for _,i in ipairs(order) do assign(i,{}) end
     local count=0
-    for physicalIndex,partIndex in pairs(assignedToPhysical) do
-        matched[partIndex]=true
-        links[partIndex]=physical[physicalIndex].object
+    for j,i in pairs(assigned) do
+        matched[i],links[i]=true,physical[j].object
         count=count+1
     end
-    return matched,count,links
+
+    -- Require an unassigned model AND a unique target in both directions.
+    -- A destination GUID retained after an interrupted move takes priority.
+    local claims,reserved={},{}
+    for key,hold in pairs(holds or {}) do
+        local i=tonumber(key)
+        local j=byGuid[hold.guid]
+        if i and bp.parts[i] and not matched[i] and j and not assigned[j] and
+            sameType(bp.parts[i],physical[j]) then reserved[j]=true end
+    end
+    for i,p in ipairs(bp.parts) do
+        if not matched[i] then
+            local hold=holds and holds[tostring(i)]
+            local issue={kind="missing"}
+            if not canPlace(p) then
+                issue.kind="unsupported"
+            elseif hold then
+                local j=byGuid[hold.guid]
+                if j and not assigned[j] and sameType(p,physical[j]) then
+                    issue.index=j
+                    issue.tracked=true
+                else
+                    issue.kind="pending"
+                end
+            else
+                for _,j in ipairs(near[i]) do
+                    if not assigned[j] and not reserved[j] then
+                        if issue.index then issue.kind="ambiguous" end
+                        issue.index=j
+                        claims[j]=(claims[j] or 0)+1
+                    end
+                end
+            end
+            if issue.index and issue.tracked then
+                claims[issue.index]=(claims[issue.index] or 0)+1
+            end
+            issues[i]=issue
+        end
+    end
+    for i,issue in pairs(issues) do
+        local j=issue.index
+        if j then
+            if claims[j]>1 or issue.kind=="ambiguous" then
+                issue.kind="ambiguous"
+            else
+                local p,row=bp.parts[i],physical[j]
+                local desired=expectedCf(p,origin)
+                local actual=observedCf(p,row)
+                issue.kind="off"
+                issue.row=row
+                issue.reason=mismatch(p,desired,row)
+                issue.distance=(desired.Position-actual.Position).Magnitude
+                issue.angle=rotationError(desired,actual,p.kind=="Wall")
+                issue.uniqueGuid=row.guid and byGuid[row.guid]==j
+            end
+        end
+    end
+    return matched,count,links,issues
 end
 local function remote(name)
     local e=RS:FindFirstChild("Events")
@@ -944,8 +1006,8 @@ local function remote(name)
     local placement=p:FindFirstChild("Place"..name)
     return placement and placement:IsA("RemoteEvent") and placement or nil
 end
-local function placeOne(part,origin,storey)
-    local cf=expectedCf(part,origin)
+local function placeOne(part,origin,storey,stagingCf)
+    local cf=stagingCf or expectedCf(part,origin)
     if not cf then return false,"Invalid captured CFrame" end
     local lv=math.clamp(math.floor(tonumber(part.lv) or 0),0,4)
     if part.kind=="Wall" then
@@ -1042,7 +1104,8 @@ local function syncFinishes()
     local plot=ownPlot()
     local origin=plot and plotFrame(plot)
     if not origin then inform("Your owned plot is unavailable",true);return end
-    local _,confirmed,links=reconcile(bp,origin,scene(plot))
+    local physical=scene(plot)
+    local _,confirmed,links=reconcile(bp,origin,physical)
     local colorRemote=remote("ColorItem")
     local materialRemote=remote("MaterialItem")
     log("Finish remotes available: "..finishRemotes())
@@ -1163,21 +1226,223 @@ local function progressPath(bp,plot)
     return folder.."/_progress_"..identity.."_"..
         tostring(bp.created or 0).."_"..safeName(plot.Name)..".json"
 end
+-- Only free-standing items use this path. Structural, wall-mounted, stock
+-- and grouped objects have different placement rules.
+local freeStanding={Furniture=true,Shelves=true,Decorations=true,Decor=true,
+    Outdoor=true,Shapes=true}
+local function movable(p)
+    return p.kind=="Item" and freeStanding[p.category] and not p.grouped
+end
+local function pivotTarget(p,origin,row)
+    local target=expectedCf(p,origin)
+    if p.legacyBounds then
+        -- Old saves contain the bounding box. MoveItem needs the model pivot.
+        return target*row.boundsCf:ToObjectSpace(row.cf)
+    end
+    return target
+end
+-- Project all three axes into plot space. Rotated shelves can be much wider
+-- than their nominal size on one axis.
+local function halfExtent(cf,size)
+    return (cf.RightVector:Abs()*size.X+cf.UpVector:Abs()*size.Y+
+        cf.LookVector:Abs()*size.Z)*.5
+end
+local function stageSpot(plot,origin,p,physical,bp)
+    if not movable(p) or not canPlace(p) then return nil end
+    local level=tonumber(p.lv) or 0
+    local supports,blocked={},{}
+    local function add(cf,size,canSupport,object)
+        local localCf=origin:ToObjectSpace(cf)
+        local flat=localCf.UpVector.Y>.9999 and
+            math.max(math.abs(localCf.RightVector.X),math.abs(localCf.RightVector.Z))>.9999
+        local box={center=localCf.Position,half=halfExtent(localCf,size),object=object}
+        if canSupport and flat then supports[#supports+1]=box end
+        blocked[#blocked+1]=box
+    end
+    local base=plot:FindFirstChild("Base")
+    local floor=base and base:FindFirstChild("Floor")
+    if floor and floor:IsA("BasePart") then add(floor.CFrame,floor.Size,level==0,floor) end
+    for _,row in ipairs(physical) do
+        add(row.boundsCf,row.size,row.kind=="Floor" and row.lv==level,row.object)
+    end
+    local target=unpackCf(p.cf)
+    local offset=unpackCf(p.boundsOffset)
+    local box=offset and target*offset or target
+    local size=Vector3.new(tonumber(p.size[1]),tonumber(p.size[2]),tonumber(p.size[3]))
+    local half=halfExtent(box,size)
+    -- Legacy pivots may be anywhere inside the box. Reserve extra clearance.
+    if not offset and not p.legacyBounds then half=half*2 end
+    local function free(center,support,pivot)
+        for _,other in ipairs(blocked) do
+            if other~=support then
+                local d=(other.center-center):Abs()
+                if d.X<other.half.X+half.X+.25 and d.Z<other.half.Z+half.Z+.25 and
+                    d.Y<other.half.Y+half.Y-.02 then return false end
+            end
+        end
+        -- Check physical obstacles outside the saved inventory as well, e.g.
+        -- a vehicle, a player standing there, or a prop with no item ID.
+        local querySize=Vector3.new(math.max(.02,2*half.X-.03),
+            math.max(.02,2*half.Y-.03),math.max(.02,2*half.Z-.03))
+        local hits=workspace:GetPartBoundsInBox(origin*CFrame.new(center),querySize)
+        for _,hit in ipairs(hits) do
+            if hit~=support.object and not hit:IsDescendantOf(support.object) and
+                (hit.CanCollide or hit.Transparency<.96) then return false end
+        end
+        if bp then
+            for _,other in ipairs(bp.parts) do
+                if other~=p and other.id==p.id then
+                    local cf=unpackCf(other.cf)
+                    if cf and ((cf.Position-pivot).Magnitude<=2 or
+                        (cf.Position-center).Magnitude<=2) then return false end
+                end
+            end
+        end
+        return true
+    end
+    local tested=0
+    for _,surface in ipairs(supports) do
+        local top=surface.center.Y+surface.half.Y
+        local dx=surface.half.X-half.X-.5
+        local dz=surface.half.Z-half.Z-.5
+        if dx>0 and dz>0 then
+            local y=top+half.Y
+            if not offset and not p.legacyBounds then y=box.Position.Y end
+            -- Try the center and progressively wider rings, on the same storey.
+            for ring=0,5 do
+                for x=-ring,ring do for z=-ring,ring do
+                    if math.max(math.abs(x),math.abs(z))==ring then
+                        local function grid(n) return math.round(n*4)*.25 end
+                        local shift=Vector3.new(grid(surface.center.X+dx*x/5-box.Position.X),
+                            y-box.Position.Y,grid(surface.center.Z+dz*z/5-box.Position.Z))
+                        local center=box.Position+shift
+                        local d=(center-surface.center):Abs()
+                        if d.X<=dx and d.Z<=dz and
+                            (math.abs(shift.X)>2*half.X+.5 or math.abs(shift.Z)>2*half.Z+.5) then
+                            tested=tested+1
+                            if free(center,surface,target.Position+shift) then return origin*(target+shift) end
+                            if tested>=150 then return nil end
+                        end
+                    end
+                end end
+            end
+        end
+    end
+end
+-- Event names alone don't describe the editor's move protocol. Only enable
+-- moves when the player's local diagnostic shows a successful placement of
+-- a normal item. Build fresh arguments, never replay a recorded GUID or CFrame.
+local function moveProfile()
+    if not remote("MoveItem") then return nil,"MoveItem unavailable" end
+    local reason="Run PlotStudio_Diagnostic, cancel a chair move, then move the same chair and finish the report."
+    if type(readfile)~="function" then return nil,"No local diagnostic file access" end
+    local ok,report=pcall(function()
+        return Http:JSONDecode(readfile(folder.."/plotstudio_diagnostic.json"))
+    end)
+    if not ok or type(report)~="table" or report.schema~="plotstudio-diagnostic-1" or
+        report.placeId~=game.PlaceId or not report.player or report.player.userId~=player.UserId or
+        type(report.capturedRemoteCalls)~="table" then return nil,reason end
+    local target=report.targetPlot
+    if not target or not target.objects or report.ownTargetVerified~=true then return nil,reason end
+    local begin,undo,move
+    for _,call in ipairs(report.capturedRemoteCalls) do
+        if call.remote=="BeginMoveItem" then begin=call.args
+        elseif call.remote=="CancelMoveItem" then undo=call.args;begin=nil
+        elseif call.remote=="MoveItem" then move=call.args;break end
+    end
+    if not move then return nil,reason end
+    local unknown="Unrecognized move arguments. Keep the diagnostic for review."
+    local function arg(args,i)
+        return args.values[i] and args.values[i].value
+    end
+    local n=move.argumentCount
+    if type(n)~="number" or n<2 or n>10 or move.truncated then return nil,unknown end
+    local guid,cf
+    local profile={n=n}
+    for i=1,n do
+        local value=arg(move,i)
+        if type(value)=="string" and value~="" and not profile.guid then
+            profile.guid=i
+            guid=value
+        elseif type(value)=="table" and value.type=="CFrame" and not profile.frame then
+            profile.frame=i
+            cf=unpackCf(value.components)
+        elseif type(value)=="table" and value.type=="nil" then
+            -- Preserve argument slots, including trailing nils.
+        elseif value==.25 and not profile.grid then profile.grid=i
+        elseif i==n and type(value)=="number" and value%1==0 and value>=0 and value<=4 then
+            profile.level=i
+        else return nil,unknown end
+    end
+    if not cf or not guid then return nil,unknown end
+    local sample
+    for _,row in ipairs(target.objects) do
+        if row.attributes and row.attributes.GUID==guid and movable(row) then
+            local actual=row.cframe and unpackCf(row.cframe.components)
+            if not actual or (cf.Position-actual.Position).Magnitude>POSITION_EPS or
+                rotationError(cf,actual)>ANGLE_EPS or sample then return nil,unknown end
+            sample=row
+        end
+    end
+    if not sample then return nil,"Move sample could not be verified on the destination plot" end
+    if profile.level and arg(move,profile.level)~=sample.attributes.Storey then return nil,unknown end
+    if begin then
+        if begin.argumentCount~=1 or arg(begin,1)~=guid or not remote("BeginMoveItem") then
+            return nil,unknown
+        end
+        profile.begin=true
+        if undo and remote("CancelMoveItem") then
+            if undo.argumentCount==0 then profile.undo=0
+            elseif undo.argumentCount==1 and arg(undo,1)==guid then profile.undo=1 end
+        end
+        if not profile.undo then return nil,reason end
+    end
+    return profile
+end
+local function getProfile()
+    local ok,profile,reason=pcall(moveProfile)
+    if not ok then return nil,"Invalid local movement diagnostic" end
+    return profile,reason
+end
+local function sendMove(profile,guid,cf,level)
+    local event=remote("MoveItem")
+    if not event then error("MoveItem unavailable") end
+    local args={[profile.guid]=guid,[profile.frame]=cf}
+    if profile.grid then args[profile.grid]=.25 end
+    if profile.level then args[profile.level]=level end
+    if profile.begin then remote("BeginMoveItem"):FireServer(guid) end
+    event:FireServer(unpackArgs(args,1,profile.n))
+end
+local function cancelMove(profile,guid)
+    if not profile.undo then return end
+    pcall(function()
+        local event=remote("CancelMoveItem")
+        if profile.undo==0 then event:FireServer() else event:FireServer(guid) end
+    end)
+end
+local sessionProgress={}
 local function readProgress(bp,plot)
     local p={format="plotcopier-progress-1",
         name=bp.name,created=bp.created or 0,plot=plot.Name,
-        owner=player.UserId,attempts={},lastMissing={},updated=os.time()}
+        owner=player.UserId,attempts={},held={},lastMissing={},updated=os.time()}
     local path=progressPath(bp,plot)
-    if type(readfile)=="function" then
-        local ok,body=pcall(readfile,path)
-        if ok and type(body)=="string" then
-            local valid,old=pcall(function()return Http:JSONDecode(body)end)
-            if valid and type(old)=="table" and
-                old.format==p.format and old.name==p.name and
-                old.created==p.created and old.plot==p.plot and
-                old.owner==p.owner and type(old.attempts)=="table" then
-                p.attempts=old.attempts
-                p.lastMissing=old.lastMissing or {}
+    local old=sessionProgress[path]
+    if not old and type(readfile)=="function" then
+        local valid,data=pcall(function()return Http:JSONDecode(readfile(path))end)
+        if valid then old=data end
+    end
+    if type(old)=="table" and old.format==p.format and old.name==p.name and
+        old.created==p.created and old.plot==p.plot and old.owner==p.owner then
+        if type(old.attempts)=="table" then p.attempts=old.attempts end
+        if type(old.held)=="table" then
+            for key,record in pairs(old.held) do
+                local piece=bp.parts[tonumber(key)]
+                if type(record)=="table" and piece and record.id==piece.id and
+                    record.category==piece.category and record.lv==piece.lv and
+                    unpackCf(record.cf) and unpackCf(piece.cf) and
+                    table.concat(record.cf,",")==table.concat(piece.cf,",") then
+                    p.held[tostring(key)]=record
+                end
             end
         end
     end
@@ -1186,222 +1451,449 @@ end
 local function writeProgress(p,path,missing)
     p.updated=os.time()
     p.lastMissing=missing
+    sessionProgress[path]=p
     if type(writefile)=="function" then
         ensureFolder()
-        local ok,err=pcall(writefile,path,Http:JSONEncode(p))
+        local ok,err=pcall(function() writefile(path,Http:JSONEncode(p)) end)
         if not ok then log("Progress checkpoint failed: "..tostring(err)) end
     end
 end
-local pasteButton
-local function paste()
-    if busy then inform("Already transferring; use STOP if needed.",true);return end
+local function issueSummary(bp,issues,origin)
+    local counts={off=0,missing=0,pending=0,ambiguous=0,unsupported=0}
+    local shown=0
+    for i,p in ipairs(bp.parts) do
+        local issue=issues[i]
+        if issue then
+            counts[issue.kind]=counts[issue.kind]+1
+            if shown<24 then
+                local desired=unpackCf(p.cf)
+                local description="#"..i.." "..p.kind.." "..tostring(p.id or p.style)..
+                    " "..issue.kind.." | target "..tostring(desired and desired.Position)
+                if issue.row then
+                    local actual=origin:ToObjectSpace(observedCf(p,issue.row))
+                    description=description..string.format(" | got %s | %s, %.3f studs, %.2f deg",
+                        tostring(actual.Position),issue.reason,issue.distance,issue.angle)
+                end
+                log(description)
+                shown=shown+1
+            end
+        end
+    end
+    log(string.format("Spots: %d off, %d missing, %d ambiguous, %d pending, %d unsupported",
+        counts.off,counts.missing,counts.ambiguous,counts.pending,counts.unsupported))
+    return counts
+end
+local function sameDestination(plot,origin)
+    if not alive or not plot or not plot.Parent or plot.Parent~=workspace:FindFirstChild("_Plots")
+        or not plotOwner(plot) then return false end
+    local cf=plotFrame(plot)
+    return cf and (cf.Position-origin.Position).Magnitude<.01 and rotationError(cf,origin)<.1
+end
+local function snapshot(bp,plot,origin,progress)
+    local physical=scene(plot)
+    local ids,objects={},{}
+    for _,row in ipairs(physical) do
+        objects[row.object]=true
+        if row.guid then ids[row.guid]=(ids[row.guid] or 0)+1 end
+    end
+    -- STOP can land between PlaceItem and replication of its GUID. Recover
+    -- by the saved temporary pivot only if just one matching piece exists.
+    local holds,empty={},{}
+    for key,record in pairs(progress.held) do
+        local i=tonumber(key)
+        local p=bp.parts[i]
+        local spot=unpackCf(record.spot)
+        holds[key]=record
+        if not record.guid and p and spot then
+            spot=origin*spot
+            local candidate,nearby=nil,0
+            for _,row in ipairs(physical) do
+                if sameType(p,row) then
+                    local distance=(spot.Position-row.cf.Position).Magnitude
+                    if distance<=2 then nearby=nearby+1 end
+                    if distance<=POSITION_EPS and row.category==p.category and
+                        sameGeometry(p,row) and rotationError(spot,row.cf)<=ANGLE_EPS and
+                        row.guid and ids[row.guid]==1 then candidate=row end
+                end
+            end
+            if nearby==1 and candidate then
+                holds[key]={guid=candidate.guid}
+            elseif nearby==0 then empty[i]=true end
+        end
+    end
+    local matched,count,links,issues=reconcile(bp,origin,physical,holds)
+    local extras={}
+    for key,record in pairs(holds) do
+        local i=tonumber(key)
+        if links[i] and record.guid and ids[record.guid] and
+            links[i]:GetAttribute("GUID")~=record.guid then extras[i]=true end
+    end
+    return {physical=physical,matched=matched,count=count,links=links,issues=issues,
+        ids=ids,objects=objects,empty=empty,extras=extras}
+end
+local function checkSpots()
+    if busy then inform("Stop the active transfer first",true);return end
+    disarm()
     local bp,err=chooseBase()
     if not bp then inform(err or "Select a saved base",true);return end
     local own=ownPlot()
-    if not own then inform("Could not identify your owned plot",true);return end
     local origin=plotFrame(own)
-    if not origin then inform("Could not read your plot origin",true);return end
-    local baseline=scene(own)
-    local matched,already=reconcile(bp,origin,baseline)
-    -- Refuse to overwrite an unrelated occupied plot. If some blueprint
-    -- pieces are already there, resume against those existing pieces.
-    local riskyOverlap=#baseline>0 and already==0
-    if not armed then
-        armed=true
-        pasteButton.Text=riskyOverlap and "CONFIRM OVERLAP" or "CONFIRM TRANSFER"
-        if riskyOverlap then
-            inform("WARNING: "..#baseline.." existing objects; none match "..
-                "this blueprint exactly. Pasting may overlap/duplicate. "..
-                "Press CONFIRM OVERLAP only if intentional.",true)
-        else
-            inform("Matched "..already.."/"..#bp.parts..
-                " existing pieces. Press CONFIRM to paste/repair missing.")
+    if not origin then inform("Your owned plot is unavailable",true);return end
+    local state=snapshot(bp,own,origin,readProgress(bp,own))
+    log("CHECK SPOTS | "..own.Name.." | "..tostring(bp.name).." | plot-local coordinates")
+    local c=issueSummary(bp,state.issues,origin)
+    local profile,reason=getProfile()
+    local held=c.ambiguous+c.pending+c.unsupported
+    detail.Text=profile and "Move sample verified. See COPY LOG for details." or
+        "Moves off. See COPY LOG for setup and spot details."
+    if not profile then log("Moves off: "..reason) end
+    if next(state.extras) then
+        inform("A temporary item remains alongside a correct copy. Review the plot.",true)
+        return state
+    end
+    inform(string.format("%d/%d correct | %d off | %d missing | %d held",
+        state.count,#bp.parts,c.off,c.missing,held),state.count<#bp.parts)
+    return state
+end
+local function canMove(p,issue)
+    if not issue or issue.kind~="off" or not issue.uniqueGuid or not movable(p) then return false end
+    local row=issue.row
+    return (issue.reason=="position" or issue.reason=="rotation") and
+        row.category==p.category and not row.grouped and row.object:GetAttribute("GUID")==row.guid
+end
+local function orderedTargets(bp)
+    local list={}
+    for lv=0,4 do
+        for _,kind in ipairs({"Floor","Wall","Item","Roof"}) do
+            for i,p in ipairs(bp.parts) do
+                if p.kind==kind and math.clamp(math.floor(tonumber(p.lv) or 0),0,4)==lv then
+                    list[#list+1]=i
+                end
+            end
         end
+    end
+    return list
+end
+local function transfer(bp,own,origin,state,progress,path,profile,approved)
+    local baseline=state
+    local order=orderedTargets(bp)
+    local sent,moved,staged,total=0,0,0,#bp.parts
+    local attempted={}
+    local stopped
+    local function active()
+        if not alive or cancel or stopped then return false end
+        if not sameDestination(own,origin) then
+            stopped="Destination or ownership changed"
+            return false
+        end
+        return true
+    end
+    local function checkpoint()
+        local remaining={}
+        for i=1,total do
+            if not state.matched[i] then remaining[#remaining+1]=i end
+        end
+        writeProgress(progress,path,remaining)
+    end
+    local function hold(i,guid,spot)
+        local p=bp.parts[i]
+        progress.held[tostring(i)]={id=p.id,category=p.category,lv=p.lv,cf=p.cf,
+            guid=guid,spot=spot and packCf(origin:ToObjectSpace(spot)) or nil}
+        checkpoint()
+    end
+    local function complete(nextState)
+        if #nextState.physical<#state.physical then return false end
+        for id in pairs(state.ids) do if not nextState.ids[id] then return false end end
+        for i in pairs(state.matched) do if not nextState.matched[i] then return false end end
+        return true
+    end
+    local function scan()
+        for attempt=1,3 do
+            if not active() then return false end
+            local nextState=snapshot(bp,own,origin,progress)
+            if complete(nextState) then
+                state=nextState
+                for i in pairs(state.matched) do
+                    local key=tostring(i)
+                    if not state.extras[i] and progress.held[key] and
+                        progress.held[key].guid==state.links[i]:GetAttribute("GUID") then
+                        progress.held[key]=nil
+                    end
+                end
+                return true
+            end
+            if attempt<3 then task.wait(.45) end
+        end
+        stopped="Plot scan lost objects. Let the plot load before resuming"
+        return false
+    end
+    local function place(i,spot)
+        if not active() then return false end
+        local key=tostring(i)
+        local ok,sentOK,reason=pcall(placeOne,bp.parts[i],origin,tonumber(bp.storeyHeight) or 15,spot)
+        progress.attempts[key]=(tonumber(progress.attempts[key]) or 0)+1
+        if not ok or not sentOK then
+            log("Placement #"..i.." failed: "..tostring(ok and reason or sentOK))
+            return false
+        end
+        sent=sent+1
+        attempted[i]=true
+        return true
+    end
+    local function fromThisRun(row)
+        return not baseline.objects[row.object] and not baseline.ids[row.guid]
+    end
+    local function unknownArrival(p)
+        -- A late or unexpectedly distant copy of the same model might be the
+        -- original placement. Don't pay for another while that is unresolved.
+        local used={}
+        for _,obj in pairs(state.links) do used[obj]=true end
+        for _,row in ipairs(state.physical) do
+            if not used[row.object] and fromThisRun(row) and sameType(p,row) then return true end
+        end
+        return false
+    end
+    local function direct(pass)
+        local targets={}
+        for _,i in ipairs(order) do
+            local issue=state.issues[i]
+            -- A movable item that got no response takes the staging path
+            -- after settling. An off-target item is never placed a second time.
+            if issue and issue.kind=="missing" and
+                (pass==1 or (attempted[i] and not (profile and movable(bp.parts[i])))) then
+                targets[#targets+1]=i
+            end
+        end
+        local batch=pass==1 and 7 or 4
+        for first=1,#targets,batch do
+            local before=state
+            local last=math.min(first+batch-1,#targets)
+            for j=first,last do
+                if not active() then return end
+                local i=targets[j]
+                local issue=state.issues[i]
+                if issue and issue.kind=="missing" and
+                    (pass==1 or not unknownArrival(bp.parts[i])) then
+                    place(i)
+                    task.wait(pass==1 and .075 or .13)
+                end
+            end
+            if not active() then return end
+            task.wait(pass==1 and .4 or .7)
+            if not scan() then return end
+            -- A server snap can be farther than the normal two-stud search.
+            -- Only associate a new GUID when exactly one request and one new
+            -- free-standing model in this batch share that identity.
+            local used={}
+            for _,object in pairs(state.links) do used[object]=true end
+            for _,pending in pairs(state.issues) do
+                if pending.row then used[pending.row.object]=true end
+            end
+            for j=first,last do
+                local i=targets[j]
+                local p,issue=bp.parts[i],state.issues[i]
+                if issue and issue.kind=="missing" and movable(p) and attempted[i] then
+                    local requests,arrivals,candidate=0,0,nil
+                    for k=first,last do
+                        local other=bp.parts[targets[k]]
+                        if other.id==p.id and other.category==p.category then requests=requests+1 end
+                    end
+                    for _,row in ipairs(state.physical) do
+                        if not used[row.object] and not before.objects[row.object] and
+                            not before.ids[row.guid] and sameType(p,row) then
+                            arrivals=arrivals+1
+                            candidate=row
+                        end
+                    end
+                    if requests==1 and arrivals==1 and candidate.guid and state.ids[candidate.guid]==1
+                        and candidate.category==p.category and sameGeometry(p,candidate)
+                        and not candidate.grouped and (not candidate.lv or candidate.lv==p.lv) then
+                        hold(i,candidate.guid)
+                        log("Tracked displaced placement #"..i.." by new destination GUID.")
+                    end
+                end
+            end
+            if first==1 or last%35<batch or last==#targets then
+                inform("PASS "..pass.." | "..state.count.."/"..total.." correct | "..sent.." placements sent")
+                checkpoint()
+            end
+        end
+    end
+    local function fix(i,issue)
+        local p,row=bp.parts[i],issue.row
+        local guid=row.guid
+        if not active() or not canMove(p,issue) or not row.object:IsDescendantOf(own) then return false end
+        if not issue.tracked and approved[i]~=guid and not (attempted[i] and fromThisRun(row)) then
+            log("Held #" ..i.." because the destination item changed")
+            return false
+        end
+        hold(i,guid)
+        if not active() then return false end
+        local ok,err=pcall(sendMove,profile,guid,pivotTarget(p,origin,row),tonumber(p.lv) or 0)
+        if ok then
+            for _,delay in ipairs({.25,.4,.7,1.2}) do
+                task.wait(delay)
+                if not scan() then break end
+                local linked=state.links[i]
+                if linked and linked:GetAttribute("GUID")==guid then
+                    moved=moved+1
+                    checkpoint()
+                    log("Verified move #"..i.." on "..own.Name)
+                    return true
+                end
+            end
+        end
+        if sameDestination(own,origin) then cancelMove(profile,guid) end
+        log("Move #"..i.." not confirmed. No replacement ordered. "..tostring(err or ""))
+        return false
+    end
+    local function stage(i)
+        local p=bp.parts[i]
+        if unknownArrival(p) then log("Held #"..i.." due to an unidentified arrival");return true end
+        local spot=stageSpot(own,origin,p,state.physical,bp)
+        if not spot then log("No clear temporary spot for #"..i);return true end
+        local before=state
+        hold(i,nil,spot)
+        if not place(i,spot) then
+            progress.held[tostring(i)]=nil
+            return false
+        end
+        staged=staged+1
+        log("Temporary spot for #"..i..": "..tostring(origin:ToObjectSpace(spot).Position))
+        for _,delay in ipairs({.3,.45,.75,1.2}) do
+            task.wait(delay)
+            if not scan() then return false end
+            local arrival,others=nil,0
+            for _,row in ipairs(state.physical) do
+                if not before.objects[row.object] and not before.ids[row.guid] and sameType(p,row) then
+                    others=others+1
+                    if row.guid and state.ids[row.guid]==1 and row.category==p.category and
+                        sameGeometry(p,row) and (row.cf.Position-spot.Position).Magnitude<=POSITION_EPS and
+                        rotationError(row.cf,spot)<=ANGLE_EPS then arrival=row end
+                end
+            end
+            if others>1 or state.matched[i] then
+                stopped="Unexpected arrival during staging #"..i..". Check spots before continuing."
+                return false
+            end
+            if arrival then
+                hold(i,arrival.guid,spot)
+                if not scan() then return false end
+                local issue=state.issues[i]
+                if issue and issue.tracked and canMove(p,issue) then return fix(i,issue) end
+                break
+            end
+        end
+        log("Could not identify one new item at the temporary spot for #"..i)
+        return false
+    end
+    log("Starting "..tostring(bp.name).." on "..own.Name..". "..state.count.."/"..total.." already correct.")
+    if next(baseline.empty) then
+        -- Only retry an empty staging record on a newly confirmed run, after
+        -- two independent scans with no arrival at the saved temporary spot.
+        task.wait(2)
+        if scan() then
+            for i in pairs(baseline.empty) do
+                if state.empty[i] and not unknownArrival(bp.parts[i]) then
+                    progress.held[tostring(i)]=nil
+                end
+            end
+        end
+    end
+    if scan() then direct(1) end
+    if active() and state.count<total then
+        -- Even a single blocked piece gets a recovery attempt. Give replication
+        -- time to catch up before deciding that anything is missing.
+        task.wait(1.5)
+        if scan() and state.count>baseline.count then direct(2) end
+    end
+    if profile and active() and state.count<total and scan() then
+        local movesOK=true
+        for _,i in ipairs(order) do
+            if cancel or stopped or not alive then break end
+            local issue=state.issues[i]
+            if canMove(bp.parts[i],issue) then
+                if not fix(i,issue) then movesOK=false;break end
+            end
+        end
+        if movesOK and active() then
+            for _,i in ipairs(order) do
+                if cancel or stopped or not alive then break end
+                local issue=state.issues[i]
+                if issue and issue.kind=="missing" and attempted[i] and movable(bp.parts[i]) then
+                    task.wait(.05)
+                    if not scan() then break end
+                    issue=state.issues[i]
+                    if issue and issue.kind=="missing" and not stage(i) then
+                        log("Further staging paused to avoid stranded items.")
+                        break
+                    end
+                end
+            end
+        end
+    end
+    if active() then task.wait(.45);scan() end
+    checkpoint()
+    issueSummary(bp,state.issues,origin)
+    log(sent.." placements sent, "..staged.." staged, "..moved.." moves verified.")
+    if not alive then return end
+    if stopped then inform(stopped,true);return end
+    if next(state.extras) then inform("An extra item remains. Review temporary spots.",true);return end
+    local title=cancel and "STOPPED" or (state.count==total and "VERIFIED" or "INCOMPLETE")
+    inform(title.." | "..state.count.."/"..total.." correct | "..moved.." moved | "..
+        (total-state.count).." unresolved",cancel or state.count<total)
+end
+local function paste()
+    if busy then inform("Already transferring. Use STOP if needed.",true);return end
+    local bp,err=chooseBase()
+    if not bp then inform(err or "Select a saved base",true);return end
+    local own=ownPlot()
+    local origin=plotFrame(own)
+    if not origin then inform("Your owned plot is unavailable",true);return end
+    local progress,path=readProgress(bp,own)
+    local state=snapshot(bp,own,origin,progress)
+    if next(state.extras) then
+        disarm()
+        inform("Extra item at a temporary spot. Review it before repairing.",true)
         return
     end
-    armed=false
-    pasteButton.Text="PASTE / REPAIR"
+    if state.count==#bp.parts then
+        disarm()
+        inform("All "..state.count.." spots match. No changes needed.")
+        return
+    end
+    local profile,reason=getProfile()
+    local approved,n={},0
+    for i,issue in pairs(state.issues) do
+        if profile and canMove(bp.parts[i],issue) then
+            approved[i]=issue.row.guid
+            n=n+1
+        end
+    end
+    local overlap=#state.physical>0 and state.count==0
+    local valid=armed and armed.bp==bp and armed.plot==own and sameDestination(own,armed.origin)
+        and armed.overlap==overlap and armed.n==n and armed.count==state.count
+        and armed.size==#state.physical and armed.moves==(profile~=nil)
+    if valid then
+        for i,guid in pairs(approved) do if armed.approved[i]~=guid then valid=false;break end end
+    end
+    if not valid then
+        armed={bp=bp,plot=own,origin=origin,overlap=overlap,approved=approved,n=n,
+            count=state.count,size=#state.physical,moves=profile~=nil}
+        pasteButton.Text=overlap and "CONFIRM OVERLAP" or "CONFIRM REPAIR"
+        if not profile then log("Moves off: "..reason) end
+        detail.Text=profile and ("Move "..n.." identified items and stage blocked items if needed.") or
+            "Direct paste only. See COPY LOG for move setup."
+        inform((overlap and "Overlap risk. " or "")..own.Name.." | "..state.count.."/"..#bp.parts..
+            " correct. Confirm to place missing pieces.",overlap)
+        return
+    end
+    disarm()
     busy=true;cancel=false
     task.spawn(function()
-        local ok,problem=pcall(function()
-            local progress,progressFile=readProgress(bp,own)
-            log("Starting transfer: "..#bp.parts.." captured, "..#baseline..
-                " existing objects, "..already.." exact preexisting matches.")
-            if #progress.lastMissing>0 then
-                log("Prior session remembered "..#progress.lastMissing.." missing pieces.")
-            end
-            local physical=baseline
-            local verified=matched
-            local passList={}
-            local unsupported={}
-            local total=#bp.parts
-            local sent=0
-            for i,p in ipairs(bp.parts) do
-                if not canPlace(p) then
-                    unsupported[#unsupported+1]=i
-                end
-            end
-            local function scan()
-                local snapshot=scene(own)
-                -- A plot occasionally streams out almost entirely for a frame.
-                -- Keep the last reliable count instead of claiming hundreds
-                -- of already confirmed pieces have vanished.
-                if #physical>25 and #snapshot < #physical*.65 then
-                    log("Temporary incomplete plot scan ignored ("..
-                        #snapshot.."/"..#physical.." objects)")
-                    return
-                end
-                physical=snapshot
-                verified=select(1,reconcile(bp,origin,physical))
-            end
-            local function missing()
-                local found,unresolved={},0
-                for i=1,total do
-                    if not verified[i] then
-                        found[#found+1]=i
-                        unresolved=unresolved+1
-                    end
-                end
-                return found,unresolved
-            end
-            local function confirmedCount()
-                local n=0
-                for _,match in pairs(verified) do if match then n=n+1 end end
-                return n
-            end
-            local function checkpoint()
-                local remaining=missing()
-                writeProgress(progress,progressFile,remaining)
-            end
-            -- First pass is fast. Unconfirmed targets go into a later retry
-            -- pass rather than blocking a successful transfer for 2 seconds.
-            local previousCount=confirmedCount()
-            for pass=1,2 do
-                if not alive or cancel then break end
-                scan()
-                local targets={}
-                -- Rebuild from ground level upward. Placing all five
-                -- floors before the walls can trigger unsupported levels.
-                -- Within each storey place slabs, then walls, then objects.
-                for lv=0,4 do
-                    for _,kind in ipairs({"Floor","Wall","Item","Roof"}) do
-                        for i,p in ipairs(bp.parts) do
-                            if p.kind==kind and
-                                math.clamp(math.floor(tonumber(p.lv) or 0),0,4)==lv and
-                                not verified[i] and canPlace(p) then
-                                targets[#targets+1]=i
-                            end
-                        end
-                    end
-                end
-                if #targets==0 then break end
-                local batch=pass==1 and 7 or 4
-                local spacing=pass==1 and .075 or .13
-                local settle=pass==1 and .4 or .7
-                local rejected={}
-                log("Pass "..pass.." starts: "..#targets.." pending, batch "..batch)
-                for offset=1,#targets,batch do
-                    if not alive or cancel then break end
-                    local limit=math.min(offset+batch-1,#targets)
-                    for j=offset,limit do
-                        if cancel or not alive then break end
-                        local i=targets[j]
-                        local piece=bp.parts[i]
-                        local okay,sentOkay,sendReason=pcall(placeOne,piece,origin,
-                            tonumber(bp.storeyHeight) or 15)
-                        sent=sent+1
-                        local k=tostring(i)
-                        progress.attempts[k]=(tonumber(progress.attempts[k]) or 0)+1
-                        if not okay or not sentOkay then
-                            rejected[#rejected+1]="# "..i.." "..tostring(piece.kind)..
-                                " ID="..tostring(piece.id).." "..tostring(
-                                okay and sendReason or sentOkay)
-                        end
-                        task.wait(spacing)
-                    end
-                    -- A single snapshot verifies the whole batch by actual
-                    -- item identity and geometry, not arbitrary proximity.
-                    task.wait(settle)
-                    scan()
-                    if offset==1 or limit%35<batch or limit==#targets then
-                        inform("PASS "..pass.." | verified "..confirmedCount()..
-                            "/"..total.." | checked "..limit.."/"..#targets..
-                            " | requests "..sent)
-                    end
-                    if limit%35<batch or limit==#targets then checkpoint() end
-                end
-                scan()
-                local rest=missing()
-                local currentCount=confirmedCount()
-                log("Pass "..pass.." done: "..currentCount..
-                    " verified, "..#rest.." missing.")
-                for j=1,math.min(#rejected,15) do log(rejected[j]) end
-                checkpoint()
-                if #rest==0 then break end
-
-                -- Repeating a remote call for every unresolved object after
-                -- a pass produced no confirmed placements only hammers the
-                -- same blocked locations. Allow one smaller retry only when
-                -- the previous pass made measurable progress.
-                if currentCount<=previousCount then
-                    log("No new placements verified; stopping retries to avoid repeated blocked requests.")
-                    break
-                end
-                previousCount=currentCount
-                if pass<2 and alive and not cancel then task.wait(.65) end
-            end
-            scan()
-            local rest=missing()
-            checkpoint()
-            local kinds={}
-            local samples={}
-            for _,i in ipairs(rest) do
-                local p=bp.parts[i]
-                kinds[p.kind]=(kinds[p.kind] or 0)+1
-                if #samples<15 then
-                    samples[#samples+1]="#"..i.." "..p.kind..
-                        " ID="..tostring(p.id).." "..tostring(p.category)..
-                        " attempts="..tostring(progress.attempts[tostring(i)] or 0)
-                end
-            end
-            local kindText={}
-            for kind,count in pairs(kinds) do
-                kindText[#kindText+1]=kind..":"..count
-            end
-            table.sort(kindText)
-            log("Progress file: "..progressFile)
-            log("Missing by type: "..table.concat(kindText,", "))
-            for _,line in ipairs(samples) do log("MISSING "..line) end
-            log("Unsupported types in capture: "..#unsupported)
-            for _,i in ipairs(rest) do
-                local p=bp.parts[i]
-                if p.kind=="Roof" then
-                    local cf=expectedCf(p,origin)
-                    local relative=cf and origin:ToObjectSpace(cf).Position
-                    local info={}
-                    for name,value in pairs(p.roofSettings or {}) do
-                        info[#info+1]=tostring(name).."="..tostring(value)
-                    end
-                    table.sort(info)
-                    log("ROOF DIAGNOSTIC #"..i.." ID="..tostring(p.id)..
-                        " style="..tostring(p.style).." size="..
-                        tostring(p.size and table.concat(p.size,",") or "unknown")..
-                        " relative="..tostring(relative)..
-                        " extra={"..table.concat(info,",").."}")
-                end
-            end
-            local count=confirmedCount()
-            local summary=(cancel and "TRANSFER STOPPED" or
-                (#rest==0 and "TRANSFER VERIFIED" or "TRANSFER INCOMPLETE"))..
-                ": "..count.."/"..total.." matched, "..#rest..
-                " missing, "..sent.." requests. PASTE / REPAIR retries remaining."
-            inform(summary,#rest>0)
-        end)
+        local ok,problem=pcall(transfer,bp,own,origin,state,progress,path,profile,approved)
         busy=false
-        if not ok then
-            inform("Transfer error: "..tostring(problem),true)
-            log("Use COPY LOG for diagnostics.")
-        end
+        if not ok then inform("Transfer error: "..tostring(problem),true) end
     end)
 end
 action(1,1,"COPY PLOT",function()
@@ -1413,8 +1905,7 @@ action(1,1,"COPY PLOT",function()
     current=bp
     selectedBase=nil
     nameEntry.Text=bp.name
-    armed=false
-    if pasteButton then pasteButton.Text="PASTE / REPAIR" end
+    disarm()
     refresh()
     inform("Captured "..#bp.parts.." objects from "..p.Name..
         " ("..ignored.." skipped). Press SAVE BASE.")
@@ -1422,17 +1913,18 @@ end,true)
 action(2,1,"SAVE BASE",saveCurrent,true)
 action(3,1,"COPY JSON",copyJson)
 pasteButton=action(1,2,"PASTE / REPAIR",paste,true)
+if bw<135 then pasteButton.TextSize=10 end
 action(2,2,"STOP",function()
     cancel=true
+    disarm()
     if busy then inform("Stopping after current verification...")
     else inform("Nothing is currently pasting") end
 end)
 action(3,2,"READ GITHUB",downloadLibrary)
 local extraY=buttonY+81
-local finishBtn=btn(win,"SYNC FINISHES",14,extraY+1,125,22,syncFinishes,true)
-local l0=txt(win,"Source colors -> own plot",147,extraY+1,
-    math.max(20,W-278),20,10,COLORS.dim,false)
-local logBtn=btn(win,"COPY LOG",W-109,extraY+1,93,22,function()
+btn(win,"SYNC FINISHES",14,extraY+1,bw,25,syncFinishes,true)
+btn(win,"CHECK SPOTS",14+bw+9,extraY+1,bw,25,checkSpots,true)
+btn(win,"COPY LOG",14+2*(bw+9),extraY+1,bw,25,function()
     local payload=table.concat(logs,"\n")
     local clip=setclipboard or toclipboard
     if type(clip)=="function" then pcall(clip,payload) end
