@@ -51,14 +51,26 @@ export async function enrichItemIndexManifest(env,manifest){
 class ThreadFailure extends Error{
  constructor(action,result){super(action+' HTTP '+result.status+(result.data?.code?' (Discord '+result.data.code+')':''));this.status=result.status;this.retryAfter=result.status===429?Math.max(1000,Math.ceil(Number(result.data?.retry_after||result.retryAfter||60)*1000)):MINUTE;}
 }
+const budgetYield=error=>['Thread publisher work budget reached','Item index request budget reached; continuing next update'].includes(String(error?.message||error));
 
 function makeAPI(env,options,deadline,budget){
- return async(path,method='GET',body)=>{
-  if(Date.now()>=deadline||budget.remaining--<=0)throw Error('Thread publisher work budget reached');
-  const result=await options.discordApi(env,path,method,body,AbortSignal.timeout(Math.max(1,Math.min(8000,deadline-Date.now()))));
+ const reserve=count=>{
+  const shared=typeof options.discordApi.remainingRequests==='function'?options.discordApi.remainingRequests():Infinity;
+  if(Date.now()>=deadline||Math.min(budget.remaining,shared)<count)throw Error('Thread publisher work budget reached');
+ };
+ const call=async(path,method='GET',body)=>{
+  reserve(1);budget.remaining--;
+  let result;
+  try{result=await options.discordApi(env,path,method,body,AbortSignal.timeout(Math.max(1,Math.min(8000,deadline-Date.now()))));}
+  catch(error){
+   if(Date.now()>=deadline&&['TimeoutError','AbortError'].includes(error?.name))throw Error('Thread publisher work budget reached');
+   throw error;
+  }
   if(![200,201,204].includes(result.status))throw new ThreadFailure(method+' '+path,result);
   return result.data;
  };
+ call.reserve=reserve;
+ return call;
 }
 
 async function findThread(call,options,parentId,name){
@@ -93,6 +105,16 @@ async function publishArea(env,options,manifest,section,row,call){
   status='ready',last_error=NULL,next_attempt=0,verified_at=?,updated_at=? WHERE section_id=?`)
   .bind(desiredHash,manifest.snapshot_id,manifest.checkedAt||null,options.renderRevision,stamp,stamp,section.id).run();
  if(row.source_hash===desiredHash&&row.verified_at&&row.status==='ready'){await complete();return false;}
+ if(row.status==='ready'){
+  // A new refresh of a completed collection checks even unchanged messages
+  // once, so externally removed middle messages are still detected. A partial
+  // refresh keeps these per-message marks across later cron invocations.
+  const previous=JSON.parse(row.message_state||'[]');
+  for(const item of previous)item.verifiedSnapshot=null;
+  row={...row,message_state:JSON.stringify(previous)};
+  await env.DB.prepare("UPDATE item_index_threads SET message_state=?,status='publishing',last_error=NULL,next_attempt=0,updated_at=? WHERE section_id=?")
+   .bind(row.message_state,stamp,section.id).run();
+ }
  let thread=null;
  if(row.thread_id){
   try{thread=await call('/channels/'+row.thread_id);}
@@ -115,29 +137,48 @@ async function publishArea(env,options,manifest,section,row,call){
  if(thread.name!==row.thread_name)thread=await call('/channels/'+thread.id,'PATCH',{name:row.thread_name});
  let messages=JSON.parse(row.message_state||'[]');
  const save=async()=>env.DB.prepare('UPDATE item_index_threads SET message_state=?,updated_at=? WHERE section_id=?').bind(JSON.stringify(messages),new Date(options.now()).toISOString(),section.id).run();
+ const fresh=()=>({id:null,hash:null,pendingBody:null,nonce:'idx-'+crypto.randomUUID().replaceAll('-','').slice(0,20)});
+ const verified=(item,hash)=>item.id&&item.verifiedAt&&item.verifiedHash===hash&&item.verifiedSnapshot===manifest.snapshot_id&&item.verifiedRevision===options.renderRevision&&!item.rebuildSuffix&&!item.pendingBody;
+ const recordVerification=(item,hash,message)=>{
+  item.hash=hash;item.pendingBody=null;item.verifiedHash=hash;item.verifiedSnapshot=manifest.snapshot_id;item.verifiedRevision=options.renderRevision;item.verifiedAt=new Date(options.now()).toISOString();
+  const pictures=(message.embeds||[]).filter(embed=>embed.thumbnail?.url);
+  item.pictureCount=pictures.length;item.resolvedPictures=pictures.filter(embed=>Number(embed.thumbnail.width)>0&&Number(embed.thumbnail.height)>0).length;
+ };
+ const deleteRecorded=async item=>{
+  call.reserve(2);
+  try{const old=await call('/channels/'+thread.id+'/messages/'+item.id);if(!owns(old,options.applicationId))throw Error('Table suffix belongs to another author');await call('/channels/'+thread.id+'/messages/'+item.id,'DELETE');}
+  catch(error){if(!(error instanceof ThreadFailure&&error.status===404))throw error;}
+  item.id=null;item.hash=null;item.verifiedHash=null;item.verifiedAt=null;item.pendingBody=null;await save();
+ };
  let history=null;
  const recent=async()=>history||(history=await call('/channels/'+thread.id+'/messages?limit=100'));
  await env.DB.prepare("UPDATE item_index_threads SET status='publishing',updated_at=? WHERE section_id=?").bind(stamp,section.id).run();
  for(let slot=0;slot<desired.length;slot++){
   const body=desired[slot],hash=await digest(JSON.stringify(body));
-  let item=messages[slot]||{id:null,hash:null,pendingBody:null,nonce:'idx-'+crypto.randomUUID().replaceAll('-','').slice(0,20)};
+  let item=messages[slot]||fresh();
   messages[slot]=item;
+  // Successful readbacks are durable progress for this exact message payload
+  // and source snapshot. In particular, a new hourly checkedAt only revisits
+  // the introduction; it cannot force every continuation to start over.
+  if(verified(item,hash))continue;
   let message=null;
-  if(item.id){
+  if(item.id&&!item.rebuildSuffix){
+   call.reserve(3); // current message, optional edit, edit readback
    try{message=await call('/channels/'+thread.id+'/messages/'+item.id);}
    catch(error){if(!(error instanceof ThreadFailure&&error.status===404))throw error;}
    if(message&&!owns(message,options.applicationId))throw Error('Recorded table message belongs to another author');
    if(!message){
-    // Recreate the missing suffix in collection order instead of appending a
-    // replacement middle chunk after the end of the table.
-    for(let n=slot+1;n<messages.length;n++)if(messages[n]?.id){
-     try{const old=await call('/channels/'+thread.id+'/messages/'+messages[n].id);if(!owns(old,options.applicationId))throw Error('Table suffix belongs to another author');await call('/channels/'+thread.id+'/messages/'+messages[n].id,'DELETE');}
-     catch(error){if(!(error instanceof ThreadFailure&&error.status===404))throw error;}
-    }
-    messages=messages.slice(0,slot);item={id:null,hash:null,pendingBody:null,nonce:'idx-'+crypto.randomUUID().replaceAll('-','').slice(0,20)};messages[slot]=item;await save();
+    item.id=null;item.pendingBody=null;item.rebuildSuffix=true;await save();
    }
   }
+  if(item.rebuildSuffix){
+   // Persist each removed ID so a long missing-middle repair can span batches
+   // without repeatedly re-reading or deleting the already removed tail.
+   for(let n=messages.length-1;n>slot;n--)if(messages[n]?.id)await deleteRecorded(messages[n]);
+   messages=messages.slice(0,slot);item=fresh();messages[slot]=item;await save();history=null;
+  }
   if(!message&&item.pendingBody){
+   call.reserve(4); // recovery history, possible create/edit, readback
    const entries=await recent();
    const found=entries.filter(m=>owns(m,options.applicationId)&&matches(m,item.pendingBody));
    if(found.length>1)throw Error('Ambiguous table-message recovery');
@@ -145,24 +186,35 @@ async function publishArea(env,options,manifest,section,row,call){
    else if(entries.length>=100)throw Error('Table-message recovery history is incomplete');
    if(message){item.id=message.id;await save();}
   }
+  let wrote=false;
   if(!message){
+   call.reserve(2); // create plus its independent readback
    item.pendingBody=body;await save();
    message=await call('/channels/'+thread.id+'/messages','POST',{...body,nonce:item.nonce,enforce_nonce:true});
    if(!safeId(message?.id)||!owns(message,options.applicationId))throw Error('Discord did not confirm the new table message');
-   item.id=message.id;await save();history=null;
+   item.id=message.id;await save();history=null;wrote=true;
   }
-  if(!matches(message,body))message=await call('/channels/'+thread.id+'/messages/'+item.id,'PATCH',body);
+  if(!matches(message,body)){call.reserve(2);message=await call('/channels/'+thread.id+'/messages/'+item.id,'PATCH',body);wrote=true;}
   if(!owns(message,options.applicationId)||!matches(message,body))throw Error('Table message response does not match the rendered rows');
-  item.id=message.id;item.hash=hash;item.pendingBody=null;await save();
+  if(wrote)message=await call('/channels/'+thread.id+'/messages/'+item.id);
+  if(!owns(message,options.applicationId)||!matches(message,body))throw Error('Table message readback does not match the rendered rows');
+  item.id=message.id;recordVerification(item,hash,message);await save();
  }
- for(let slot=desired.length;slot<messages.length;slot++)if(messages[slot]?.id){
-  try{const old=await call('/channels/'+thread.id+'/messages/'+messages[slot].id);if(!owns(old,options.applicationId))throw Error('Obsolete table message belongs to another author');await call('/channels/'+thread.id+'/messages/'+messages[slot].id,'DELETE');}
-  catch(error){if(!(error instanceof ThreadFailure&&error.status===404))throw error;}
+ for(let slot=messages.length-1;slot>=desired.length;slot--){
+  if(messages[slot]?.id)await deleteRecorded(messages[slot]);
+  messages.splice(slot,1);await save();
  }
  messages=messages.slice(0,desired.length);await save();
+ call.reserve(new Set([0,desired.length-1]).size);
  for(const slot of new Set([0,desired.length-1])){
-  const verified=await call('/channels/'+thread.id+'/messages/'+messages[slot].id);
-  if(!owns(verified,options.applicationId)||!matches(verified,desired[slot]))throw Error('Table readback did not match the first or final rows');
+  try{
+   const message=await call('/channels/'+thread.id+'/messages/'+messages[slot].id);
+   if(!owns(message,options.applicationId)||!matches(message,desired[slot]))throw Error('Table readback did not match the first or final rows');
+   recordVerification(messages[slot],await digest(JSON.stringify(desired[slot])),message);await save();
+  }catch(error){
+   if(!budgetYield(error)){messages[slot].verifiedHash=null;messages[slot].verifiedAt=null;await save();}
+   throw error;
+  }
  }
  await complete();return true;
 }
@@ -183,7 +235,8 @@ export async function maintainItemIndexThreads(env,configuration={}){
  const call=makeAPI(env,options,deadline,budget);
  try{
   const priority={'Special Item Sources':0,'Area Items':1,'Limited Items':2,'Admin Event Items':3};
-  const sections=[...manifest.sections].sort((a,b)=>(priority[a.group]??4)-(priority[b.group]??4));
+  const preferred=id=>{const n=(options.priorityIds||[]).indexOf(id);return n<0?Infinity:n;};
+  const sections=[...manifest.sections].sort((a,b)=>(preferred(a.id)-preferred(b.id))||((priority[a.group]??4)-(priority[b.group]??4)));
   for(const section of sections){
    if(processed>=options.maxAreas||Date.now()>=deadline||budget.remaining<8)break;
    await env.DB.prepare(`INSERT OR IGNORE INTO item_index_threads(section_id,guild_id,parent_id,thread_name,updated_at) VALUES(?,?,?,?,?)`)
@@ -197,6 +250,11 @@ export async function maintainItemIndexThreads(env,configuration={}){
    processed++;
    try{if(await publishArea(env,options,manifest,section,row,call))directoryChanged=true;}
    catch(error){
+    if(budgetYield(error)){
+     await env.DB.prepare("UPDATE item_index_threads SET status='publishing',last_error=NULL,next_attempt=0,updated_at=? WHERE section_id=?")
+      .bind(new Date(options.now()).toISOString(),section.id).run();
+     break;
+    }
     const delay=error.retryAfter||MINUTE;
     await env.DB.prepare("UPDATE item_index_threads SET status='error',last_error=?,next_attempt=?,updated_at=? WHERE section_id=?")
      .bind(String(error.message||error).slice(0,500),options.now()+delay,new Date(options.now()).toISOString(),section.id).run();

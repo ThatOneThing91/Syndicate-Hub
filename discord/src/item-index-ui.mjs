@@ -51,13 +51,13 @@ export function buildIndexLanding(manifest,opts={}){
   return group.length<=25?collectionSelect(group,index,MENU_LABELS[id]):{type:1,components:[{type:2,style:2,label:MENU_LABELS[id],custom_id:'item_index:category:'+id}]};
  });
  return {allowed_mentions:{parse:[]},content:'',embeds:[{title:'📚 Storage Hunters • Item Index',url:sourceURL(manifest),color:INDEX_PURPLE,
-  description:'Choose a collection below.\nEvery table includes **item · value · rarity**.'+(opts.lastError?'\n\n🟠 Showing the last saved wiki data.':''),
+  description:'Choose a collection below.\nScroll through **pictures, names, values and rarity**.'+(opts.lastError?'\n\n🟠 Showing the last saved wiki data.':''),
   footer:{text:sections.length+' collections · '+total.toLocaleString('en-US')+' entries · Updated hourly'}}],components};
 }
 export function buildIndexCategory(manifest,categoryId,opts={}){
  const selected=INDEX_CATEGORIES.find(c=>c.id===categoryId)||INDEX_CATEGORIES[0];
  return {allowed_mentions:{parse:[]},embeds:[{title:selected.emoji+' '+selected.name+' • Item Index',color:INDEX_PURPLE,
-  description:'Choose a collection to open its full table.'+(selected.id==='limited'?'\nIncludes archived events.':'')+(opts.lastError?'\nShowing the last saved wiki data.':''),
+  description:'Choose a collection to see its item pictures.'+(selected.id==='limited'?'\nIncludes archived events.':'')+(opts.lastError?'\nShowing the last saved wiki data.':''),
   footer:{text:'Storage Hunters Wiki · Updated hourly'}}],components:selectorRows(manifest,selected.id,opts.categoryPage)};
 }
 // Legacy controls and the compact dropdowns open the same complete table.
@@ -65,5 +65,5 @@ export function buildIndexPage(manifest,area,_legacyPage=0,opts={}){
  const section=(manifest.sections||[]).find(s=>s.id===area.id)||area,url=readyThreadURL(section);
  const total=area.items?.length||count(section);
  return {allowed_mentions:{parse:[]},content:(opts.lastError?'🟠 Showing the last saved wiki data.\n':'')+(url?'**'+md(area.name||section.name)+'** · '+total+' items':'This collection is being prepared. Please try again shortly.'),embeds:[],
-  components:url?[{type:1,components:[{type:2,style:5,label:'Open full table',emoji:{name:indexAreaEmoji(area)},url}]}]:[]};
+  components:url?[{type:1,components:[{type:2,style:5,label:'Open full collection',emoji:{name:indexAreaEmoji(area)},url}]}]:[]};
 }

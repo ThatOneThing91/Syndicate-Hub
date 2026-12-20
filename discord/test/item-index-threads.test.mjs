@@ -50,6 +50,13 @@ function fixture(){
  return {sql,env,state,options,manifest,run:()=>maintainItemIndexThreads(env,options)};
 }
 
+function largeCollection(f,{chunks=12,timestamps=false}={}){
+ f.manifest.sections=f.manifest.sections.filter(s=>s.id==='Lost');
+ f.options.maxAreas=1;f.options.maxRequests=12;
+ f.options.buildMessages=(area,opts)=>Array.from({length:chunks},(_,n)=>({content:n===0&&timestamps?'Wiki checked '+opts.checkedAt:'',
+  embeds:[{title:area.name,description:'Chunk '+n+' '+area.items[0].value,footer:{text:'Items '+(n*10+1)+'–'+((n+1)*10)}}],components:[],allowed_mentions:{parse:[]}}));
+}
+
 test('publishes full collections in bot-owned threads, prioritizes special sources and skips unchanged ticks',async()=>{
  const f=fixture();const result=await f.run();assert.equal(result.ready,2);assert.equal(result.total,2);assert.equal(result.directoryChanged,true);assert.deepEqual(result.errors,[]);
  assert.equal(f.state.threads[0].name,'📚 Lost');assert.equal(f.state.threads.length,2);
@@ -85,7 +92,7 @@ test('changed source edits messages in place and only unarchives the thread when
 
 test('failed readback never claims a new thread ready; retry verifies the same messages',async()=>{
  const f=fixture();f.options.maxAreas=1;f.state.badReadback=true;let result=await f.run();assert.equal(result.ready,0);assert.equal(result.errors.length,1);assert.equal((await readItemIndexThreadDirectory(f.env)).Lost.threadReady,false);
- const ids=f.state.messages.get(f.state.threads[0].id).map(m=>m.id);f.state.badReadback=false;f.state.now+=60001;result=await f.run();assert.equal(result.ready,1);assert.deepEqual(f.state.messages.get(f.state.threads[0].id).map(m=>m.id),ids);f.sql.close();
+ const ids=f.state.messages.get(f.state.threads[0].id).map(m=>m.id);f.state.badReadback=false;f.state.now+=60001;result=await f.run();assert.equal(result.ready,1);const verified=f.state.messages.get(f.state.threads[0].id);assert.deepEqual(verified.slice(0,ids.length).map(m=>m.id),ids);assert.equal(verified.length,2);f.sql.close();
 });
 
 test('Discord 429 imposes a publisher-wide cooldown and an active lease prevents concurrent writes',async()=>{
@@ -103,4 +110,135 @@ test('a removed middle table chunk recreates only the missing suffix in correct 
  const f=fixture();f.options.maxAreas=1;await f.run();const thread=f.state.threads[0],old=f.state.messages.get(thread.id).map(m=>m.id);
  f.state.messages.get(thread.id).splice(0,1);f.manifest.checkedAt=new Date(BASE+3600000).toISOString();f.manifest.snapshot_id='b'.repeat(64);f.state.version=2;f.state.now+=3600000;
  const result=await f.run();assert.equal(result.ready,1);const messages=f.state.messages.get(thread.id);assert.equal(messages.length,2);assert.ok(messages.every(m=>!old.includes(m.id)));assert.match(messages[0].embeds[0].description,/Chunk 0/);assert.match(messages[1].embeds[0].description,/Chunk 1/);f.sql.close();
+});
+
+test('a twelve-message collection finishes in bounded batches without rereading verified continuations',async()=>{
+ const f=fixture();largeCollection(f);let result,completed=false,sawPartial=false,sawVerifiedPrefix=false;
+ for(let batch=0;batch<12;batch++){
+  const oldRow=f.sql.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='item_index_threads'").get()
+   ?f.sql.prepare("SELECT message_state FROM item_index_threads WHERE section_id='Lost'").get():null;
+  const previous=(oldRow?JSON.parse(oldRow.message_state):[]).filter(m=>m.id&&m.verifiedHash&&m.verifiedAt).map(m=>m.id);
+  if(previous.length)sawVerifiedPrefix=true;
+  const before=f.state.calls.length;result=await f.run();const calls=f.state.calls.slice(before);
+  assert.ok(calls.length<=12,'Exceeded the per-batch Discord request cap');assert.deepEqual(result.errors,[]);
+  const thread=f.state.threads[0],messages=f.state.messages.get(thread.id),endpoints=new Set([messages[0]?.id,messages[11]?.id]);
+  for(const id of previous)if(calls.some(c=>c.method==='GET'&&c.path==='/channels/'+thread.id+'/messages/'+id)){
+   assert.equal(result.ready,1,'A verified prefix was reread before final completion');assert.ok(endpoints.has(id),'A verified continuation was reread');
+  }
+  if(result.ready===1){completed=true;break;}
+  sawPartial=true;const row=f.sql.prepare("SELECT status,next_attempt,last_error FROM item_index_threads WHERE section_id='Lost'").get();
+  assert.equal(row.status,'publishing');assert.equal(row.next_attempt,0);assert.equal(row.last_error,null);
+ }
+ assert.ok(sawPartial);assert.ok(sawVerifiedPrefix,'Verified per-message progress was not persisted');assert.ok(completed,'Collection failed to advance across bounded batches');assert.equal(f.state.threads.length,1);
+ const messages=f.state.messages.get(f.state.threads[0].id);assert.equal(messages.length,12);assert.equal(new Set(messages.map(m=>m.id)).size,12);
+ assert.deepEqual(messages.map(m=>m.embeds[0].description),Array.from({length:12},(_,n)=>'Chunk '+n+' $1'));f.sql.close();
+});
+
+test('expanding an existing collection from two messages to twelve keeps its IDs and remains accessible while publishing',async()=>{
+ const f=fixture();f.manifest.sections=f.manifest.sections.filter(s=>s.id==='Lost');await f.run();
+ const threadId=f.state.threads[0].id,oldIds=f.state.messages.get(threadId).map(m=>m.id);
+ largeCollection(f);f.options.renderRevision='expanded-image-layout';
+ let completed=false;
+ for(let batch=0;batch<12;batch++){
+  const before=f.state.calls.length,result=await f.run();assert.ok(f.state.calls.length-before<=12);assert.deepEqual(result.errors,[]);
+  const directory=await readItemIndexThreadDirectory(f.env);assert.equal(directory.Lost.threadReady,true);assert.equal(directory.Lost.threadId,threadId);assert.ok(directory.Lost.threadUrl.endsWith('/'+oldIds[0]));
+  assert.deepEqual(f.state.messages.get(threadId).slice(0,2).map(m=>m.id),oldIds);
+  if(directory.Lost.threadStatus==='ready'){completed=true;break;}
+ }
+ assert.ok(completed);assert.equal(f.state.threads.length,1);assert.equal(f.state.messages.get(threadId).length,12);f.sql.close();
+});
+
+test('hourly checkedAt changes during a partial publish do not starve continuation messages',async()=>{
+ const f=fixture();largeCollection(f,{timestamps:true});const snapshot=f.manifest.snapshot_id;let completed=false;
+ for(let batch=0;batch<20;batch++){
+  f.state.now+=3600000;f.manifest.checkedAt=new Date(f.state.now).toISOString();
+  const before=f.state.calls.length,result=await f.run();assert.ok(f.state.calls.length-before<=12);assert.deepEqual(result.errors,[]);
+  assert.equal(f.manifest.snapshot_id,snapshot);
+  if(result.ready===1){completed=true;break;}
+ }
+ assert.ok(completed,'Changing only the check timestamp prevented continuation progress');
+ const messages=f.state.messages.get(f.state.threads[0].id);assert.equal(messages.length,12);assert.equal(messages[0].content,'Wiki checked '+f.manifest.checkedAt);
+ assert.ok(messages.slice(1).every(m=>m.content===''));assert.equal(f.state.calls.filter(c=>c.method==='POST'&&c.path.endsWith('/messages')).length,12);f.sql.close();
+});
+
+test('a shared request budget exhausted after POST resumes verification without duplicate messages',async()=>{
+ const f=fixture();largeCollection(f);f.options.maxRequests=24;
+ const api=f.options.discordApi;let limited=true,exhausted=false;
+ f.options.discordApi=async(...args)=>{
+  if(limited&&exhausted)throw Error('Item index request budget reached; continuing next update');
+  const result=await api(...args);
+  if(limited&&args[2]==='POST'&&args[1].endsWith('/messages'))exhausted=true;
+  return result;
+ };
+ const first=await f.run();assert.deepEqual(first.errors,[]);assert.equal(first.ready,0);
+ const threadId=f.state.threads[0].id,firstId=f.state.messages.get(threadId)[0].id;
+ assert.equal(f.state.messages.get(threadId).length,1);
+ let row=f.sql.prepare("SELECT status,next_attempt,last_error FROM item_index_threads WHERE section_id='Lost'").get();assert.equal(row.status,'publishing');assert.equal(row.next_attempt,0);assert.equal(row.last_error,null);
+ limited=false;let completed=false;
+ for(let batch=0;batch<8;batch++){
+  const before=f.state.calls.length,result=await f.run();assert.ok(f.state.calls.length-before<=24);assert.deepEqual(result.errors,[]);
+  if(result.ready===1){completed=true;break;}
+ }
+ assert.ok(completed);assert.equal(f.state.threads.length,1);assert.equal(f.state.messages.get(threadId).length,12);assert.equal(f.state.messages.get(threadId)[0].id,firstId);
+ assert.equal(f.state.calls.filter(c=>c.method==='POST'&&c.path.endsWith('/messages')).length,12);f.sql.close();
+});
+
+test('an intermediate message must pass explicit readback before the whole collection is ready',async()=>{
+ const f=fixture();largeCollection(f);f.options.maxRequests=100;
+ const api=f.options.discordApi;let corrupt=true;
+ f.options.discordApi=async(...args)=>{
+  const result=await api(...args);
+  if(corrupt&&(args[2]||'GET')==='GET'&&/^\/channels\/\d+\/messages\/\d+$/.test(args[1])&&result.data?.embeds?.[0]?.description==='Chunk 4 $1')result.data.embeds[0].description='Unexpected middle table content';
+  return result;
+ };
+ const failed=await f.run();assert.equal(failed.ready,0);assert.equal(failed.errors.length,1);
+ const threadId=f.state.threads[0].id,ids=f.state.messages.get(threadId).map(m=>m.id);
+ assert.equal((await readItemIndexThreadDirectory(f.env)).Lost.threadReady,false);
+ corrupt=false;f.state.now+=60001;const recovered=await f.run();assert.deepEqual(recovered.errors,[]);assert.equal(recovered.ready,1);
+ assert.deepEqual(f.state.messages.get(threadId).slice(0,ids.length).map(m=>m.id),ids);assert.equal(f.state.messages.get(threadId).length,12);f.sql.close();
+});
+
+test('explicit collection priorities override category order without republishing an already finished collection',async()=>{
+ const f=fixture();f.options.priorityIds=['Junk_Yard'];f.options.maxAreas=1;
+ assert.equal((await f.run()).ready,1);assert.equal(f.state.threads[0].name,'📚 Junk Yard');
+ assert.equal((await f.run()).ready,2);assert.equal(f.state.threads[1].name,'📚 Lost');assert.equal(f.state.threads.length,2);f.sql.close();
+});
+
+test('verified message state records thumbnail totals and Discord-resolved picture dimensions',async()=>{
+ const f=fixture();f.manifest.sections=f.manifest.sections.filter(s=>s.id==='Lost');
+ f.options.buildMessages=area=>[{embeds:[
+  {title:area.name,description:'First item',thumbnail:{url:'https://wiki.test/first.png'}},
+  {description:'Second item',thumbnail:{url:'https://wiki.test/second.png'}},
+  {description:'Item without a thumbnail'}
+ ],components:[],allowed_mentions:{parse:[]}}];
+ const api=f.options.discordApi;
+ f.options.discordApi=async(...args)=>{
+  const result=await api(...args);
+  if((args[2]||'GET')==='GET'&&/^\/channels\/\d+\/messages\/\d+$/.test(args[1])&&result.data?.embeds?.[0]?.thumbnail)Object.assign(result.data.embeds[0].thumbnail,{width:32,height:24,proxy_url:'https://images.discord.test/first.png'});
+  return result;
+ };
+ const result=await f.run();assert.deepEqual(result.errors,[]);assert.equal(result.ready,1);
+ const state=JSON.parse(f.sql.prepare("SELECT message_state FROM item_index_threads WHERE section_id='Lost'").get().message_state)[0];
+ assert.equal(state.pictureCount,2);assert.equal(state.resolvedPictures,1);assert.equal(state.verifiedSnapshot,f.manifest.snapshot_id);assert.equal(state.verifiedRevision,f.options.renderRevision);assert.ok(state.verifiedAt);assert.ok(state.verifiedHash);f.sql.close();
+});
+
+test('a long missing-middle suffix is repaired across small budgets without revisiting deleted tail messages',async()=>{
+ const f=fixture();largeCollection(f);f.options.maxRequests=100;assert.equal((await f.run()).ready,1);
+ const threadId=f.state.threads[0].id,original=f.state.messages.get(threadId).map(m=>m.id),missing=4;
+ f.state.messages.get(threadId).splice(missing,1);f.state.version=2;f.manifest.snapshot_id='b'.repeat(64);f.options.maxRequests=12;
+ const repairStart=f.state.calls.length;let completed=false,partialBatches=0;
+ for(let batch=0;batch<20;batch++){
+  const before=f.state.calls.length,result=await f.run();assert.ok(f.state.calls.length-before<=12);assert.deepEqual(result.errors,[]);
+  const directory=await readItemIndexThreadDirectory(f.env);assert.equal(directory.Lost.threadReady,true);assert.equal(directory.Lost.threadId,threadId);
+  if(directory.Lost.threadStatus==='ready'){completed=true;break;}
+  partialBatches++;
+ }
+ assert.ok(completed,'The deleted suffix failed to make resumable progress');assert.ok(partialBatches>=2,'The repair did not exercise multiple bounded batches');
+ const messages=f.state.messages.get(threadId);assert.equal(messages.length,12);assert.deepEqual(messages.slice(0,missing).map(m=>m.id),original.slice(0,missing));
+ assert.ok(messages.slice(missing).every(m=>!original.includes(m.id)));assert.deepEqual(messages.map(m=>m.embeds[0].description),Array.from({length:12},(_,n)=>'Chunk '+n+' $2'));
+ const repairCalls=f.state.calls.slice(repairStart);
+ for(const id of original.slice(missing+1)){
+  const path='/channels/'+threadId+'/messages/'+id;assert.equal(repairCalls.filter(c=>c.path===path&&c.method==='DELETE').length,1);assert.equal(repairCalls.filter(c=>c.path===path&&c.method==='GET').length,1);
+ }
+ assert.equal(f.state.threads.length,1);f.sql.close();
 });
