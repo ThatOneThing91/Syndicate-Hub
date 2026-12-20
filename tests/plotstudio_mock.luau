@@ -178,7 +178,7 @@ mock.rs=mock.new("ReplicatedStorage","ReplicatedStorage",game)
 local config=mock.new("ModuleScript","PlotConfig",mock.new("Folder","Modules",mock.rs))
 local function require(module)
     assert(module==config)
-    return {StoreyHeight=15,IsStoreyUnlocked=function(player,level)
+    return {StoreyHeight=15,CategoryToFolder={Floors=mock.floorFolder},IsStoreyUnlocked=function(player,level)
         assert(player==mock.player)
         return level~=mock.lockedLevel
     end}
@@ -216,6 +216,7 @@ function mock.clear()
     mock.time,mock.onWait,mock.files=0,nil,{}
     mock.query=nil
     mock.lockedLevel=nil
+    mock.floorFolder=nil
 end
 
 -- Simulate serialization with independent copies on write and read.
@@ -234,7 +235,13 @@ end
 function http:JSONDecode(key) return copy(assert(encoded[tonumber(key)])) end
 local function readfile(path) return assert(mock.files[path],"missing file") end
 local function writefile(path,data) mock.files[path]=data end
-local function listfiles() return {} end
+local function listfiles()
+    local paths={}
+    for path in pairs(mock.files) do table.insert(paths,path) end
+    return paths
+end
+local function isfile(path) return mock.files[path]~=nil end
+local function delfile(path) mock.files[path]=nil end
 local os=setmetatable({clock=function() return mock.time end},{__index=os})
 local task={startup=true}
 function task.spawn(fn,...)

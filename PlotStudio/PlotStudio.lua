@@ -1,9 +1,9 @@
 --[[
-  PLOT COPIER V4.3 | Storage Hunters
+  PLOT COPIER V4.4 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
-  Optional public GitHub library: SavedBases/index.json
+  DELETE BASE removes only a selected local or session blueprint after confirmation.
   Paste is experimental, verifies each supported category, and never deletes items.
   CHECK SPOTS is read-only. PASTE / REPAIR always targets your own plot.
 ]]
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.3"
+local VERSION="4.4"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -37,19 +37,19 @@ local current=nil
 local selectedPlot=nil
 local selectedBase=nil
 local library={}
-local armed,pasteButton
+local armed,pasteButton,deleteButton,deletion,checking
 local floorButtons={}
 local function disarm()
     if armed and armed.onlyLevel~=nil then
         local button=floorButtons[armed.onlyLevel]
         if button then button.Text=armed.label end
     end
-    armed=nil
+    armed,deletion,checking=nil,nil,nil
+    if deleteButton then deleteButton.Text="DELETE BASE" end
     if pasteButton then pasteButton.Text="PASTE / REPAIR" end
 end
 local logs={}
 local folder="SyndicateHub/SavedBases"
-local baseUrl="https://raw.githubusercontent.com/ThatOneThing91/Syndicate-Hub/main/SavedBases/"
 local function log(msg)
     table.insert(logs,os.date("%H:%M:%S").." "..tostring(msg))
     if #logs>80 then table.remove(logs,1) end
@@ -111,6 +111,15 @@ local function txt(parent,value,x,y,w,h,size,col,bold)
 end
 txt(top,"PLOT COPIER",16,8,270,29,21,COLORS.ink,true)
 txt(top,"V"..VERSION.."  •  STORAGE HUNTERS  /  SAVED BASES",18,36,430,17,10,COLORS.purple,true)
+local status=txt(win,"Select a plot on the left, then COPY PLOT.",16,H-51,W-32,18,12,COLORS.dim,false)
+local detail=txt(win,"",16,H-31,W-32,15,10,COLORS.dim,false)
+local function inform(message,isError)
+    log(message)
+    if status and status.Parent then
+        status.Text=message
+        status.TextColor3=isError and COLORS.red or COLORS.green
+    end
+end
 local function btn(parent,title,x,y,w,h,handler,primary)
     local b=round(make("TextButton",{Text=title,TextSize=12,
         Font=Enum.Font.GothamBold,TextColor3=primary and COLORS.bg or COLORS.ink,
@@ -120,19 +129,14 @@ local function btn(parent,title,x,y,w,h,handler,primary)
     if handler then connect(b.Activated,function()
         if alive then
             local ok,err=pcall(handler)
-            if not ok then log("UI error: "..tostring(err)) end
+            if not ok then
+                disarm()
+                inform(title.." error: "..tostring(err),true)
+                detail.Text="Action stopped. COPY LOG includes the full error."
+            end
         end
     end) end
     return b
-end
-local status=txt(win,"Select a plot on the left, then COPY PLOT.",16,H-51,W-32,18,12,COLORS.dim,false)
-local detail=txt(win,"",16,H-31,W-32,15,10,COLORS.dim,false)
-local function inform(message,isError)
-    log(message)
-    if status and status.Parent then
-        status.Text=message
-        status.TextColor3=isError and COLORS.red or COLORS.green
-    end
 end
 local minimized=false
 local bubble=round(make("TextButton",{Text="◈",Visible=false,
@@ -354,26 +358,80 @@ end
 -- Storey is zero-based. A stale zero tag on a genuinely elevated slab
 -- must not send every floor to ground. Only infer from a thin, horizontal
 -- slab near a storey plane; keep an intentional off-plane slab's own tag.
-local function slabPlane(cf,thickness,base,h)
-    if not cf or not thickness or thickness<=0 or thickness>2 or cf.UpVector.Y<.9999 then return end
+local function slabPlane(cf,thickness,base,h,tag)
+    if not cf or not thickness or thickness<=0 or thickness>2 or math.abs(cf.UpVector.Y)<.9999 then return end
     local y=cf.Y-base
     local lv=math.round(y/h)
-    if lv>=0 and lv<=4 and math.abs(y-lv*h)<=thickness*.5+.25 then return math.abs(lv) end
+    local tolerance=thickness*.5+.25
+    if lv>0 and (not tag or tag==0) then tolerance=math.max(tolerance,.1*h) end
+    if lv>=0 and lv<=4 and math.abs(y-lv*h)<=tolerance then return math.abs(lv) end
+end
+-- A builder may turn a thin panel onto its side. Reorient the box for
+-- support checks only. Placement must keep the original axes and size.
+local function platformBounds(box,size)
+    if math.abs(box.RightVector.Y)>.9999 then
+        return box*CFrame.Angles(0,0,math.pi/2),Vector3.new(size.Y,size.X,size.Z)
+    elseif math.abs(box.LookVector.Y)>.9999 then
+        return box*CFrame.Angles(math.pi/2,0,0),Vector3.new(size.X,size.Z,size.Y)
+    end
+    return box,size
+end
+-- Run the same geometry checks on captured models, older blueprints and
+-- replicated arrivals. A custom platform keeps its own ID, pivot and size.
+local function structuralLevel(kind,category,tag,box,size,base,h)
+    if kind=="Floor" then return slabPlane(box,size.Y,base,h,tag) or tag end
+    if kind~="Item" and kind~="Wall" then return tag end
+    if kind=="Item" and (category=="Shapes" or category=="Structural" or category=="Structures" or category=="Ceilings") then
+        local surface,dims=platformBounds(box,size)
+        local plane=slabPlane(surface,dims.Y,base,h,tag)
+        if plane and plane>0 and math.min(dims.X,dims.Z)>=6 and
+            math.abs(surface.Y-base-h*plane)<=dims.Y*.5+.25 then
+            return plane,true
+        end
+    end
+    if tag and tag~=0 then return tag end
+    -- A tall ground-floor model can have a high pivot. Use its lowest point.
+    local half=(math.abs(box.RightVector.Y)*size.X+math.abs(box.UpVector.Y)*size.Y+
+        math.abs(box.LookVector.Y)*size.Z)*.5
+    local bottom=box.Y-base-half
+    local lv=math.floor((bottom+.25)/h)
+    if lv>=1 and lv<=4 then return lv end
+    return tag
+end
+local function isDeck(p)
+    return p.kind=="Floor" or (p.kind=="Item" and p.deck==true)
 end
 local function levelOf(p)
     return math.clamp(math.floor(tonumber(p.lv) or 0),0,4)
 end
-local function normalizeSlabs(bp)
+local function validSize(size)
+    if type(size)~="table" or #size~=3 then return false end
+    for i=1,3 do
+        local n=tonumber(size[i])
+        if not n or not (n>0 and n<10000) then return false end
+    end
+    return true
+end
+local function normalizeLevels(bp)
     local h=tonumber(bp.storeyHeight)
     if not h or h<6 or h>30 then h=getStoreyHeight() end
     bp.storeyHeight=h
     local n=0
     for _,p in ipairs(bp.parts) do
-        if p.kind~="Floor" or type(p.size)~="table" then continue end
+        p.deck=nil
         local cf=unpackCf(p.cf)
-        local plane=slabPlane(cf,tonumber(p.size[2]),0,h)
+        if not cf or not validSize(p.size) then continue end
+        local box=cf
+        if p.kind=="Item" and p.boundsOffset then
+            local offset=unpackCf(p.boundsOffset)
+            if not offset then continue end
+            box=cf*offset
+        end
         local tag=tonumber(p.lv)
-        if plane==0 and tag and tag>=1 and tag<=4 and tag%1==0 and not bp.plotRelativeFloors then
+        local size=Vector3.new(tonumber(p.size[1]),tonumber(p.size[2]),tonumber(p.size[3]))
+        local plane,deck=structuralLevel(p.kind,p.category,tag,box,size,0,h)
+        p.deck=deck
+        if p.kind=="Floor" and plane==0 and tag and tag>=1 and tag<=4 and tag%1==0 and not bp.plotRelativeFloors then
             -- A legacy storey-local slab has a base-relative height plus a
             -- positive level. Convert it once, never offset a live object.
             p.cf=packCf(cf+Vector3.new(0,h*tag,0))
@@ -384,7 +442,7 @@ local function normalizeSlabs(bp)
         end
     end
     bp.plotRelativeFloors=true
-    if n>0 then log("Resolved "..n.." saved floor heights across five levels.") end
+    if n>0 then log("Resolved "..n.." saved level assignments from plot geometry.") end
 end
 local function normalizeBlueprint(bp)
     -- V3.3 incorrectly classified item "114" in category Shelves as a Floor.
@@ -420,7 +478,7 @@ local function normalizeBlueprint(bp)
             piece.style=tostring(piece.id):match("^Roof_(.+)")
         end
     end
-    normalizeSlabs(bp)
+    normalizeLevels(bp)
     return changed
 end
 local function getBPfromText(source)
@@ -533,28 +591,35 @@ local ROOTS={"Structures","Floors","Furniture","Shapes","Decorations","Roofs",
 local function scene(plot,includeIgnored)
     local result,ignored={},0
     local frame,h=plotFrame(plot),getStoreyHeight()
-    local roots=table.clone(ROOTS)
     local configured
     pcall(function()
         local cfg=require(RS.Modules.PlotConfig)
         configured=cfg.CategoryToFolder and cfg.CategoryToFolder.Floors
     end)
-    for _,child in ipairs(plot:GetChildren()) do
-        local key=child.Name:lower():gsub("[ _%-]","")
-        if key~="base" and not table.find(roots,child.Name) and
-            (child.Name==configured or key=="storeys" or key=="stories" or key=="levels" or
-            key:match("^level%d+$") or key:match("^storey%d+$") or key:match("^floor%d+$")) then
-            roots[#roots+1]=child.Name
+    -- Multiple storeys may expose sibling folders with identical names.
+    -- Keep the instances instead of looking up only the first by name.
+    for _,root in ipairs(plot:GetChildren()) do
+        local key=root.Name:lower():gsub("[ _%-]","")
+        if key=="base" then continue end
+        local rootName=root.Name
+        local tagged=root:GetAttribute("ItemId") or root:GetAttribute("WallCFrame") or
+            root:GetAttribute("RoofStyle") or root:GetAttribute("Category")=="Floors" or
+            root:GetAttribute("ItemCategory")=="Floors"
+        if rootName==configured and not table.find(ROOTS,rootName) then rootName="Floors"
+        elseif not table.find(ROOTS,rootName) then
+            if key=="storeys" or key=="stories" or key=="levels" or key:match("^level%d+$") or
+                key:match("^storey%d+$") or key:match("^floor%d+$") then
+                rootName="Structures"
+            elseif tagged and (root:GetAttribute("Category")=="Floors" or
+                root:GetAttribute("ItemCategory")=="Floors") then
+                rootName="Floors"
+            else continue end
         end
-    end
-    for k,name in ipairs(roots) do
-        local root=plot:FindFirstChild(name)
-        if root then
-            local rootName=k>#ROOTS and (name==configured and "Floors" or "Structures") or name
+        do
             -- A storey or group may itself be a Model. Don't let its aggregate
             -- bounds swallow individual slabs, or turn a floor's trim into slabs.
             local containers,slabParents={},{}
-            if rootName=="Floors" or rootName=="Roofs" or rootName=="Rooves" or
+            if rootName=="Shapes" or rootName=="Furniture" or rootName=="Floors" or rootName=="Roofs" or rootName=="Rooves" or
                 rootName=="Structures" or rootName=="Structural" or rootName=="Ceilings" or rootName=="Walls" then
                 for _,child in ipairs(root:GetDescendants()) do
                     if (child:IsA("Model") or child:IsA("BasePart")) and
@@ -564,7 +629,7 @@ local function scene(plot,includeIgnored)
                         local slab=child:GetAttribute("GUID") and
                             floorCategory(buildCategory(child,rootName),child:GetAttribute("ItemId"))
                         local parent=child.Parent
-                        while parent and parent~=root and (not containers[parent] or (slab and not slabParents[parent])) do
+                        while parent and parent~=plot and (not containers[parent] or (slab and not slabParents[parent])) do
                             containers[parent]=true
                             if slab then slabParents[parent]=true end
                             parent=parent.Parent
@@ -585,10 +650,22 @@ local function scene(plot,includeIgnored)
                         wallCf,wallLen,m:GetAttribute("RoofStyle"))
                     if inside and not (inside=="Wall" and openingCategory(cat)) and
                         not (kind=="Floor" and m:GetAttribute("GUID") and floorCategory(cat,id)) then kind=nil end
-                    if containers[m] and not id and not wallCf and not m:GetAttribute("RoofStyle") then kind=nil end
+                    if containers[m] then
+                        local group=cat=="Shapes" and (m:GetAttribute("GroupId") or
+                            m:GetAttribute("GroupGUID") or m.Name:lower():find("group",1,true))
+                        if group or (not id and not wallCf and not m:GetAttribute("RoofStyle")) then kind=nil end
+                    end
                     if kind then
                         local ok,box,size=pcall(function()
                             if m:IsA("BasePart") then return m.CFrame,m.Size end
+                            -- An unaligned model box can inflate a rotated
+                            -- one-part slab. Use its real size and orientation.
+                            if kind=="Floor" or cat=="Shapes" then
+                                local children=m:GetChildren()
+                                if #children==1 and children[1]:IsA("BasePart") then
+                                    return children[1].CFrame,children[1].Size
+                                end
+                            end
                             return m:GetBoundingBox()
                         end)
                         if ok and typeof(box)=="CFrame" and typeof(size)=="Vector3" then
@@ -599,15 +676,15 @@ local function scene(plot,includeIgnored)
                             end
                             local guid=m:GetAttribute("GUID")
                             if guid~=nil and tostring(guid)=="" then guid=nil end
-                            local lv=tonumber(m:GetAttribute("Storey"))
-                            if kind=="Floor" and frame then
-                                lv=slabPlane(cf,size.Y,frame.Y,h) or lv
+                            local lv,deck=tonumber(m:GetAttribute("Storey"))
+                            if frame then
+                                lv,deck=structuralLevel(kind,cat,lv,kind=="Wall" and cf or box,size,frame.Y,h)
                             end
                             result[#result+1]={object=m,kind=kind,
                                 id=id~=nil and tostring(id) or nil,
                                 category=cat,cf=cf,boundsCf=box,
                                 size=size,length=wallLen,height=tonumber(m:GetAttribute("WallHeight")),
-                                lv=lv,
+                                lv=lv,deck=deck,
                                 style=m:GetAttribute("RoofStyle") or tostring(id):match("^Roof_(.+)") or
                                     (kind=="Roof" and "Hip" or nil),
                                 guid=guid and tostring(guid) or nil,
@@ -620,19 +697,15 @@ local function scene(plot,includeIgnored)
                     for _,child in ipairs(m:GetChildren()) do visit(child,inside,folder) end
                 end
             end
-            for _,child in ipairs(root:GetChildren()) do visit(child,nil,rootName) end
+            if tagged and (root:IsA("Model") or root:IsA("BasePart")) then
+                visit(root,nil,rootName)
+            else
+                for _,child in ipairs(root:GetChildren()) do visit(child,nil,rootName) end
+            end
         end
     end
     if includeIgnored then return result,ignored end
     return result
-end
-local function validSize(size)
-    if type(size)~="table" or #size~=3 then return false end
-    for i=1,3 do
-        local n=tonumber(size[i])
-        if not n or not (n>0 and n<10000) then return false end
-    end
-    return true
 end
 local function inferredStorey(item,origin,h)
     if item.lv then return item.lv end
@@ -676,13 +749,19 @@ local function supportPlan(bp,items)
         local cf=unpackCf(p.cf)
         if cf and p.kind=="Wall" then
             walls[#walls+1]={i=i,cf=cf,p=p}
-        elseif cf and p.kind=="Floor" and validSize(p.size) then
-            floors[#floors+1]={i=i,cf=cf,p=p}
+        elseif cf and isDeck(p) and validSize(p.size) then
+            local dims=p.size
+            if p.deck then
+                local size=Vector3.new(tonumber(dims[1]),tonumber(dims[2]),tonumber(dims[3]))
+                cf,size=platformBounds(cf*(unpackCf(p.boundsOffset) or CFrame.identity),size)
+                dims={size.X,size.Y,size.Z}
+            end
+            floors[#floors+1]={i=i,cf=cf,dims=dims}
         end
     end
     for i,p in ipairs(bp.parts) do
         local opening=openingCategory(p.category)
-        if p.kind~="Item" or (not opening and #floors==0) then continue end
+        if p.kind~="Item" or p.deck or (not opening and #floors==0) then continue end
         local pivot=unpackCf(p.cf)
         if not pivot or not validSize(p.size) then continue end
         local box=pivot*(unpackCf(p.boundsOffset) or CFrame.identity)
@@ -725,7 +804,7 @@ local function supportPlan(bp,items)
             local hanger=p.category=="Lights" or p.category=="Ceilings"
             for _,f in ipairs(floors) do
                 if f.cf.Y<h*.5 or math.abs(f.cf.UpVector.Y)<.9999 then continue end
-                local dims=f.p.size
+                local dims=f.dims
                 local up=f.cf.UpVector
                 local pos=f.cf:PointToObjectSpace(box.Position)
                 if math.abs(pos.X)>tonumber(dims[1])*.5+.01 or math.abs(pos.Z)>tonumber(dims[3])*.5+.01 then
@@ -743,7 +822,7 @@ local function supportPlan(bp,items)
     end
     return plan
 end
-local function capture(plot)
+local function capture(plot,items,ignored)
     local origin=plotFrame(plot)
     if not origin then return nil,"Could not read this plot's origin" end
     local bp={format="plotcopier-1",version=1,plotRelativeFloors=true,
@@ -753,7 +832,7 @@ local function capture(plot)
             return owner and owner.Name or raw or "Unknown"
         end)(),
         sourcePlot=plot.Name,created=os.time(),storeyHeight=getStoreyHeight(),parts={}}
-    local items,ignored=scene(plot,true)
+    if not items then items,ignored=scene(plot,true) end
     if #items>12000 then return nil,"Plot exceeds the 12,000 piece save limit" end
     for _,item in ipairs(items) do
         local object,cf,size=item.object,item.cf,item.size
@@ -767,6 +846,7 @@ local function capture(plot)
             -- The model pivot can sit at a foot or hinge, well outside the box center.
             row.boundsOffset=packCf(cf:ToObjectSpace(item.boundsCf))
             row.grouped=item.grouped or nil
+            row.deck=item.deck
         elseif item.kind=="Wall" then row.length=item.length;row.height=item.height
         elseif item.kind=="Roof" then
             row.style=item.style or "Hip"
@@ -787,11 +867,14 @@ local function capture(plot)
         if mount.reason then unclear+=1 elseif mount.index then mounted+=1 end
     end
     log("Door/window wall links: "..mounted.." linked, "..unclear.." unclear.")
-    local byCategory,slabs={},{}
+    local byCategory,slabs,platforms,totals={},{},{},{}
     local colored=0
     for _,piece in ipairs(bp.parts) do
         byCategory[piece.category]=(byCategory[piece.category] or 0)+1
-        if piece.kind=="Floor" then slabs[piece.lv]=(slabs[piece.lv] or 0)+1 end
+        local lv=levelOf(piece)
+        totals[lv]=(totals[lv] or 0)+1
+        if piece.kind=="Floor" then slabs[lv]=(slabs[lv] or 0)+1 end
+        if piece.deck then platforms[lv]=(platforms[lv] or 0)+1 end
         if piece.color then colored=colored+1 end
     end
     local summary={}
@@ -799,9 +882,12 @@ local function capture(plot)
         summary[#summary+1]=tostring(category)..":"..count
     end
     table.sort(summary)
-    log("Source categories: "..table.concat(summary,", "))
+    log("Source storey height "..bp.storeyHeight.." | "..table.concat(summary,", "))
     for level=0,4 do
-        if slabs[level] then log("F"..(level+1).." | captured "..slabs[level].." floor slabs.") end
+        if totals[level] then
+            log(string.format("F%d | captured %d parts | %d slabs, %d platform candidates",
+                level+1,totals[level],slabs[level] or 0,platforms[level] or 0))
+        end
     end
     log("Appearance recorded for "..colored.."/"..#bp.parts.." objects.")
     for _,child in ipairs(plot:GetChildren()) do
@@ -841,10 +927,12 @@ end
 -- F1 through F5 are human-facing labels. Only the placement calls use 0..4.
 local function showFloors(bp,state,activeLevel)
     local rows={}
-    for lv=0,4 do rows[lv]={saved=0,verified=0,available=0} end
+    for lv=0,4 do rows[lv]={parts=0,saved=0,verified=0,available=0,platforms=0} end
     for i,p in ipairs(bp and bp.parts or {}) do
-        if p.kind~="Floor" then continue end
         local row=rows[levelOf(p)]
+        row.parts+=1
+        if not isDeck(p) then continue end
+        if p.deck then row.platforms+=1 end
         row.saved+=1
         if state then
             local issue=state.issues[i]
@@ -857,19 +945,23 @@ local function showFloors(bp,state,activeLevel)
         local button=floorButtons[lv]
         if not button or (armed and armed.onlyLevel==lv) then continue end
         local label="F"..(lv+1).."  "
-        if row.saved==0 then label=label.."—"
-        elseif state then label=label..row.verified.."/"..row.saved
-        else label=label..row.saved end
+        if not bp then label=label.."—"
+        else
+            if state and row.saved>0 then label=label..row.verified.."/"..row.saved
+            else label=label.."Deck "..row.saved end
+            label=label.."\n"..row.parts..(row.parts==1 and " part" or " parts")
+        end
         button.Text=label
         button.BackgroundColor3=activeLevel==lv and COLORS.purple or COLORS.raised
-        button.TextColor3=activeLevel==lv and COLORS.bg or row.saved==0 and COLORS.dim or
+        button.TextColor3=activeLevel==lv and COLORS.bg or row.parts==0 and COLORS.dim or
+            (row.saved==0 and lv>0) and COLORS.red or
             not state and COLORS.ink or row.verified==row.saved and COLORS.green or COLORS.red
     end
     return rows
 end
 local panelW=math.floor((W-44)/2)
-local panelY=91
-local panelH=H-316
+local panelY=103
+local panelH=H-328
 local left=round(make("Frame",{Position=UDim2.fromOffset(14,panelY),
     Size=UDim2.fromOffset(panelW,panelH),BackgroundColor3=COLORS.side,
     BorderSizePixel=0},win),9)
@@ -940,6 +1032,8 @@ updatePlotRows=function(force)
     if not force and signature==plotListSignature then return end
     plotListSignature=signature
     fillScroll(leftScroll,rows,selectedPlot,function(value)
+        if busy then return end
+        disarm()
         selectedPlot=value
         local plot=getSelectedPlot()
         if plot then
@@ -957,18 +1051,36 @@ refresh=function()
         local item=library[value]
         if item and item.bp then
             current=item.bp
-            nameEntry.Text=current.name or ""
+            nameEntry.Text=item.stem or current.name or ""
+            inform("Selected "..nameEntry.Text..". Tap PASTE / REPAIR to preview.")
         end
         refresh()
     end)
-    showFloors(current)
+    local levels=showFloors(current)
     if current then
         local counts,supported=stat(current)
-        detail.Text=string.format("%d saved parts  |  %d supported for paste  |  W:%d F:%d I:%d R:%d",
-            #current.parts,supported,counts.Wall,counts.Floor,counts.Item,counts.Roof)
+        local platforms=0
+        for _,row in pairs(levels) do platforms+=row.platforms end
+        detail.Text=string.format("%d parts | %d slabs + %d possible platforms | W:%d I:%d R:%d",
+            #current.parts,counts.Floor,platforms,counts.Wall,counts.Item,counts.Roof)
+        if supported<#current.parts then detail.Text=(#current.parts-supported).." unsupported | "..detail.Text end
     else
         detail.Text="Copy a visible plot to capture its structure."
     end
+end
+-- Only direct children of SavedBases are candidates. A file picker may
+-- return an absolute workspace path or Windows separators. Never derive a
+-- deletion path from the name field or from the contents of a blueprint.
+local function baseFile(path)
+    if type(path)~="string" then return end
+    local normalized=path:gsub("\\","/")
+    if ("/"..normalized.."/"):find("/../",1,true) then return end
+    local dir,file=normalized:match("^(.*)/([^/]+)$")
+    if not file or (dir~=folder and dir:sub(-#folder-1)~="/"..folder) then return end
+    local key=file:lower()
+    if not key:match("^.+%.json$") or key:find("_progress_",1,true) or
+        key=="plotstudio_diagnostic.json" or key:find(":",1,true) then return end
+    return folder.."/"..file,file:sub(1,-6)
 end
 local function loadLocal()
     if type(listfiles)~="function" or type(readfile)~="function" then return end
@@ -976,65 +1088,21 @@ local function loadLocal()
     local ok,items=pcall(listfiles,folder)
     if not ok or type(items)~="table" then return end
     for _,filePath in ipairs(items) do
-        if type(filePath)=="string" and filePath:lower():match("%.json$") and
-            not filePath:match("_progress_") and not filePath:match("plotstudio_diagnostic%.json$") then
+        local file,name=baseFile(filePath)
+        if file then
             local got,contents=pcall(readfile,filePath)
             if got then
-                local bp=getBPfromText(contents)
-                if bp then
-                    local id="local:"..filePath
-                    library[id]={label="💾 "..tostring(bp.name),bp=bp,path=filePath}
+                local ok,bp=pcall(getBPfromText,contents)
+                if ok and bp then
+                    library["local:"..file]={label="💾 "..name,bp=bp,path=filePath,stem=name}
                 end
             end
         end
     end
 end
-local function downloadLibrary()
-    if busy then inform("Cannot refresh library during paste",true);return end
-    inform("Reading SavedBases/index.json from GitHub...")
-    task.spawn(function()
-        local ok,data=pcall(function()
-            return Http:JSONDecode(game:HttpGet(baseUrl.."index.json?v="..os.time()))
-        end)
-        if not alive then return end
-        if not ok or type(data)~="table" then
-            inform("GitHub index unavailable. Private repositories need public access.",true)
-            return
-        end
-        local entries=data.bases or data
-        if type(entries)~="table" then
-            inform("GitHub index requires a 'bases' array",true);return
-        end
-        local discovered=0
-        for _,entry in ipairs(entries) do
-            if type(entry)=="table" and type(entry.file)=="string" and
-                entry.file:match("^[%w_%.-]+%.json$") then
-                local id="online:"..entry.file
-                library[id]={label="☁ "..tostring(entry.name or entry.file),
-                    remoteFile=entry.file}
-                discovered=discovered+1
-            end
-        end
-        refresh()
-        inform("Online library: "..discovered.." entries listed")
-    end)
-end
 local function chooseBase()
-    if not selectedBase or not library[selectedBase] then return current end
-    local entry=library[selectedBase]
-    if entry.bp then return entry.bp end
-    if entry.remoteFile then
-        local ok,body=pcall(function()
-            return game:HttpGet(baseUrl..entry.remoteFile.."?v="..os.time())
-        end)
-        if not ok then return nil,"Could not fetch public blueprint: "..entry.remoteFile end
-        local bp,err=getBPfromText(body)
-        if not bp then return nil,err end
-        entry.bp=bp
-        current=bp
-        return bp
-    end
-    return current
+    local item=library[selectedBase]
+    return item and item.bp or current
 end
 local function saveCurrent()
     if busy then inform("Stop the current transfer first",true);return end
@@ -1044,36 +1112,77 @@ local function saveCurrent()
     if newName=="" then newName=current.name or "CopiedBase" end
     newName=safeName(newName)
     if newName=="" then inform("Choose a valid base name",true);return end
-    current.name=newName
-    local output=Http:JSONEncode(current)
     local file=folder.."/"..newName..".json"
+    if not baseFile(file) then inform("That name is reserved. Choose another.",true);return end
+    local saved=table.clone(current)
+    saved.name=newName
     if hasFileAPI() then
         ensureFolder()
-        local ok,err=pcall(writefile,file,output)
+        local ok,err=pcall(writefile,file,Http:JSONEncode(saved))
         if not ok then inform("JSON save failed: "..tostring(err),true);return end
-        library["local:"..file]={label="💾 "..newName,bp=current,path=file}
         selectedBase="local:"..file
+        library[selectedBase]={label="💾 "..newName,bp=saved,path=file}
         inform("Saved "..newName.." to "..file)
     else
-        library["memory:"..newName]={label="◉ "..newName.." (session only)",bp=current}
         selectedBase="memory:"..newName
-        inform("No file APIs: saved for this session. Use COPY JSON to export.",true)
+        library[selectedBase]={label="◉ "..newName.." (session only)",bp=saved}
+        inform("No file access. Saved "..newName.." for this session only.",true)
     end
+    current=saved
+    nameEntry.Text=newName
     refresh()
 end
-local function copyJson()
-    local bp,err=chooseBase()
-    if not bp then inform(err or "Nothing to export",true);return end
-    local payload=Http:JSONEncode(bp)
-    local clip=setclipboard or toclipboard
-    if type(clip)~="function" then
-        print("PLOT COPIER JSON:\n"..payload)
-        inform("Clipboard unavailable; JSON printed to executor console",true)
-    else
-        local ok=pcall(clip,payload)
-        inform(ok and "Full blueprint JSON copied to clipboard" or
-            "Could not copy JSON",not ok)
+local function deleteSelected()
+    if busy then inform("Stop the transfer first.",true);return end
+    local id,confirm=selectedBase,deletion
+    local entry=library[id]
+    disarm()
+    if not entry or entry.bp~=current then inform("Select a saved base on the right first.",true);return end
+    local name,body=current.name
+    if entry.path then
+        local file,stem=baseFile(entry.path)
+        if not file or id~="local:"..file then inform("Cannot delete this path.",true);return end
+        name=stem
+        if type(delfile)~="function" then inform("File deletion unavailable on this device.",true);return end
+        local ok,data=pcall(readfile,entry.path)
+        if not ok or type(data)~="string" or not getBPfromText(data) then
+            inform("Cannot verify this saved base. No file removed.",true);return
+        end
+        body=data
+    elseif id~="memory:"..name then
+        inform("Select a local or session base.",true);return
     end
+    if not confirm or confirm.entry~=entry or os.clock()>confirm.untilTime then
+        deletion={entry=entry,body=body,untilTime=os.clock()+12}
+        deleteButton.Text="DELETE?"
+        detail.Text="Tap DELETE? again within 12 seconds. STOP cancels. Your plot stays intact."
+        inform("Delete saved base "..name.."?",true)
+        return
+    end
+    if confirm.body~=body or entry~=library[selectedBase] then
+        inform("The save changed. Nothing deleted.",true);return
+    end
+    if entry.path then
+        local ok,result=pcall(delfile,entry.path)
+        if not ok or result==false then inform("Could not delete "..name..".",true);return end
+        local verified,exists
+        if type(isfile)=="function" then
+            verified,exists=pcall(isfile,entry.path)
+        else
+            verified,exists=pcall(function()
+                for _,path in ipairs(listfiles(folder)) do
+                    if baseFile(path)==baseFile(entry.path) then return true end
+                end
+                return false
+            end)
+        end
+        if not verified or exists~=false then inform("Could not verify deletion of "..name..".",true);return end
+    end
+    library[id]=nil
+    selectedBase,current=nil,nil
+    nameEntry.Text=""
+    refresh()
+    inform("Deleted saved base "..name..". Your plot is unchanged.")
 end
 local function expectedCf(part,origin)
     local cf=unpackCf(part.cf)
@@ -1122,6 +1231,12 @@ local function mismatch(p,desired,row)
     local delta=desired.Position-actual.Position
     if delta.Magnitude>POSITION_EPS then return "position" end
     if rotationError(desired,actual,p.kind=="Wall")>ANGLE_EPS then return "rotation" end
+    if p.deck then
+        -- A platform's pivot may match while its supporting surface is off.
+        local box=desired*(unpackCf(p.boundsOffset) or CFrame.identity)
+        if (box.Position-row.boundsCf.Position).Magnitude>POSITION_EPS then return "deck position" end
+        if rotationError(box,row.boundsCf)>ANGLE_EPS then return "deck rotation" end
+    end
     if p.kind=="Wall" then
         local sign=desired.RightVector:Dot(actual.RightVector)<0 and -1 or 1
         local span=(desired.RightVector*tonumber(p.length)-actual.RightVector*(sign*row.length))*.5
@@ -1575,8 +1690,9 @@ local function sameDestination(plot,origin)
 end
 local function syncFinishes()
     if busy then inform("Stop the active build before syncing finishes",true);return end
-    local bp,err=chooseBase()
-    if not bp then inform(err or "Select a saved base",true);return end
+    local bp=chooseBase()
+    if not bp then inform("Select a saved base",true);return end
+    disarm()
     local hasFinishes=0
     for _,piece in ipairs(bp.parts) do
         if piece.color or piece.material then hasFinishes=hasFinishes+1 end
@@ -1713,7 +1829,7 @@ end
 local freeStanding={Furniture=true,Shelves=true,Decorations=true,Decor=true,
     Outdoor=true,Shapes=true}
 local function movable(p)
-    return p.kind=="Item" and freeStanding[p.category] and not p.grouped
+    return p.kind=="Item" and freeStanding[p.category] and not p.grouped and not p.deck
 end
 local function pivotTarget(p,origin,row)
     local target=expectedCf(p,origin)
@@ -1945,19 +2061,17 @@ local function floorReport(bp,issues,verbose)
     local h=tonumber(bp.storeyHeight) or 15
     if h<6 or h>30 then h=15 end
     for i,p in ipairs(bp.parts) do
-        local lv=math.clamp(math.floor(tonumber(p.lv) or 0),0,4)
+        local lv=levelOf(p)
         local y=type(p.cf)=="table" and tonumber(p.cf[2])
-        if p.kind=="Item" and y then
-            lv=math.max(lv,math.clamp(math.floor((y+.1)/h),0,4))
-        end
-        local level=levels[lv] or {total=0,ok=0,items=0,shapes=0,rails=0,locked=false}
+        local level=levels[lv] or {total=0,ok=0,items=0,shapes=0,rails=0,platforms=0,locked=false}
         levels[lv]=level
         local issue=issues[i]
         if issue and issue.kind=="blocked" and issue.reason:find("locked",1,true) then level.locked=true end
-        if p.kind=="Floor" then
+        if isDeck(p) then
             level.total+=1
+            if p.deck then level.platforms+=1 end
             if not issue then level.ok+=1 end
-            if verbose and y and math.abs(y-h*lv)>h*.5 then
+            if verbose and not p.deck and y and math.abs(y-h*lv)>h*.5 then
                 log("Slab #"..i.." has F"..(lv+1).." but local Y "..y..". Check the saved level.")
             end
         elseif p.kind=="Item" then
@@ -1972,15 +2086,15 @@ local function floorReport(bp,issues,verbose)
         if not level then continue end
         local label="F"..(lv+1)
         if verbose then
-            log(string.format("%s | %d/%d floor slabs verified | %d items, %d shapes, %d railing/fence items%s",
-                label,level.ok,level.total,level.items,level.shapes,level.rails,level.locked and " | LOCKED" or ""))
+            log(string.format("%s | %d/%d deck verified (%d slabs, %d platforms) | %d other items, %d shapes, %d rails%s",
+                label,level.ok,level.total,level.total-level.platforms,level.platforms,level.items,level.shapes,level.rails,level.locked and " | LOCKED" or ""))
         end
         if lv>0 and not note then
             if level.locked then note=label.." is locked. No repairs on that level."
             elseif level.total==0 and level.items>0 then
                 note=label.." has items but no saved floor slabs. Check the source."
             elseif level.total>level.ok then
-                note=label.." floor slabs: "..level.ok.."/"..level.total.." verified. See COPY LOG."
+                note=label.." deck: "..level.ok.."/"..level.total.." verified. See COPY LOG."
             end
         end
     end
@@ -1994,14 +2108,14 @@ local function issueSummary(bp,issues,origin)
         local issue=issues[i]
         if issue then
             counts[issue.kind]=counts[issue.kind]+1
-            local priority=openingCategory(p.category) or p.kind=="Floor" or p.kind=="Roof"
+            local priority=openingCategory(p.category) or isDeck(p) or p.kind=="Roof"
             if priority and structural<18 or not priority and shown<12 then
                 local desired=unpackCf(p.cf)
                 local description="#"..i.." "..tostring(p.kind=="Item" and p.category or p.kind)..
                     " "..tostring(p.id or p.style or "").." F"..(levelOf(p)+1)..
                     " "..issue.kind.." | target "..tostring(desired and desired.Position)
                 if issue.kind=="blocked" then description=description.." | "..issue.reason end
-                if p.kind=="Floor" and validSize(p.size) then
+                if isDeck(p) and validSize(p.size) then
                     description=description.." | size "..table.concat(p.size," x ")
                     if issue.gaps then description=description.." | "..#issue.gaps.." uncovered rectangles" end
                 end
@@ -2077,8 +2191,8 @@ end
 local function checkSpots()
     if busy then inform("Stop the active transfer first",true);return end
     disarm()
-    local bp,err=chooseBase()
-    if not bp then inform(err or "Select a saved base",true);return end
+    local bp=chooseBase()
+    if not bp then inform("Select a saved base",true);return end
     local own=ownPlot()
     local origin=plotFrame(own)
     if not origin then inform("Your owned plot is unavailable",true);return end
@@ -2113,7 +2227,8 @@ local function orderedTargets(bp,onlyLevel)
     local function phase(kind,lv,openings)
         local batch={}
         for i,p in ipairs(bp.parts) do
-            if p.kind==kind and math.clamp(math.floor(tonumber(p.lv) or 0),0,4)==lv and
+            local phaseKind=isDeck(p) and "Floor" or p.kind
+            if phaseKind==kind and levelOf(p)==lv and
                 (kind~="Item" or openingCategory(p.category)==openings) then
                 list[#list+1]=i
                 batch[#batch+1]=i
@@ -2240,13 +2355,13 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             return false
         end
         sent=sent+1
-        if bp.parts[i].kind=="Floor" then
+        if isDeck(bp.parts[i]) then
             local lv=levelOf(bp.parts[i])
             floorSends[lv]+=1
             if floorSends[lv]<=3 then
                 local p=tile or bp.parts[i]
-                log(string.format("F%d PlaceFloor #%d | storey %d, local Y %.3f, %.2f x %.2f%s",
-                    lv+1,i,lv,p.cf[2],tonumber(p.size[1]),tonumber(p.size[3]),tile and " tile" or ""))
+                log(string.format("F%d %s #%d | storey %d, local Y %.3f, %.2f x %.2f%s",
+                    lv+1,p.deck and "PlaceItem (deck)" or "PlaceFloor",i,lv,p.cf[2],tonumber(p.size[1]),tonumber(p.size[3]),tile and " tile" or ""))
             end
         end
         attempted[i]=true
@@ -2410,7 +2525,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         activeFloor=lv
         local row=showFloors(bp,state,lv)[lv]
         if row.verified<#phase then
-            inform("F"..(lv+1).." | "..row.verified.."/"..#phase.." slabs verified | building floor")
+            inform("F"..(lv+1).." | "..row.verified.."/"..#phase.." deck pieces verified | building floor")
             directPhase(1,phase)
             if not active() then return end
             local pending=false
@@ -2432,7 +2547,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         row=showFloors(bp,state)[lv]
         if lv>0 and row.verified==0 then
             heldLevels[lv]=phase
-            log("F"..(lv+1).." | no saved slab confirmed. Holding this floor's other pieces.")
+            log("F"..(lv+1).." | no saved deck confirmed. Holding this floor's other pieces.")
         end
         log("F"..(lv+1).." | "..floorSends[lv].." floor requests | "..row.verified.."/"..row.saved.." verified")
     end
@@ -2573,7 +2688,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     local floors=showFloors(bp,state)
     for lv=0,4 do
         local row=floors[lv]
-        log("F"..(lv+1).." | "..row.saved.." saved slabs | "..floorSends[lv].." requests | "..row.verified.." verified")
+        log("F"..(lv+1).." | "..row.saved.." saved deck pieces | "..floorSends[lv].." requests | "..row.verified.." verified")
     end
     log(sent.." placements sent including "..tileCount.." deck tiles, "..staged.." staged, "..moved.." moves verified.")
     if stopped then inform(stopped,true);return end
@@ -2582,7 +2697,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         detail.Text=row.reason or (row.verified<row.saved and "Floor still incomplete. COPY LOG shows the requests and missing areas." or
             "Tap another floor to check it, or PASTE / REPAIR for the full build.")
         inform((cancel and "STOPPED | " or "").."F"..(onlyLevel+1).." | "..row.verified.."/"..row.saved..
-            " slabs verified | "..floorSends[onlyLevel].." requests",cancel or row.verified<row.saved)
+            " deck pieces verified | "..floorSends[onlyLevel].." requests",cancel or row.verified<row.saved)
         return
     end
     if next(state.extras) then inform("An extra item remains. Review temporary spots.",true);return end
@@ -2591,20 +2706,25 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         "Use SYNC FINISHES to check paint and materials on matched pieces."
     if review.floorNote then
         detail.Text=review.floorNote
-        if title=="VERIFIED" then title="CHECK DECK" end
+        if title=="VERIFIED" then
+            inform("Saved pieces match. Check the missing floor data.",true)
+            return
+        end
     end
     inform(title.." | "..state.count.."/"..total.." correct | "..moved.." moved | "..
         (total-state.count).." unresolved",cancel or state.count<total)
 end
-local function paste(onlyLevel)
+local function paste(onlyLevel,request)
     if busy then inform("Already transferring. Use STOP if needed.",true);return end
-    local bp,err=chooseBase()
-    if not bp then inform(err or "Select a saved base",true);return end
+    local bp=chooseBase()
+    if not bp then disarm();inform("Select a saved base on the right or use COPY PLOT.",true);return end
     local own=ownPlot()
     local origin=plotFrame(own)
-    if not origin then inform("Your owned plot is unavailable",true);return end
+    if not origin then disarm();inform("Your owned plot is unavailable",true);return end
     local progress,path=readProgress(bp,own)
+    if request and checking~=request then return end
     local state=snapshot(bp,own,origin,progress)
+    if request and checking~=request then return end
     local floorRows=showFloors(bp,state)
     if onlyLevel~=nil then
         local row=floorRows[onlyLevel]
@@ -2616,7 +2736,7 @@ local function paste(onlyLevel)
                 detail.Text="Copy the original plot with this floor loaded if a deck is missing."
                 inform(prefix.."No floor slabs in this save. Nothing ordered.",true)
             elseif row.verified==row.saved then
-                inform(prefix..row.saved.." slabs already verified. Nothing ordered.")
+                inform(prefix..row.saved.." deck pieces already verified. Nothing ordered.")
             else
                 detail.Text="See COPY LOG for floor dimensions and blockers."
                 issueSummary(bp,state.issues,origin)
@@ -2639,10 +2759,11 @@ local function paste(onlyLevel)
     end
     local profile,reason
     if onlyLevel==nil then profile,reason=getProfile() end
+    if request and checking~=request then return end
     local approved,n={},0
     local tileBudget,tileTotal={},0
     for i,issue in pairs(state.issues) do
-        if onlyLevel~=nil and (bp.parts[i].kind~="Floor" or levelOf(bp.parts[i])~=onlyLevel) then continue end
+        if onlyLevel~=nil and (not isDeck(bp.parts[i]) or levelOf(bp.parts[i])~=onlyLevel) then continue end
         local tile,estimate=deckTile(bp.parts[i],issue)
         if tile then
             tileBudget[i]=estimate
@@ -2654,61 +2775,126 @@ local function paste(onlyLevel)
         end
     end
     local overlap=#state.physical>0 and state.count==0
-    local valid=armed and armed.onlyLevel==onlyLevel and armed.bp==bp and armed.plot==own and sameDestination(own,armed.origin)
-        and armed.overlap==overlap and armed.n==n and armed.count==state.count
-        and armed.size==#state.physical and armed.moves==(profile~=nil) and armed.tileTotal==tileTotal
+    local repeatPreview=armed and armed.onlyLevel==onlyLevel and armed.bp==bp
+    -- Streaming another unrelated object should not reset a preview.
+    -- Ask again when the destination, possible charges or moves change.
+    local valid=repeatPreview and armed.plot==own and sameDestination(own,armed.origin)
+        and (not overlap or armed.overlap) and (not profile or armed.moves)
     if valid then
+        for i in pairs(armed.matched) do if not state.matched[i] then valid=false;break end end
         for i,guid in pairs(approved) do if armed.approved[i]~=guid then valid=false;break end end
+        for i,limit in pairs(tileBudget) do if limit>(armed.tiles[i] or 0) then valid=false;break end end
     end
     if not valid then
         disarm()
         showFloors(bp,state)
-        armed={bp=bp,plot=own,origin=origin,overlap=overlap,approved=approved,n=n,
-            count=state.count,size=#state.physical,moves=profile~=nil,tileTotal=tileTotal,onlyLevel=onlyLevel}
+        armed={bp=bp,plot=own,origin=origin,overlap=overlap,approved=approved,
+            matched=state.matched,moves=profile~=nil,tiles=tileBudget,onlyLevel=onlyLevel}
+        local warning=(repeatPreview and "Plot changed. " or "")..(overlap and "Overlap risk. " or "")
         if onlyLevel~=nil then
             local button=floorButtons[onlyLevel]
             local name="F"..(onlyLevel+1)
             armed.label=button.Text
             button.Text=name.." FIX?"
             local row=floorRows[onlyLevel]
-            detail.Text="Floors only. May cost currency."..(tileTotal>0 and (" Up to "..tileTotal.." fallback tiles.") or "")
-            inform((overlap and "Overlap risk. " or "")..own.Name.." | "..row.available..
-                " slab areas. Tap "..name.." again to repair.",overlap)
+            detail.Text=(row.saved-row.platforms).." slabs + "..row.platforms.." platform candidates. May cost currency."..
+                (tileTotal>0 and (" Up to "..tileTotal.." fallback tiles.") or "")
+            inform(warning..own.Name.." | "..row.available..
+                " deck areas. Tap "..name.." again to repair.",overlap)
             return
         end
         pasteButton.Text=overlap and "CONFIRM OVERLAP" or "CONFIRM REPAIR"
         if not profile then log("Moves off: "..reason) end
         detail.Text=profile and ("Move "..n.." identified items and stage blocked items if needed.") or
-            "Direct paste only. See COPY LOG for move setup."
+            "Direct placement. May cost currency. See COPY LOG for move setup."
+        for lv=1,4 do
+            local row=floorRows[lv]
+            if row.saved==0 and row.parts>0 then
+                detail.Text="F"..(lv+1).." has "..row.parts.." parts but no deck. Recapture if a floor is missing."
+                log(detail.Text)
+                break
+            end
+        end
         if tileTotal>0 then
             detail.Text="Up to "..tileTotal.." smaller deck tiles if needed. May cost currency. Moves: "..n
             log(detail.Text)
         end
-        inform((overlap and "Overlap risk. " or "")..own.Name.." | "..state.count.."/"..#bp.parts..
-            " correct. Confirm to place missing pieces.",overlap)
+        inform(warning..own.Name.." | "..state.count.."/"..#bp.parts..
+            " correct. Tap again to build.",overlap)
         return
     end
     disarm()
     busy=true;cancel=false
+    inform("Building on "..own.Name.." | verifying saved spots...")
     task.spawn(function()
         local ok,problem=pcall(transfer,bp,own,origin,state,progress,path,profile,approved,tileBudget,onlyLevel)
         busy=false
         if not ok then inform("Transfer error: "..tostring(problem),true) end
     end)
 end
+-- Give touch input immediate feedback and yield one frame before scanning.
+-- STOP or selecting a different save invalidates the queued check.
+local function requestPaste(level)
+    if busy then inform("Already transferring. Use STOP if needed.",true);return end
+    if checking then inform("Still checking the plot. STOP cancels.");return end
+    if deletion or (armed and armed.onlyLevel~=level) then disarm() end
+    local request={}
+    checking=request
+    inform("Checking "..(level and "F"..(level+1) or "all five floors").." on your plot...")
+    if level==nil then pasteButton.Text="CHECKING..." end
+    task.wait()
+    if not alive or checking~=request then return end
+    paste(level,request)
+    if checking==request then
+        checking=nil
+        if level==nil then pasteButton.Text="PASTE / REPAIR" end
+    end
+end
 local floorWidth=math.floor((W-44)/5)
 for level=0,4 do
-    local button=btn(win,"F"..(level+1),14+level*(floorWidth+4),64,floorWidth,24,
-        function() paste(level) end,false)
-    button.TextSize=W<460 and 10 or 12
+    local button=btn(win,"F"..(level+1),14+level*(floorWidth+4),64,floorWidth,36,
+        function() requestPaste(level) end,false)
+    button.TextSize=W<460 and 9 or 11
     floorButtons[level]=button
 end
 action(1,1,"COPY PLOT",function()
     if busy then inform("Stop the current paste first",true);return end
+    disarm()
     local p=getSelectedPlot()
     if not p then inform("Select a visible player plot first",true);return end
-    local bp,ignored=capture(p)
-    if not bp then inform(ignored,true);return end
+    -- Copy from one stable snapshot. Never combine views from different
+    -- owners or silently replace a selected base while its source streams.
+    local request,owner={},plotOwnerLabel(p)
+    checking=request
+    inform("Reading "..p.Name.." | waiting for all visible levels to load...")
+    local items,ignored=scene(p,true)
+    local stable=0
+    for _=1,5 do
+        task.wait(.3)
+        if not alive or checking~=request then return end
+        if p~=getSelectedPlot() or plotOwnerLabel(p)~=owner then
+            disarm()
+            inform("Source plot changed. Copy cancelled.",true)
+            return
+        end
+        local nextItems,skipped=scene(p,true)
+        local same=#items>0 and #items==#nextItems
+        if same then
+            local seen={}
+            for _,row in ipairs(items) do seen[row.object]=row.kind end
+            for _,row in ipairs(nextItems) do
+                if seen[row.object]~=row.kind then same=false;break end
+            end
+        end
+        stable=same and stable+1 or 0
+        items,ignored=nextItems,skipped
+        if stable>=2 then break end
+    end
+    if not alive or checking~=request then return end
+    checking=nil
+    if stable<2 then inform("Source still loading. Move closer and tap COPY PLOT again.",true);return end
+    local bp,skipped=capture(p,items,ignored)
+    if not bp then inform(skipped,true);return end
     current=bp
     selectedBase=nil
     nameEntry.Text=bp.name
@@ -2717,19 +2903,23 @@ action(1,1,"COPY PLOT",function()
     local note=floorReport(bp,{},false)
     if note then detail.Text=note;log(note) end
     inform("Captured "..#bp.parts.." objects from "..p.Name..
-        " ("..ignored.." skipped). Press SAVE BASE.")
+        " ("..skipped.." skipped). Press SAVE BASE.")
 end,true)
 action(2,1,"SAVE BASE",saveCurrent,true)
-action(3,1,"COPY JSON",copyJson)
-pasteButton=action(1,2,"PASTE / REPAIR",paste,true)
-if bw<135 then pasteButton.TextSize=10 end
-action(2,2,"STOP",function()
+deleteButton=action(3,1,"DELETE BASE",deleteSelected)
+deleteButton.TextColor3=COLORS.red
+pasteButton=btn(win,"PASTE / REPAIR",14,buttonY+37,2*bw+9,35,
+    function() requestPaste(nil) end,true)
+action(3,2,"STOP",function()
+    local preview=armed or deletion or checking
     cancel=true
     disarm()
     if busy then inform("Stopping after current verification...")
+    elseif preview then
+        refresh()
+        inform("Preview cancelled. No changes made.")
     else inform("Nothing is currently pasting") end
 end)
-action(3,2,"READ GITHUB",downloadLibrary)
 local extraY=buttonY+81
 btn(win,"SYNC FINISHES",14,extraY+1,bw,25,syncFinishes,true)
 btn(win,"CHECK SPOTS",14+bw+9,extraY+1,bw,25,checkSpots,true)
@@ -2747,6 +2937,11 @@ refresh()
 task.spawn(function()
     while alive do
         task.wait(1.5)
+        if alive and deletion and os.clock()>deletion.untilTime then
+            disarm()
+            detail.Text="No save was removed."
+            inform("Delete confirmation expired.")
+        end
         if alive and win.Visible then
             local ok,err=pcall(function() updatePlotRows(false) end)
             if not ok then log("Plot list refresh failed: "..tostring(err)) end

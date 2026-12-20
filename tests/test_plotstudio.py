@@ -60,6 +60,22 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_floor_controls.luau")
         self.assertIn("Plot Studio floor controls checks passed", log)
 
+    def test_actions44(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_actions44.luau")
+        self.assertIn("Plot Studio actions checks passed", log)
+
+    def test_delete44(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_delete44.luau")
+        self.assertIn("Plot Studio deletion checks passed", log)
+
+    def test_capture44(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_capture44.luau")
+        self.assertIn("Plot Studio capture 4.4 checks passed", log)
+
+    def test_build44(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_build44.luau")
+        self.assertIn("Plot Studio build checks passed", log)
+
     def test_diagnostic_snapshot(self):
         self.run_luau("PlotStudio/PlotStudio_Diagnostic.lua", checks="""
             mock.item("101",CFrame.new(12,1,0),"chair001")
