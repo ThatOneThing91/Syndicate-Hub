@@ -175,6 +175,14 @@ mock.new("PlayerGui","PlayerGui",mock.player)
 mock.new("CoreGui","CoreGui",game)
 mock.new("UserInputService","UserInputService",game)
 mock.rs=mock.new("ReplicatedStorage","ReplicatedStorage",game)
+local config=mock.new("ModuleScript","PlotConfig",mock.new("Folder","Modules",mock.rs))
+local function require(module)
+    assert(module==config)
+    return {StoreyHeight=15,IsStoreyUnlocked=function(player,level)
+        assert(player==mock.player)
+        return level~=mock.lockedLevel
+    end}
+end
 mock.events=mock.new("Folder","Plot",mock.new("Folder","Events",mock.rs))
 mock.plot=mock.new("Model","Plot1",mock.new("Folder","_Plots",workspace),{OwnerUserId=42,
     OriginX=0,OriginY=-.5,OriginZ=0,SizeX=100,SizeY=1,SizeZ=100,RotationY=0})
@@ -207,6 +215,7 @@ function mock.clear()
     mock.floor.CFrame,mock.floor.Size=floorCf,floorSize
     mock.time,mock.onWait,mock.files=0,nil,{}
     mock.query=nil
+    mock.lockedLevel=nil
 end
 
 -- Simulate serialization with independent copies on write and read.

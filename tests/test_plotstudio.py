@@ -28,6 +28,18 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_repair.luau")
         self.assertIn("Plot Studio repair checks passed", log)
 
+    def test_storeys(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_storeys.luau")
+        self.assertIn("Plot Studio storey checks passed", log)
+
+    def test_storefront(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_storefront.luau")
+        self.assertIn("Plot Studio storefront checks passed", log)
+
+    def test_finishes(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_finishes.luau")
+        self.assertIn("Plot Studio finish checks passed", log)
+
     def test_diagnostic_snapshot(self):
         self.run_luau("PlotStudio/PlotStudio_Diagnostic.lua", checks="""
             mock.item("101",CFrame.new(12,1,0),"chair001")

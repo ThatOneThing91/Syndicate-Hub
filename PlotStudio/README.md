@@ -1,12 +1,15 @@
-# Plot Studio 4.0
+# Plot Studio 4.1
 
 Select a saved base or copy a visible plot. **Check Spots** compares that blueprint with your own plot and makes no edits. Let your plot finish loading first. **Copy Log** lists sample differences in plot-local coordinates. A match requires a distinct object within 0.10 studs and 1° of the saved pose, with the expected dimensions and storey when available. Walls can swap ends, but both ends must line up.
 
 ## Repair a build
 
-1. Press **Paste / Repair** to review the destination and the number of existing items that may move. Check the overlap warning before confirming. Placing items can cost game currency.
-2. Confirm to place missing pieces. A second scan allows delayed placements to appear. A misplaced or ambiguous nearby item is held back from repeat purchases.
-3. Use **Stop** to interrupt the transfer. Select the same base and run **Check Spots** before resuming. The copier stores progress locally and never sells or bulldozes anything.
+1. For an older copy with missing windows or an open ceiling, let the original plot load, close the doors if possible, then use **Copy Plot** and **Save Base** under a new name. Older saves still load, but they may lack nested openings and upper slabs. **Copy Log** shows the number of linked openings and floors captured at each level.
+2. Run **Check Spots** on your own plot. If the log reports a solid wall behind an existing door or window, move that misplaced item aside in build mode and check again. Leave the supporting wall in place. The checker looks for solid rectangular wall parts at the center of an opening. It cannot verify every mesh cutout or whether a door swings freely.
+3. Press **Paste / Repair** to review the destination and the number of existing items that may move. Check the overlap warning before confirming. Placing items can cost game currency.
+4. Confirm to place missing pieces. Plot Studio scans between structural stages, attaches each snapped opening using its matched destination wall, and holds ceiling lamps that depend on a missing upper slab. It skips ambiguous openings and levels the game reports as locked.
+5. Use **Stop** to interrupt the transfer. Select the same base and run **Check Spots** before resuming. The copier stores progress locally and never sells or bulldozes anything.
+6. Use **Sync Finishes** to apply colors and materials to matching pieces. It tests each kind of piece separately. **Copy Log** shows which changes were observed. A sampled finish represents the whole object. Separate wall faces and multicolor details may differ.
 
 ## Enable automatic moves
 
@@ -18,4 +21,4 @@ When enabled, repair can move a uniquely identified free-standing item. If direc
 
 ## Local tests
 
-With the Luau CLI on your path, run `python tests/test_plotstudio.py -v` from the repository root. Set `LUAU` to the executable path if needed. The tests simulate plot geometry, item replication and move responses. They do not contact a live game.
+With the Luau CLI on your path, run `python tests/test_plotstudio.py -v` from the repository root. Set `LUAU` to the executable path if needed. The tests simulate plot geometry, grouped floors, storefront openings, delayed placement, moves and finishes. They do not contact a live game.

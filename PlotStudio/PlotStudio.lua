@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.0 | Storage Hunters
+  PLOT COPIER V4.1 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.0"
+local VERSION="4.1"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -346,8 +346,13 @@ local function normalizeBlueprint(bp)
     local changed=0
     for _,piece in ipairs(bp.parts or {}) do
         local category=tostring(piece.category or "")
-        if piece.kind=="Floor" and category~="Floors" and
-            category~="Structures" and tostring(piece.id or "")~="32" then
+        if piece.kind=="Wall" and (category=="Windows" or category=="Doors") then
+            -- Earlier saves sometimes stored the host's frame in place of
+            -- the opening's pivot. It is unsafe to send this as another wall.
+            piece.kind="UnknownOpening"
+            log("Old "..category.." entry has no pivot. Recapture the original plot.")
+        end
+        if piece.kind=="Floor" and category=="Shelves" and tostring(piece.id or "")~="32" then
             piece.kind="Item"
             piece.legacyBounds=true
             changed=changed+1
@@ -377,7 +382,19 @@ local function getBPfromText(source)
     end
     return data
 end
+local function openingCategory(cat)
+    return cat=="Windows" or cat=="Doors"
+end
+local function buildCategory(m,rootName)
+    local cat,other=m:GetAttribute("Category"),m:GetAttribute("ItemCategory")
+    if openingCategory(cat) then return cat end
+    if openingCategory(other) then return other end
+    if openingCategory(rootName) then return rootName end
+    if other and (cat=="Structures" or cat=="Furniture") then return tostring(other) end
+    return tostring(cat or other or rootName)
+end
 local function classify(rootName,category,id,name,wallCf,wallLength,roofStyle)
+    if openingCategory(category) then return id~=nil and "Item" or nil end
     if typeof(wallCf)=="CFrame" and
         type(wallLength)=="number" and wallLength>1 then return "Wall" end
     if category=="Floors" or rootName=="Floors" or
@@ -411,8 +428,16 @@ local function extractFinish(object)
     local representative,topScore=nil,-1
     local pieces=object:IsA("BasePart") and {object} or object:GetDescendants()
     local sample={}
+    local isWall=object:GetAttribute("WallCFrame") and not openingCategory(buildCategory(object,""))
+    local function belongsToOpening(part)
+        while part and part~=object do
+            if openingCategory(buildCategory(part,"")) then return true end
+            part=part.Parent
+        end
+        return false
+    end
     for _,part in ipairs(pieces) do
-        if part:IsA("BasePart") and part.Transparency<.96 then
+        if part:IsA("BasePart") and part.Transparency<.96 and not (isWall and belongsToOpening(part)) then
             local colored=math.max(part.Color.R,part.Color.G,part.Color.B)-
                 math.min(part.Color.R,part.Color.G,part.Color.B)
             local area=part.Size.X*part.Size.Z+
@@ -439,33 +464,50 @@ local function extractFinish(object)
     if typeof(attrColor)=="Color3" then color=attrColor end
     if typeof(attrMaterial)=="EnumItem" then material=attrMaterial.Name
     elseif type(attrMaterial)=="string" then material=attrMaterial end
-    return color and {color.R,color.G,color.B} or nil,material,sample
+    return color and {color.R,color.G,color.B} or nil,material,sample,
+        typeof(attrColor)=="Color3" or nil,
+        (typeof(attrMaterial)=="EnumItem" or type(attrMaterial)=="string") or nil
 end
 -- Physical plot inventory. Never count nearby arbitrary new models as success:
 -- every placed piece must match the saved item's type, identity, geometry
 -- and position. A single destination model can satisfy ONE source piece.
 local ROOTS={"Structures","Floors","Furniture","Shapes","Decorations","Roofs",
-    "Rooves","Outdoor","Shelves","Doors","Windows"}
+    "Rooves","Outdoor","Shelves","Doors","Windows","Walls","Ceilings",
+    "Structural","Lights","Tables","Chairs","Kitchen"}
 local function scene(plot,includeIgnored)
-    local result,seen,ignored={},{},0
+    local result,ignored={},0
     for _,rootName in ipairs(ROOTS) do
         local root=plot:FindFirstChild(rootName)
         if root then
-            for _,m in ipairs(root:GetDescendants()) do
+            -- A storey or group may itself be a Model. Don't let its aggregate
+            -- bounds swallow individual slabs, or turn a floor's trim into slabs.
+            local containers={}
+            if rootName=="Floors" or rootName=="Roofs" or rootName=="Rooves" or
+                rootName=="Structures" then
+                for _,child in ipairs(root:GetDescendants()) do
+                    if (child:IsA("Model") or child:IsA("BasePart")) and
+                        (child:GetAttribute("ItemId") or child:GetAttribute("WallCFrame") or
+                        child:GetAttribute("RoofStyle") or child:GetAttribute("Category")=="Floors") then
+                        local parent=child.Parent
+                        while parent and parent~=root and not containers[parent] do
+                            containers[parent]=true
+                            parent=parent.Parent
+                        end
+                    end
+                end
+            end
+            local function visit(m,inside)
                 local isModel=m:IsA("Model")
                 local isPart=m:IsA("BasePart")
-                local outer=m:FindFirstAncestorOfClass("Model")
-                if (isModel and (not outer or not outer:IsDescendantOf(root)) or
-                    isPart and (not outer or not outer:IsDescendantOf(root))) and
-                    not seen[m] then
-                    seen[m]=true
+                if (isModel or isPart) and (not inside or inside=="Wall") then
                     local wallCf=m:GetAttribute("WallCFrame")
                     local wallLen=m:GetAttribute("WallLength")
                     local id=m:GetAttribute("ItemId")
-                    local cat=tostring(m:GetAttribute("Category") or
-                        m:GetAttribute("ItemCategory") or rootName)
+                    local cat=buildCategory(m,rootName)
                     local kind=classify(rootName,cat,id,m.Name,
                         wallCf,wallLen,m:GetAttribute("RoofStyle"))
+                    if inside and not openingCategory(cat) then kind=nil end
+                    if containers[m] and not id and not wallCf and not m:GetAttribute("RoofStyle") then kind=nil end
                     if kind then
                         local ok,box,size=pcall(function()
                             if m:IsA("BasePart") then return m.CFrame,m.Size end
@@ -482,19 +524,135 @@ local function scene(plot,includeIgnored)
                             result[#result+1]={object=m,kind=kind,
                                 id=id~=nil and tostring(id) or nil,
                                 category=cat,cf=cf,boundsCf=box,
-                                size=size,length=wallLen,lv=tonumber(m:GetAttribute("Storey")),
+                                size=size,length=wallLen,height=tonumber(m:GetAttribute("WallHeight")),
+                                lv=tonumber(m:GetAttribute("Storey")),
                                 style=m:GetAttribute("RoofStyle") or tostring(id):match("^Roof_(.+)") or
                                     (kind=="Roof" and "Hip" or nil),
                                 guid=guid and tostring(guid) or nil,
                                 grouped=m:GetAttribute("GroupId")~=nil or m:GetAttribute("GroupGUID")~=nil}
+                            inside=kind
                         else ignored=ignored+1 end
-                    else ignored=ignored+1 end
+                    elseif not inside and not containers[m] then ignored=ignored+1 end
+                end
+                if inside=="Wall" or (not inside and not isPart) then
+                    for _,child in ipairs(m:GetChildren()) do visit(child,inside) end
                 end
             end
+            for _,child in ipairs(root:GetChildren()) do visit(child,nil) end
         end
     end
     if includeIgnored then return result,ignored end
     return result
+end
+local function validSize(size)
+    if type(size)~="table" or #size~=3 then return false end
+    for i=1,3 do
+        local n=tonumber(size[i])
+        if not n or not (n>0 and n<10000) then return false end
+    end
+    return true
+end
+local function inferredStorey(item,origin,h)
+    if item.lv then return item.lv end
+    local y=item.cf.Position.Y-origin.Position.Y
+    if item.kind=="Floor" then return math.round((y+item.size.Y*.5)/h) end
+    if item.kind=="Roof" then return math.round((y-item.size.Y*.5)/h)-1 end
+    if item.category=="Lights" then y=item.boundsCf.Position.Y-origin.Position.Y-item.size.Y*.5 end
+    return math.floor((y+(item.category=="Lights" and .15 or h*.1))/h)
+end
+-- Use the center of the visible opening, not a hinge, to locate its wall.
+-- Work in wall coordinates so a rotated plot and a reversed wall both work.
+local function wallFit(cf,length,height,box,size,pivot)
+    if not cf or not length or length<=0 then return false end
+    local pos=cf:PointToObjectSpace(box.Position)
+    if math.abs(pos.X)>length*.5+.1 or
+        math.abs(pos.Y)>height*.5+.5 then return false end
+    -- An open door's bounding box can swing out of the wall. A hinge
+    -- still on the wall is evidence to defer it, never a freestanding door.
+    if math.abs(pos.Z)>1 then
+        local hinge=cf:PointToObjectSpace(pivot.Position)
+        return false,math.abs(hinge.Z)<=.75 and math.abs(hinge.X)<=length*.5
+    end
+    local axis=size.X>=size.Z and box.RightVector or box.LookVector
+    local width=math.abs(cf.RightVector:Dot(box.RightVector))*size.X+
+        math.abs(cf.RightVector:Dot(box.LookVector))*size.Z
+    if math.abs(axis:Dot(cf.RightVector))<.96 or
+        math.abs(pos.X)+width*.5>length*.5+.5 then return false,true end
+    return true,true
+end
+local function wallReference(obj)
+    local id=obj:GetAttribute("WallGUID") or obj:GetAttribute("WallGuid")
+    if id and tostring(id)~="" then return tostring(id) end
+end
+-- Persist only piece indices as attachment references. Reconstruct them for
+-- older saves from geometry. Never use a source GUID for a destination call.
+local function supportPlan(bp,items)
+    local plan={openings={},lights={}}
+    local walls,floors={},{}
+    local h=tonumber(bp.storeyHeight) or 15
+    for i,p in ipairs(bp.parts) do
+        local cf=unpackCf(p.cf)
+        if cf and p.kind=="Wall" then
+            walls[#walls+1]={i=i,cf=cf,p=p}
+        elseif cf and p.kind=="Floor" and validSize(p.size) then
+            floors[#floors+1]={i=i,cf=cf,p=p}
+        end
+    end
+    for i,p in ipairs(bp.parts) do
+        local opening=openingCategory(p.category)
+        if p.kind~="Item" or (not opening and p.category~="Lights") then continue end
+        local pivot=unpackCf(p.cf)
+        if not pivot or not validSize(p.size) then continue end
+        local box=pivot*(unpackCf(p.boundsOffset) or CFrame.identity)
+        local size=Vector3.new(tonumber(p.size[1]),tonumber(p.size[2]),tonumber(p.size[3]))
+        if opening then
+            local source=items and items[i].object
+            local ref=source and wallReference(source)
+            local mount={box=box,size=size}
+            local near=false
+            local candidates=0
+            for _,wall in ipairs(walls) do
+                local w=wall.p
+                local nested=source and source:IsDescendantOf(items[wall.i].object)
+                if nested then near=true end
+                if tonumber(w.lv)~=tonumber(p.lv) then continue end
+                local fits,close=wallFit(wall.cf,tonumber(w.length),tonumber(w.height) or h,box,size,pivot)
+                near=near or close
+                if nested and not fits then mount.reason="recapture with the door closed";break end
+                if not fits then continue end
+                if nested then
+                    mount.index=wall.i
+                    candidates=1
+                    break
+                end
+                if (not ref or ref==tostring(w.finishGuid)) and
+                    (not p.wallIndex or p.wallIndex==wall.i) then
+                    mount.index=wall.i
+                    candidates+=1
+                end
+            end
+            if candidates>1 or p.wallUnresolved then mount.reason="ambiguous source wall"
+            elseif not mount.index and (near or ref or p.wallIndex) then mount.reason="source wall unclear" end
+            if source then
+                if mount.reason then p.wallUnresolved=true else p.wallIndex=mount.index end
+            end
+            plan.openings[i]=mount
+        else
+            -- A ceiling lamp touching the underside of a saved upper slab
+            -- should wait for that particular slab. Floor lamps stay independent.
+            for _,f in ipairs(floors) do
+                if tonumber(f.p.lv)~=(tonumber(p.lv) or 0)+1 then continue end
+                local pos=f.cf:PointToObjectSpace(box.Position)
+                local dims=f.p.size
+                if math.abs(pos.X)<=tonumber(dims[1])*.5 and math.abs(pos.Z)<=tonumber(dims[3])*.5 and
+                    math.abs(pos.Y+(tonumber(dims[2])+size.Y)*.5)<=.5 then
+                    plan.lights[i]=f.i
+                    break
+                end
+            end
+        end
+    end
+    return plan
 end
 local function capture(plot)
     local origin=plotFrame(plot)
@@ -510,17 +668,17 @@ local function capture(plot)
     if #items>12000 then return nil,"Plot exceeds the 12,000 piece save limit" end
     for _,item in ipairs(items) do
         local object,cf,size=item.object,item.cf,item.size
-        local lv=item.lv or math.floor((cf.Position.Y-origin.Position.Y)/bp.storeyHeight+.1)
+        local lv=inferredStorey(item,origin,bp.storeyHeight)
         local row={kind=item.kind,id=item.id,category=item.category,
             lv=math.clamp(math.floor(lv),0,4),name=object.Name,
             cf=packCf(origin:ToObjectSpace(cf)),size={size.X,size.Y,size.Z}}
-        row.color,row.material,row.finishParts=extractFinish(object)
+        row.color,row.material,row.finishParts,row.customColor,row.customMaterial=extractFinish(object)
         row.finishGuid=object:GetAttribute("GUID")
         if item.kind=="Item" then
             -- The model pivot can sit at a foot or hinge, well outside the box center.
             row.boundsOffset=packCf(cf:ToObjectSpace(item.boundsCf))
             row.grouped=item.grouped or nil
-        elseif item.kind=="Wall" then row.length=item.length
+        elseif item.kind=="Wall" then row.length=item.length;row.height=item.height
         elseif item.kind=="Roof" then
             row.style=item.style or "Hip"
             row.roofSettings={}
@@ -534,10 +692,17 @@ local function capture(plot)
         bp.parts[#bp.parts+1]=row
     end
     if #bp.parts==0 then return nil,"No supported structures visible; plot may not have streamed in" end
-    local byCategory={}
+    local plan=supportPlan(bp,items)
+    local mounted,unclear=0,0
+    for _,mount in pairs(plan.openings) do
+        if mount.reason then unclear+=1 elseif mount.index then mounted+=1 end
+    end
+    log("Door/window wall links: "..mounted.." linked, "..unclear.." unclear.")
+    local byCategory,slabs={},{}
     local colored=0
     for _,piece in ipairs(bp.parts) do
         byCategory[piece.category]=(byCategory[piece.category] or 0)+1
+        if piece.kind=="Floor" then slabs[piece.lv]=(slabs[piece.lv] or 0)+1 end
         if piece.color then colored=colored+1 end
     end
     local summary={}
@@ -546,6 +711,9 @@ local function capture(plot)
     end
     table.sort(summary)
     log("Source categories: "..table.concat(summary,", "))
+    for level=0,4 do
+        if slabs[level] then log("Level "..level..": captured "..slabs[level].." floor slabs.") end
+    end
     log("Appearance recorded for "..colored.."/"..#bp.parts.." objects.")
     for _,child in ipairs(plot:GetChildren()) do
         local lower=child.Name:lower()
@@ -558,14 +726,6 @@ local function capture(plot)
         end
     end
     return bp,ignored
-end
-local function validSize(size)
-    if type(size)~="table" or #size~=3 then return false end
-    for i=1,3 do
-        local n=tonumber(size[i])
-        if not n or not (n>0 and n<10000) then return false end
-    end
-    return true
 end
 local function canPlace(part)
     if not unpackCf(part.cf) or not validSize(part.size) then return false end
@@ -811,6 +971,9 @@ end
 local function sameType(p,row)
     if p.kind~=row.kind then return false end
     if p.kind=="Item" then
+        if openingCategory(p.category) or openingCategory(row.category) then
+            return p.category==row.category and p.id~=nil and row.id==tostring(p.id)
+        end
         return p.id~=nil and row.id==tostring(p.id) and
             (p.category==row.category or row.category=="Furniture" or
             row.category=="Structures" or row.category=="Decorations")
@@ -848,7 +1011,89 @@ local function mismatch(p,desired,row)
         end
     end
 end
-local function reconcile(bp,origin,physical,holds)
+-- A door can be at the exact saved pivot with a solid wall still behind it.
+-- Only test opaque rectangular wall parts, excluding nested opening models.
+-- A mesh/union's bounding box cannot prove that the opening is obstructed.
+local function solidAtOpening(wall,center)
+    local localPoint=wall.cf:PointToObjectSpace(center)
+    local point=wall.cf*Vector3.new(localPoint.X,localPoint.Y,0)
+    local obj=wall.object
+    local function solid(part)
+        if not part:IsA("Part") or part.Transparency>=.96 or part.Material==Enum.Material.Glass then
+            return false
+        end
+        if part.Shape and part.Shape~=Enum.PartType.Block then return false end
+        local pos=part.CFrame:PointToObjectSpace(point):Abs()
+        local half=part.Size*.5
+        return pos.X<half.X and pos.Y<half.Y and pos.Z<half.Z
+    end
+    local function visit(node)
+        if node~=obj and openingCategory(buildCategory(node,"")) then return false end
+        if node:IsA("BasePart") then return solid(node) end
+        for _,child in ipairs(node:GetChildren()) do
+            if visit(child) then return true end
+        end
+        return false
+    end
+    return visit(obj)
+end
+local function checkSupport(bp,plan,origin,physical,byGuid,matched,links,issues)
+    local removed=0
+    local walls,objects={},{}
+    for _,row in ipairs(physical) do
+        if row.kind=="Wall" then walls[#walls+1]=row end
+        objects[row.object]=row
+    end
+    local function block(i,reason)
+        if matched[i] then removed+=1 end
+        matched[i],links[i]=nil,nil
+        issues[i]={kind="blocked",reason=reason}
+    end
+    for i,index in pairs(plan.lights) do
+        if not matched[index] then block(i,"waiting for upper slab #"..index) end
+    end
+    local function opening(i,mount)
+        if mount.reason then return mount.reason end
+        local p=bp.parts[i]
+        local box=origin*mount.box
+        local target=expectedCf(p,origin)
+        local index=mount.index
+        local host=index and objects[links[index]]
+        if index and not host then return "waiting for wall #"..index end
+        for _,wall in ipairs(walls) do
+            if wall.lv and wall.lv~=tonumber(p.lv) then continue end
+            local fits,close=wallFit(wall.cf,wall.length,wall.height or tonumber(bp.storeyHeight) or 15,
+                box,mount.size,target)
+            if wall==host and not fits then return "wall no longer fits" end
+            if wall~=host and close then return "another wall overlaps this opening" end
+        end
+        local obj=links[i]
+        if obj then
+            local ref=wallReference(obj)
+            if ref and (not host or ref~=host.guid) then return "attached to a different wall" end
+            if host and solidAtOpening(host,box.Position) then
+                return "solid wall behind existing "..p.category.." #"..i..". Clear that opening before repair"
+            end
+        elseif issues[i] and issues[i].kind=="missing" then
+            for _,row in ipairs(physical) do
+                if (openingCategory(row.category) or row.id==tostring(p.id)) and
+                    (row.cf.Position-target.Position).Magnitude<.5 then
+                    return "opening already occupied"
+                end
+            end
+            if host then
+                if not host.guid or not byGuid[host.guid] then return "wall ID missing or duplicated" end
+                issues[i].wall=host
+            end
+        end
+    end
+    for i,mount in pairs(plan.openings) do
+        local reason=opening(i,mount)
+        if reason then block(i,reason) end
+    end
+    return removed
+end
+local function reconcile(bp,origin,physical,holds,plan)
     local matched,links,issues={},{},{}
     local buckets,byGuid={},{}
     local function bucketKey(x,y,z)
@@ -993,6 +1238,7 @@ local function reconcile(bp,origin,physical,holds)
             end
         end
     end
+    count-=checkSupport(bp,plan or supportPlan(bp),origin,physical,byGuid,matched,links,issues)
     return matched,count,links,issues
 end
 local function remote(name)
@@ -1006,7 +1252,7 @@ local function remote(name)
     local placement=p:FindFirstChild("Place"..name)
     return placement and placement:IsA("RemoteEvent") and placement or nil
 end
-local function placeOne(part,origin,storey,stagingCf)
+local function placeOne(part,origin,storey,stagingCf,wall)
     local cf=stagingCf or expectedCf(part,origin)
     if not cf then return false,"Invalid captured CFrame" end
     local lv=math.clamp(math.floor(tonumber(part.lv) or 0),0,4)
@@ -1031,6 +1277,18 @@ local function placeOne(part,origin,storey,stagingCf)
             tonumber(part.size and part.size[1]) or 4,
             tonumber(part.size and part.size[3]) or 4,nil,nil,lv)
     elseif part.kind=="Item" then
+        -- The editor uses PlaceWindow for both categories when snapped.
+        -- Only forward explicit paint, never a sampled color from one handle.
+        local rgb=part.customColor and part.color
+        local color=type(rgb)=="table" and Color3.new(rgb[1],rgb[2],rgb[3]) or nil
+        local material=part.customMaterial and part.material or nil
+        if openingCategory(part.category) and wall then
+            local r=remote("PlaceWindow")
+            if not r then return false,"PlaceWindow unavailable" end
+            r:FireServer(part.id,part.category,cf,wall.guid,color,material,lv)
+            return true
+        end
+        if part.wallIndex or part.wallUnresolved then return false,"Unconfirmed wall" end
         local r=remote("Item")
         if not r then return false,"PlaceItem remote unavailable" end
         local sz=part.size or {2,2,2}
@@ -1039,7 +1297,7 @@ local function placeOne(part,origin,storey,stagingCf)
                 tonumber(sz[3]) or 2) or nil
         -- Preserve actual item ID and category instead of replacing it
         -- with a guessed generic item.
-        r:FireServer(part.id,part.category,cf,nil,nil,.25,optionalSize,lv)
+        r:FireServer(part.id,part.category,cf,color,material,.25,optionalSize,lv)
     elseif part.kind=="Roof" then
         local r=remote("Roof")
         if not r then return false,"PlaceRoof remote unavailable" end
@@ -1089,6 +1347,12 @@ local function finishRemotes()
     table.sort(result)
     return table.concat(result,", ")
 end
+local function sameDestination(plot,origin)
+    if not alive or not plot or not plot.Parent or plot.Parent~=workspace:FindFirstChild("_Plots")
+        or not plotOwner(plot) then return false end
+    local cf=plotFrame(plot)
+    return cf and (cf.Position-origin.Position).Magnitude<.01 and rotationError(cf,origin)<.1
+end
 local function syncFinishes()
     if busy then inform("Stop the active build before syncing finishes",true);return end
     local bp,err=chooseBase()
@@ -1098,7 +1362,7 @@ local function syncFinishes()
         if piece.color or piece.material then hasFinishes=hasFinishes+1 end
     end
     if hasFinishes==0 then
-        inform("This old JSON did not save colors. Recapture the source plot with V3.4.",true)
+        inform("This save has no color data. Copy the original plot again.",true)
         return
     end
     local plot=ownPlot()
@@ -1111,110 +1375,109 @@ local function syncFinishes()
     log("Finish remotes available: "..finishRemotes())
     log("Finish data: "..hasFinishes.."/"..#bp.parts..
         " source pieces; "..confirmed.." matched to destination.")
-    local jobs={color={},material={}}
-    local withoutGuid=0
+    -- A rejected wall finish must not disable every floor and furniture job.
+    local groups,lookup,ids={},{},{}
+    for _,row in ipairs(physical) do
+        if row.guid then ids[row.guid]=(ids[row.guid] or 0)+1 end
+    end
+    local total,withoutGuid=0,0
+    local function queue(field,p,index,obj,guid)
+        local key=p.kind.." "..field
+        if not lookup[key] then
+            lookup[key]={field=field,key=key}
+            groups[#groups+1]=lookup[key]
+        end
+        local group=lookup[key]
+        group[#group+1]={object=obj,guid=guid,value=p[field],index=index}
+        total+=1
+    end
     for i,p in ipairs(bp.parts) do
         local obj=links[i]
         if obj then
-            local guid=obj:GetAttribute("GUID")
-            if guid==nil then
-                withoutGuid=withoutGuid+1
+            local guid=tostring(obj:GetAttribute("GUID") or "")
+            if ids[guid]~=1 then
+                withoutGuid+=1
             else
                 local color,material=extractFinish(obj)
-                if p.color and finishDistance(p.color,color)>.08 then
-                    jobs.color[#jobs.color+1]={object=obj,
-                        guid=tostring(guid),rgb=p.color,kind=p.kind,index=i}
-                end
-                if p.material and material~=p.material then
-                    jobs.material[#jobs.material+1]={object=obj,
-                        guid=tostring(guid),material=p.material,
-                        kind=p.kind,index=i}
-                end
+                if p.color and finishDistance(p.color,color)>.08 then queue("color",p,i,obj,guid) end
+                if p.material and material~=p.material then queue("material",p,i,obj,guid) end
             end
         end
     end
-    log("Finish work: "..#jobs.color.." colors, "..#jobs.material..
-        " materials, "..withoutGuid.." matched objects without GUID.")
-    if #jobs.color==0 and #jobs.material==0 then
+    log("Finish work: "..total.." differences, "..withoutGuid.." objects without a unique ID.")
+    if total==0 then
         inform("No verifiable color/material changes needed for matched objects.")
         return
     end
-    if #jobs.color>0 and not colorRemote then
-        log("ColorItem remote not found; need a Cobalt capture from manually recoloring ONE object.")
-    end
-    if #jobs.material>0 and not materialRemote then
-        log("MaterialItem remote not found; need a Cobalt capture from manually changing ONE material.")
-    end
-    if not colorRemote and not materialRemote then
-        inform("Paint remotes unknown. COPY LOG and send a Cobalt color-change capture.",true)
-        return
-    end
+    disarm()
     busy=true;cancel=false
     task.spawn(function()
         local runOk,problem=pcall(function()
-            local finished,unconfirmed,testsFailed=0,0,0
-            for _,category in ipairs({"color","material"}) do
-                local list=jobs[category]
-                local r=category=="color" and colorRemote or materialRemote
-                if #list>0 and r and alive and not cancel then
-                    local function check(job)
-                        if not job.object.Parent then return false end
-                        local actualColor,actualMaterial=extractFinish(job.object)
-                        if category=="color" then
-                            return finishDistance(job.rgb,actualColor)<.065
-                        end
-                        return actualMaterial==job.material
-                    end
-                    local function send(job)
-                        if category=="color" then
-                            local v=job.rgb
-                            r:FireServer(job.guid,Color3.new(
-                                tonumber(v[1]) or 1,tonumber(v[2]) or 1,tonumber(v[3]) or 1))
-                        else
-                            r:FireServer(job.guid,job.material)
-                        end
-                    end
-                    local probe=list[1]
-                    local ok,reason=pcall(send,probe)
-                    local passed=false
-                    if ok then
-                        for attempt=1,9 do
-                            if not alive or cancel then break end
-                            if check(probe) then passed=true;break end
-                            task.wait(.2)
-                        end
-                    end
-                    if passed then
-                        finished=finished+1
-                        log(category.." finish probe verified on #"..
-                            tostring(probe.index).."; applying matched finishes.")
-                        for j=2,#list do
-                            if cancel or not alive then break end
-                            local job=list[j]
-                            local succeed,why=pcall(send,job)
-                            if not succeed then
-                                unconfirmed=unconfirmed+1
-                                if unconfirmed<6 then log(category.." #"..job.index..
-                                    " rejected: "..tostring(why)) end
-                            else
-                                finished=finished+1
-                            end
-                            task.wait(.10)
-                        end
-                    else
-                        testsFailed=testsFailed+1
-                        log(category.." probe NOT verified: "..
-                            tostring(ok and "server did not change finish" or reason)..
-                            ". No bulk "..category.." requests sent.")
+            local confirmedChanges=0
+            local function active()
+                return not cancel and sameDestination(plot,origin)
+            end
+            local function present(job)
+                return job.object:IsDescendantOf(plot) and
+                    tostring(job.object:GetAttribute("GUID"))==job.guid
+            end
+            local function apply(group)
+                local isColor=group.field=="color"
+                local r=if isColor then colorRemote else materialRemote
+                if not r then
+                    log(group.key.." unavailable")
+                    return
+                end
+                local function check(job)
+                    if not present(job) then return false end
+                    local color,material=extractFinish(job.object)
+                    if isColor then return finishDistance(job.value,color)<.065 end
+                    return job.value==material
+                end
+                local function send(job)
+                    if not active() or not present(job) then return false end
+                    local v=job.value
+                    return pcall(function()
+                        if isColor then v=Color3.new(tonumber(v[1]) or 1,tonumber(v[2]) or 1,tonumber(v[3]) or 1) end
+                        r:FireServer(job.guid,v)
+                    end)
+                end
+                local probe=group[1]
+                local passed=false
+                if send(probe) then
+                    for attempt=1,10 do
+                        if not active() then return end
+                        if check(probe) then passed=true;break end
+                        task.wait(.2)
                     end
                 end
+                if not passed then
+                    log(group.key.." unconfirmed on #"..probe.index..". Skipped this group.")
+                    return
+                end
+                local verified=1
+                for first=2,#group,10 do
+                    local last=math.min(first+9,#group)
+                    for j=first,last do
+                        if not active() then return end
+                        send(group[j])
+                        task.wait(.10)
+                    end
+                    task.wait(.35)
+                    for j=first,last do
+                        if check(group[j]) then verified+=1 end
+                    end
+                end
+                confirmedChanges+=verified
+                log(group.key..": "..verified.."/"..#group.." changes verified.")
             end
-            log("Finish requests sent after verified probe: "..finished..
-                ", immediate send errors: "..unconfirmed..
-                ", unsupported/failed probe stages: "..testsFailed)
-            inform("FINISH SYNC: "..finished..
-                " requests after probe; inspect colors. COPY LOG for unsupported types.",
-                testsFailed>0)
+            for _,group in ipairs(groups) do
+                if not active() then break end
+                apply(group)
+            end
+            if not alive then return end
+            inform((active() and "FINISH SYNC" or "FINISH STOPPED").." | "..confirmedChanges.."/"..
+                total.." changes verified. See COPY LOG.",confirmedChanges<total)
         end)
         busy=false
         if not runOk then inform("Finish sync error: "..tostring(problem),true) end
@@ -1459,37 +1722,41 @@ local function writeProgress(p,path,missing)
     end
 end
 local function issueSummary(bp,issues,origin)
-    local counts={off=0,missing=0,pending=0,ambiguous=0,unsupported=0}
-    local shown=0
+    local counts={off=0,missing=0,pending=0,ambiguous=0,unsupported=0,blocked=0}
+    local shown,structural=0,0
+    local levels={}
     for i,p in ipairs(bp.parts) do
         local issue=issues[i]
         if issue then
             counts[issue.kind]=counts[issue.kind]+1
-            if shown<24 then
+            local priority=openingCategory(p.category) or p.kind=="Floor" or p.kind=="Roof"
+            if p.kind=="Floor" then
+                local key=tostring(p.lv or 0)
+                levels[key]=(levels[key] or 0)+1
+            end
+            if priority and structural<18 or not priority and shown<12 then
                 local desired=unpackCf(p.cf)
-                local description="#"..i.." "..p.kind.." "..tostring(p.id or p.style)..
+                local description="#"..i.." "..tostring(p.kind=="Item" and p.category or p.kind)..
+                    " "..tostring(p.id or p.style or "").." level "..tostring(p.lv or 0)..
                     " "..issue.kind.." | target "..tostring(desired and desired.Position)
+                if issue.kind=="blocked" then description=description.." | "..issue.reason end
                 if issue.row then
                     local actual=origin:ToObjectSpace(observedCf(p,issue.row))
                     description=description..string.format(" | got %s | %s, %.3f studs, %.2f deg",
                         tostring(actual.Position),issue.reason,issue.distance,issue.angle)
                 end
                 log(description)
-                shown=shown+1
+                if priority then structural+=1 else shown+=1 end
             end
         end
     end
-    log(string.format("Spots: %d off, %d missing, %d ambiguous, %d pending, %d unsupported",
-        counts.off,counts.missing,counts.ambiguous,counts.pending,counts.unsupported))
+    for level,n in pairs(levels) do log("Level "..level..": "..n.." unresolved floor slabs.") end
+    log(string.format("Spots: %d off, %d missing, %d blocked, %d ambiguous, %d pending, %d unsupported",
+        counts.off,counts.missing,counts.blocked,counts.ambiguous,counts.pending,counts.unsupported))
     return counts
 end
-local function sameDestination(plot,origin)
-    if not alive or not plot or not plot.Parent or plot.Parent~=workspace:FindFirstChild("_Plots")
-        or not plotOwner(plot) then return false end
-    local cf=plotFrame(plot)
-    return cf and (cf.Position-origin.Position).Magnitude<.01 and rotationError(cf,origin)<.1
-end
-local function snapshot(bp,plot,origin,progress)
+local function snapshot(bp,plot,origin,progress,plan)
+    plan=plan or supportPlan(bp)
     local physical=scene(plot)
     local ids,objects={},{}
     for _,row in ipairs(physical) do
@@ -1521,7 +1788,18 @@ local function snapshot(bp,plot,origin,progress)
             elseif nearby==0 then empty[i]=true end
         end
     end
-    local matched,count,links,issues=reconcile(bp,origin,physical,holds)
+    local matched,count,links,issues=reconcile(bp,origin,physical,holds,plan)
+    local locked={}
+    pcall(function()
+        local cfg=require(RS.Modules.PlotConfig)
+        if type(cfg.IsStoreyUnlocked)=="function" then
+            for level=1,4 do locked[level]=cfg.IsStoreyUnlocked(player,level)==false end
+        end
+    end)
+    for i,issue in pairs(issues) do
+        local level=tonumber(bp.parts[i].lv)
+        if locked[level] then issues[i]={kind="blocked",reason="storey "..level.." locked"} end
+    end
     local extras={}
     for key,record in pairs(holds) do
         local i=tonumber(key)
@@ -1529,7 +1807,7 @@ local function snapshot(bp,plot,origin,progress)
             links[i]:GetAttribute("GUID")~=record.guid then extras[i]=true end
     end
     return {physical=physical,matched=matched,count=count,links=links,issues=issues,
-        ids=ids,objects=objects,empty=empty,extras=extras}
+        ids=ids,objects=objects,empty=empty,extras=extras,plan=plan}
 end
 local function checkSpots()
     if busy then inform("Stop the active transfer first",true);return end
@@ -1539,14 +1817,16 @@ local function checkSpots()
     local own=ownPlot()
     local origin=plotFrame(own)
     if not origin then inform("Your owned plot is unavailable",true);return end
-    local state=snapshot(bp,own,origin,readProgress(bp,own))
+    local progress=readProgress(bp,own)
+    local state=snapshot(bp,own,origin,progress)
     log("CHECK SPOTS | "..own.Name.." | "..tostring(bp.name).." | plot-local coordinates")
     local c=issueSummary(bp,state.issues,origin)
     local profile,reason=getProfile()
-    local held=c.ambiguous+c.pending+c.unsupported
+    local held=c.ambiguous+c.pending+c.unsupported+c.blocked
     detail.Text=profile and "Move sample verified. See COPY LOG for details." or
         "Moves off. See COPY LOG for setup and spot details."
     if not profile then log("Moves off: "..reason) end
+    if c.blocked>0 then detail.Text=c.blocked.." blocked. See COPY LOG for walls, slabs and levels." end
     if next(state.extras) then
         inform("A temporary item remains alongside a correct copy. Review the plot.",true)
         return state
@@ -1562,21 +1842,32 @@ local function canMove(p,issue)
         row.category==p.category and not row.grouped and row.object:GetAttribute("GUID")==row.guid
 end
 local function orderedTargets(bp)
-    local list={}
-    for lv=0,4 do
-        for _,kind in ipairs({"Floor","Wall","Item","Roof"}) do
-            for i,p in ipairs(bp.parts) do
-                if p.kind==kind and math.clamp(math.floor(tonumber(p.lv) or 0),0,4)==lv then
-                    list[#list+1]=i
-                end
+    local list,phases={},{}
+    local function phase(kind,lv,openings)
+        local batch={}
+        for i,p in ipairs(bp.parts) do
+            if p.kind==kind and math.clamp(math.floor(tonumber(p.lv) or 0),0,4)==lv and
+                (kind~="Item" or openingCategory(p.category)==openings) then
+                list[#list+1]=i
+                batch[#batch+1]=i
             end
         end
+        if #batch>0 then phases[#phases+1]=batch end
     end
-    return list
+    -- Rescan between stages. The next storey's deck also supports the
+    -- preceding storey's ceiling lamps. No insert shares a batch with its wall.
+    for lv=0,4 do
+        phase("Floor",lv)
+        phase("Wall",lv)
+    end
+    for lv=0,4 do phase("Roof",lv) end
+    for lv=0,4 do phase("Item",lv,true) end
+    for lv=0,4 do phase("Item",lv,false) end
+    return list,phases
 end
 local function transfer(bp,own,origin,state,progress,path,profile,approved)
     local baseline=state
-    local order=orderedTargets(bp)
+    local order,phases=orderedTargets(bp)
     local sent,moved,staged,total=0,0,0,#bp.parts
     local attempted={}
     local stopped
@@ -1610,7 +1901,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved)
     local function scan()
         for attempt=1,3 do
             if not active() then return false end
-            local nextState=snapshot(bp,own,origin,progress)
+            local nextState=snapshot(bp,own,origin,progress,baseline.plan)
             if complete(nextState) then
                 state=nextState
                 for i in pairs(state.matched) do
@@ -1630,7 +1921,16 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved)
     local function place(i,spot)
         if not active() then return false end
         local key=tostring(i)
-        local ok,sentOK,reason=pcall(placeOne,bp.parts[i],origin,tonumber(bp.storeyHeight) or 15,spot)
+        local wall=state.issues[i] and state.issues[i].wall
+        if wall and (not wall.object:IsDescendantOf(own) or
+            wall.object:GetAttribute("GUID")==nil or
+            tostring(wall.object:GetAttribute("GUID"))~=wall.guid or
+            wall.object:GetAttribute("WallCFrame")~=wall.cf or
+            wall.object:GetAttribute("WallLength")~=wall.length) then
+            log("Held opening #"..i..". The destination wall changed.")
+            return false
+        end
+        local ok,sentOK,reason=pcall(placeOne,bp.parts[i],origin,tonumber(bp.storeyHeight) or 15,spot,wall)
         progress.attempts[key]=(tonumber(progress.attempts[key]) or 0)+1
         if not ok or not sentOK then
             log("Placement #"..i.." failed: "..tostring(ok and reason or sentOK))
@@ -1653,18 +1953,19 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved)
         end
         return false
     end
-    local function direct(pass)
+    local function directPhase(pass,phase)
         local targets={}
-        for _,i in ipairs(order) do
+        for _,i in ipairs(phase) do
             local issue=state.issues[i]
             -- A movable item that got no response takes the staging path
             -- after settling. An off-target item is never placed a second time.
             if issue and issue.kind=="missing" and
-                (pass==1 or (attempted[i] and not (profile and movable(bp.parts[i])))) then
+                (pass==1 or not attempted[i] or (state.count>baseline.count and
+                    not openingCategory(bp.parts[i].category) and not (profile and movable(bp.parts[i])))) then
                 targets[#targets+1]=i
             end
         end
-        local batch=pass==1 and 7 or 4
+        local batch=openingCategory(bp.parts[phase[1]].category) and 1 or (pass==1 and 7 or 4)
         for first=1,#targets,batch do
             local before=state
             local last=math.min(first+batch-1,#targets)
@@ -1717,6 +2018,12 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved)
                 inform("PASS "..pass.." | "..state.count.."/"..total.." correct | "..sent.." placements sent")
                 checkpoint()
             end
+        end
+    end
+    local function direct(pass)
+        for _,phase in ipairs(phases) do
+            if not active() then return end
+            directPhase(pass,phase)
         end
     end
     local function fix(i,issue)
@@ -1805,7 +2112,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved)
         -- Even a single blocked piece gets a recovery attempt. Give replication
         -- time to catch up before deciding that anything is missing.
         task.wait(1.5)
-        if scan() and state.count>baseline.count then direct(2) end
+        if scan() then direct(2) end
     end
     if profile and active() and state.count<total and scan() then
         local movesOK=true
@@ -1834,12 +2141,14 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved)
     end
     if active() then task.wait(.45);scan() end
     checkpoint()
-    issueSummary(bp,state.issues,origin)
+    local review=issueSummary(bp,state.issues,origin)
     log(sent.." placements sent, "..staged.." staged, "..moved.." moves verified.")
     if not alive then return end
     if stopped then inform(stopped,true);return end
     if next(state.extras) then inform("An extra item remains. Review temporary spots.",true);return end
     local title=cancel and "STOPPED" or (state.count==total and "VERIFIED" or "INCOMPLETE")
+    detail.Text=review.blocked>0 and (review.blocked.." blocked. See COPY LOG for reasons.") or
+        "Use SYNC FINISHES to check paint and materials on matched pieces."
     inform(title.." | "..state.count.."/"..total.." correct | "..moved.." moved | "..
         (total-state.count).." unresolved",cancel or state.count<total)
 end
