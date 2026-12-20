@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.4 | Storage Hunters
+  PLOT COPIER V4.5 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.4"
+local VERSION="4.5"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -39,7 +39,13 @@ local selectedBase=nil
 local library={}
 local armed,pasteButton,deleteButton,deletion,checking
 local floorButtons={}
+local panelMarks,marksExpire={},0
+local function clearMarks()
+    for _,mark in ipairs(panelMarks) do mark:Destroy() end
+    table.clear(panelMarks)
+end
 local function disarm()
+    clearMarks()
     if armed and armed.onlyLevel~=nil then
         local button=floorButtons[armed.onlyLevel]
         if button then button.Text=armed.label end
@@ -146,6 +152,7 @@ local bubble=round(make("TextButton",{Text="◈",Visible=false,
 local function shutdown()
     if not alive then return end
     alive=false; cancel=true
+    clearMarks()
     for _,c in ipairs(conns) do pcall(function() c:Disconnect() end) end
     GUI:Destroy()
     ENV[KEY]=nil
@@ -350,8 +357,22 @@ local function ensureFolder()
     pcall(makefolder,folder)
 end
 -- The floor catalog ID can also occur in unrelated furniture categories.
+local function isCeiling(piece)
+    return piece.category=="Ceilings" and tostring(piece.id)=="40"
+end
+-- A ceiling can support the next deck while belonging to the room below.
+-- V4.4 kept only the deck level. Preserve a plausible original storey on
+-- new captures and require a flat, thin panel near a real storey boundary.
+local function ceilingLevels(box,size,base,h,raw)
+    local plane=math.round((box.Y-base)/h)
+    if plane<1 or plane>5 or box.UpVector.Y<.9999 or size.Y>.15 or
+        math.abs(box.Y-base+size.Y*.5-plane*h)>.12 then return end
+    local owner=plane-1
+    if raw==plane and raw<=4 then owner=raw end
+    return math.min(4,plane),owner
+end
 local function floorCategory(category,id)
-    return category=="Floors" or (tostring(id or "")=="32" and
+    return category=="Floors" or (category=="Ceilings" and tostring(id)=="40") or (tostring(id or "")=="32" and
         (category=="Structures" or category=="Structural" or
         category=="Ceilings" or category=="Furniture"))
 end
@@ -430,6 +451,10 @@ local function normalizeLevels(bp)
         local tag=tonumber(p.lv)
         local size=Vector3.new(tonumber(p.size[1]),tonumber(p.size[2]),tonumber(p.size[3]))
         local plane,deck=structuralLevel(p.kind,p.category,tag,box,size,0,h)
+        if isCeiling(p) then
+            plane,p.ceilingStorey=ceilingLevels(box,size,0,h,tonumber(p.ceilingStorey))
+            if not plane then continue end
+        end
         p.deck=deck
         if p.kind=="Floor" and plane==0 and tag and tag>=1 and tag<=4 and tag%1==0 and not bp.plotRelativeFloors then
             -- A legacy storey-local slab has a base-relative height plus a
@@ -451,7 +476,8 @@ local function normalizeBlueprint(bp)
     for _,piece in ipairs(bp.parts or {}) do
         local category=tostring(piece.category or "")
         if piece.kind=="Item" and floorCategory(category,piece.id) then
-            -- v4.1 saved these as item pivots. PlaceFloor uses the box center.
+            -- V4.4 stored ceiling #40 as an item pivot. Convert once,
+            -- just like older floor saves. Preserve indices and finishes.
             local pivot=unpackCf(piece.cf)
             local offset=unpackCf(piece.boundsOffset)
             if pivot and (offset or not piece.boundsOffset) then
@@ -494,7 +520,7 @@ local function getBPfromText(source)
     end
     local migrated=normalizeBlueprint(data)
     if migrated>0 then
-        log("Corrected "..migrated.." legacy floor or shelf entries in memory.")
+        log("Corrected "..migrated.." floor, ceiling or shelf entries in memory.")
     end
     return data
 end
@@ -613,6 +639,8 @@ local function scene(plot,includeIgnored)
             elseif tagged and (root:GetAttribute("Category")=="Floors" or
                 root:GetAttribute("ItemCategory")=="Floors") then
                 rootName="Floors"
+            elseif tagged and root:GetAttribute("ItemId") and buildCategory(root,rootName)=="Ceilings" then
+                rootName="Ceilings"
             else continue end
         end
         do
@@ -640,7 +668,7 @@ local function scene(plot,includeIgnored)
             local function visit(m,inside,folder)
                 local isModel=m:IsA("Model")
                 local isPart=m:IsA("BasePart")
-                if not isModel and not isPart and m.Name=="Floors" then folder="Floors" end
+                if not isModel and not isPart and (m.Name=="Floors" or m.Name=="Ceilings") then folder=m.Name end
                 if isModel or isPart then
                     local wallCf=m:GetAttribute("WallCFrame")
                     local wallLen=m:GetAttribute("WallLength")
@@ -676,15 +704,20 @@ local function scene(plot,includeIgnored)
                             end
                             local guid=m:GetAttribute("GUID")
                             if guid~=nil and tostring(guid)=="" then guid=nil end
-                            local lv,deck=tonumber(m:GetAttribute("Storey"))
+                            local raw=tonumber(m:GetAttribute("Storey"))
+                            local lv,deck,ceilingStorey=raw
                             if frame then
                                 lv,deck=structuralLevel(kind,cat,lv,kind=="Wall" and cf or box,size,frame.Y,h)
+                                if cat=="Ceilings" and tostring(id)=="40" then
+                                    local surface,owner=ceilingLevels(box,size,frame.Y,h,raw)
+                                    lv,ceilingStorey=surface or lv,owner
+                                end
                             end
                             result[#result+1]={object=m,kind=kind,
                                 id=id~=nil and tostring(id) or nil,
                                 category=cat,cf=cf,boundsCf=box,
                                 size=size,length=wallLen,height=tonumber(m:GetAttribute("WallHeight")),
-                                lv=lv,deck=deck,
+                                lv=lv,deck=deck,ceilingStorey=ceilingStorey,
                                 style=m:GetAttribute("RoofStyle") or tostring(id):match("^Roof_(.+)") or
                                     (kind=="Roof" and "Hip" or nil),
                                 guid=guid and tostring(guid) or nil,
@@ -717,7 +750,7 @@ local function inferredStorey(item,origin,h)
 end
 -- Use the center of the visible opening, not a hinge, to locate its wall.
 -- Work in wall coordinates so a rotated plot and a reversed wall both work.
-local function wallFit(cf,length,height,box,size,pivot)
+local function wallFit(cf,length,height,box,size,pivot,live)
     if not cf or not length or length<=0 then return false end
     local pos=cf:PointToObjectSpace(box.Position)
     if math.abs(pos.X)>length*.5+.1 or
@@ -733,6 +766,19 @@ local function wallFit(cf,length,height,box,size,pivot)
         math.abs(cf.RightVector:Dot(box.LookVector))*size.Z
     if math.abs(axis:Dot(cf.RightVector))<.96 or
         math.abs(pos.X)+width*.5>length*.5+.5 then return false,true end
+    -- A second parallel wall can pass the one-stud center test even
+    -- though it cannot touch the opening. Project both actual boxes onto
+    -- its normal. Leave swung doors and unknown wall bounds undecided.
+    if live and live.boundsCf and math.abs(axis:Dot(cf.RightVector))>.9999 and
+        math.abs(cf:PointToObjectSpace(pivot.Position).Z-pos.Z)<.05 then
+        local function halfDepth(reference,frame,dims)
+            local normal=frame:VectorToObjectSpace(reference.LookVector):Abs()
+            return normal:Dot(dims)*.5
+        end
+        local center=live.cf:PointToObjectSpace(live.boundsCf.Position)
+        local depth=halfDepth(live.cf,live.boundsCf,live.size)+halfDepth(cf,box,size)
+        if math.abs(pos.Z)>depth+math.abs(center.Z)+.15 then return false,true,true end
+    end
     return true,true
 end
 local function wallReference(obj)
@@ -777,8 +823,10 @@ local function supportPlan(bp,items)
                 local nested=source and source:IsDescendantOf(items[wall.i].object)
                 if nested then near=true end
                 if tonumber(w.lv)~=tonumber(p.lv) then continue end
-                local fits,close=wallFit(wall.cf,tonumber(w.length),tonumber(w.height) or h,box,size,pivot)
+                local live=items and not nested and not ref and items[wall.i]
+                local fits,close=wallFit(wall.cf,tonumber(w.length),tonumber(w.height) or h,box,size,pivot,live)
                 near=near or close
+                if nested and ref and tostring(w.finishGuid)~=ref then mount.reason="conflicting source wall link";break end
                 if nested and not fits then mount.reason="recapture with the door closed";break end
                 if not fits then continue end
                 if nested then
@@ -792,10 +840,14 @@ local function supportPlan(bp,items)
                     candidates+=1
                 end
             end
-            if candidates>1 or p.wallUnresolved then mount.reason="ambiguous source wall"
-            elseif not mount.index and (near or ref or p.wallIndex) then mount.reason="source wall unclear" end
+            if p.wallUnresolved then
+                mount.reason=type(p.wallReason)=="string" and p.wallReason or "unclear saved wall link, recapture with the door closed"
+            elseif candidates>1 then mount.reason="ambiguous source wall"
+            elseif not mount.reason and not mount.index and (near or ref or p.wallIndex) then
+                mount.reason=ref and "unmatched source wall link" or "source wall unclear"
+            end
             if source then
-                if mount.reason then p.wallUnresolved=true else p.wallIndex=mount.index end
+                if mount.reason then p.wallUnresolved=true;p.wallReason=mount.reason else p.wallIndex=mount.index end
             end
             plan.openings[i]=mount
         else
@@ -838,7 +890,7 @@ local function capture(plot,items,ignored)
         local object,cf,size=item.object,item.cf,item.size
         local lv=inferredStorey(item,origin,bp.storeyHeight)
         local row={kind=item.kind,id=item.id,category=item.category,
-            lv=math.clamp(math.floor(lv),0,4),name=object.Name,
+            lv=math.clamp(math.floor(lv),0,4),ceilingStorey=item.ceilingStorey,name=object.Name,
             cf=packCf(origin:ToObjectSpace(cf)),size={size.X,size.Y,size.Z}}
         row.color,row.material,row.finishParts,row.customColor,row.customMaterial=extractFinish(object)
         row.finishGuid=object:GetAttribute("GUID")
@@ -905,6 +957,7 @@ end
 local function canPlace(part)
     if not unpackCf(part.cf) or not validSize(part.size) then return false end
     if part.kind=="Wall" then return part.id~=nil and (tonumber(part.length) or 0)>=1 end
+    if isCeiling(part) then return part.kind=="Floor" and part.ceilingStorey~=nil end
     if part.kind=="Floor" or part.kind=="Roof" then return true end
     if part.kind=="Item" then
         -- Keep the game's captured category rather than silently dropping
@@ -1197,7 +1250,7 @@ local function rotationError(a,b,wall)
     return math.deg(math.acos(math.clamp((trace-1)*.5,-1,1)))
 end
 local function sameType(p,row)
-    if p.kind~=row.kind then return false end
+    if p.kind~=row.kind or isCeiling(p)~=isCeiling(row) then return false end
     if p.kind=="Item" then
         if openingCategory(p.category) or openingCategory(row.category) then
             return p.category==row.category and p.id~=nil and row.id==tostring(p.id)
@@ -1225,6 +1278,7 @@ local function observedCf(p,row)
 end
 local function mismatch(p,desired,row)
     if not sameType(p,row) then return "identity" end
+    if isCeiling(p) and not row.ceilingStorey then return "ceiling size or height" end
     if row.lv and tonumber(p.lv) and row.lv~=tonumber(p.lv) then return "storey" end
     if not sameGeometry(p,row) then return "size" end
     local actual=observedCf(p,row)
@@ -1288,7 +1342,11 @@ local function checkSupport(bp,plan,origin,physical,byGuid,matched,links,issues)
         for _,index in ipairs(indices) do
             if matched[index] then supported=true;break end
         end
-        if not supported then block(i,"waiting for upper slab #"..indices[1]) end
+        if not supported then
+            local primary=indices[1]
+            block(i,(isCeiling(bp.parts[primary]) and "waiting for ceiling #" or "waiting for upper slab #")..primary)
+            issues[i].support=primary
+        end
     end
     local function opening(i,mount)
         if mount.reason then return mount.reason end
@@ -1300,10 +1358,10 @@ local function checkSupport(bp,plan,origin,physical,byGuid,matched,links,issues)
         if index and not host then return "waiting for wall #"..index end
         for _,wall in ipairs(walls) do
             if wall.lv and wall.lv~=tonumber(p.lv) then continue end
-            local fits,close=wallFit(wall.cf,wall.length,wall.height or tonumber(bp.storeyHeight) or 15,
-                box,mount.size,target)
+            local fits,close,separate=wallFit(wall.cf,wall.length,wall.height or tonumber(bp.storeyHeight) or 15,
+                box,mount.size,target,host and wall~=host and wall)
             if wall==host and not fits then return "wall no longer fits" end
-            if wall~=host and close then return "another wall overlaps this opening" end
+            if wall~=host and close and not separate then return "another wall overlaps this opening" end
         end
         local obj=links[i]
         if obj then
@@ -1363,7 +1421,10 @@ local function floorCoverage(p,goal,rows,claimed)
     local x,y,z=tonumber(p.size[1])*.5,tonumber(p.size[2]),tonumber(p.size[3])*.5
     local gaps,tiles={{-x,x,-z,z}},{}
     local function conflict() return nil,nil,"overlapping or shifted floor" end
+    local ceiling=isCeiling(p)
     for _,row in ipairs(rows) do
+        -- A floor and its finished underside can share an X/Z footprint.
+        if ceiling~=isCeiling(row) then continue end
         local s=row.size
         local offset=goal:PointToObjectSpace(row.cf.Position)
         if math.abs(offset.Y)>math.max(1,(s.Y+y)*.5) then continue end
@@ -1374,7 +1435,7 @@ local function floorCoverage(p,goal,rows,claimed)
         local dz=(right.Z*s.X+forward.Z*s.Z)*.5
         if math.abs(offset.X)>=x+dx-FLOOR_SEAM or math.abs(offset.Z)>=z+dz-FLOOR_SEAM then continue end
         -- Without a claim map the caller only needs an intersection test.
-        if not claimed or claimed[row.object] or not sameType(p,row) or
+        if not claimed or claimed[row.object] or not sameType(p,row) or (ceiling and not row.ceilingStorey) or
             (row.lv and row.lv~=tonumber(p.lv)) or math.abs(offset.Y)>POSITION_EPS or
             math.abs(s.Y-y)>SIZE_EPS or row.cf.UpVector.Y<.99999 or
             math.min(right.X,right.Z)*math.max(s.X,s.Z)>FLOOR_SEAM or
@@ -1558,7 +1619,7 @@ local function reconcile(bp,origin,physical,holds,plan)
             end
             continue
         end
-        if issue.kind=="unsupported" then continue end
+        if issue.kind=="unsupported" or (isCeiling(p) and (issue.tracked or issue.kind=="pending")) then continue end
         local tiles,gaps,reason=floorCoverage(p,expectedCf(p,origin),floors,claimed)
         if tiles then
             for _,tile in ipairs(tiles) do claimed[tile]=true end
@@ -1608,9 +1669,10 @@ local function placeOne(part,origin,storey,stagingCf,wall)
     elseif part.kind=="Floor" then
         local r=remote("PlaceFloor")
         if not r then return false,"PlaceFloor remote unavailable" end
-        r:FireServer(part.id or "32","Floors",cf,
-            tonumber(part.size and part.size[1]) or 4,
-            tonumber(part.size and part.size[3]) or 4,nil,nil,lv)
+        local ceiling=isCeiling(part)
+        if ceiling and not part.ceilingStorey then return false,"Unrecognized ceiling geometry" end
+        r:FireServer(ceiling and "40" or part.id or "32",ceiling and "Ceilings" or "Floors",cf,
+            tonumber(part.size[1]),tonumber(part.size[3]),nil,nil,ceiling and part.ceilingStorey or lv)
     elseif part.kind=="Item" then
         -- The editor uses PlaceWindow for both categories when snapped.
         -- Only forward explicit paint, never a sampled color from one handle.
@@ -1718,7 +1780,7 @@ local function syncFinishes()
     end
     local total,withoutGuid=0,0
     local function queue(field,p,index,obj,guid)
-        local key=p.kind.." "..field
+        local key=(isCeiling(p) and "Ceilings" or p.kind).." "..field
         if not lookup[key] then
             lookup[key]={field=field,key=key}
             groups[#groups+1]=lookup[key]
@@ -2063,19 +2125,22 @@ local function floorReport(bp,issues,verbose)
     for i,p in ipairs(bp.parts) do
         local lv=levelOf(p)
         local y=type(p.cf)=="table" and tonumber(p.cf[2])
-        local level=levels[lv] or {total=0,ok=0,items=0,shapes=0,rails=0,platforms=0,locked=false}
+        local level=levels[lv] or {total=0,ok=0,items=0,shapes=0,rails=0,platforms=0,ceilings=0,locked=false,categories={}}
         levels[lv]=level
         local issue=issues[i]
         if issue and issue.kind=="blocked" and issue.reason:find("locked",1,true) then level.locked=true end
         if isDeck(p) then
             level.total+=1
             if p.deck then level.platforms+=1 end
+            if isCeiling(p) then level.ceilings+=1 end
             if not issue then level.ok+=1 end
-            if verbose and not p.deck and y and math.abs(y-h*lv)>h*.5 then
+            if verbose and not isCeiling(p) and not p.deck and y and math.abs(y-h*lv)>h*.5 then
                 log("Slab #"..i.." has F"..(lv+1).." but local Y "..y..". Check the saved level.")
             end
         elseif p.kind=="Item" then
             level.items+=1
+            local category=tostring(p.category)
+            level.categories[category]=(level.categories[category] or 0)+1
             if p.category=="Shapes" then level.shapes+=1 end
             if p.category=="Railings" or p.category=="Fences" then level.rails+=1 end
         end
@@ -2086,8 +2151,15 @@ local function floorReport(bp,issues,verbose)
         if not level then continue end
         local label="F"..(lv+1)
         if verbose then
-            log(string.format("%s | %d/%d deck verified (%d slabs, %d platforms) | %d other items, %d shapes, %d rails%s",
-                label,level.ok,level.total,level.total-level.platforms,level.platforms,level.items,level.shapes,level.rails,level.locked and " | LOCKED" or ""))
+            log(string.format("%s | %d/%d deck verified (%d floors, %d ceilings, %d platforms) | %d other items, %d shapes, %d rails%s",
+                label,level.ok,level.total,level.total-level.platforms-level.ceilings,level.ceilings,level.platforms,
+                level.items,level.shapes,level.rails,level.locked and " | LOCKED" or ""))
+            if lv>0 and level.total==0 and level.items>0 then
+                local labels={}
+                for cat,n in pairs(level.categories) do table.insert(labels,cat.." "..n) end
+                table.sort(labels)
+                log(label.." items without a saved deck: "..table.concat(labels,", "))
+            end
         end
         if lv>0 and not note then
             if level.locked then note=label.." is locked. No repairs on that level."
@@ -2104,6 +2176,10 @@ end
 local function issueSummary(bp,issues,origin)
     local counts={off=0,missing=0,pending=0,ambiguous=0,unsupported=0,blocked=0,partial=0}
     local shown,structural=0,0
+    local waiting={}
+    for _,issue in pairs(issues) do
+        if issue.support then waiting[issue.support]=(waiting[issue.support] or 0)+1 end
+    end
     for i,p in ipairs(bp.parts) do
         local issue=issues[i]
         if issue then
@@ -2111,10 +2187,11 @@ local function issueSummary(bp,issues,origin)
             local priority=openingCategory(p.category) or isDeck(p) or p.kind=="Roof"
             if priority and structural<18 or not priority and shown<12 then
                 local desired=unpackCf(p.cf)
-                local description="#"..i.." "..tostring(p.kind=="Item" and p.category or p.kind)..
+                local description="#"..i.." "..tostring((p.kind=="Item" or isCeiling(p)) and p.category or p.kind)..
                     " "..tostring(p.id or p.style or "").." F"..(levelOf(p)+1)..
                     " "..issue.kind.." | target "..tostring(desired and desired.Position)
                 if issue.kind=="blocked" then description=description.." | "..issue.reason end
+                if waiting[i] then description=description.." | waiting on this piece: "..waiting[i] end
                 if isDeck(p) and validSize(p.size) then
                     description=description.." | size "..table.concat(p.size," x ")
                     if issue.gaps then description=description.." | "..#issue.gaps.." uncovered rectangles" end
@@ -2123,6 +2200,15 @@ local function issueSummary(bp,issues,origin)
                     local actual=origin:ToObjectSpace(observedCf(p,issue.row))
                     description=description..string.format(" | got %s | %s, %.3f studs, %.2f deg",
                         tostring(actual.Position),issue.reason,issue.distance,issue.angle)
+                    if isCeiling(p) then
+                        local size=issue.row.size
+                        description..=string.format(" | actual %.3f x %.3f x %.3f",size.X,size.Y,size.Z)
+                    elseif p.kind=="Item" and issue.reason=="position" and issue.angle<=ANGLE_EPS and
+                        math.abs(actual.Y-desired.Y)<.001 and
+                        math.abs(math.round(desired.X*4)/4-actual.X)<.001 and
+                        math.abs(math.round(desired.Z*4)/4-actual.Z)<.001 then
+                        description..=" | snapped to 0.25 grid"
+                    end
                 end
                 log(description)
                 if priority then structural+=1 else shown+=1 end
@@ -2148,6 +2234,9 @@ local function snapshot(bp,plot,origin,progress,plan)
     for key,record in pairs(progress.held) do
         local i=tonumber(key)
         local p=bp.parts[i]
+        -- A panel observed on the wrong storey must not be ordered again
+        -- while it still exists. Once cleared, normal coverage checks apply.
+        if p and isCeiling(p) and record.guid and not ids[record.guid] then continue end
         local spot=unpackCf(record.spot)
         holds[key]=record
         if not record.guid and p and spot then
@@ -2176,7 +2265,9 @@ local function snapshot(bp,plot,origin,progress,plan)
         end
     end)
     for i,issue in pairs(issues) do
-        local level=tonumber(bp.parts[i].lv)
+        local p=bp.parts[i]
+        local level=tonumber(p.lv)
+        if isCeiling(p) and locked[p.ceilingStorey] then level=p.ceilingStorey end
         if locked[level] then issues[i]={kind="blocked",reason="F"..(level+1).." locked"} end
     end
     local extras={}
@@ -2208,6 +2299,23 @@ local function checkSpots()
     if not profile then log("Moves off: "..reason) end
     if c.blocked>0 then detail.Text=c.blocked.." blocked. See COPY LOG for walls, slabs and levels." end
     if c.floorNote then detail.Text=c.floorNote end
+    -- Mark only uniquely located panel conflicts on the owned plot.
+    -- These outlines never alter, resize or remove any build object.
+    if sameDestination(own,origin) then
+        for i,issue in pairs(state.issues) do
+            if #panelMarks>=12 then break end
+            if isCeiling(bp.parts[i]) and issue.kind=="off" and issue.row.object:IsDescendantOf(own) then
+                local ok,mark=pcall(make,"Highlight",{Name="PlotStudioPanel"..i,Adornee=issue.row.object,
+                    FillColor=COLORS.red,FillTransparency=.7,OutlineColor=COLORS.red,
+                    OutlineTransparency=0,DepthMode=Enum.HighlightDepthMode.AlwaysOnTop},workspace)
+                if ok then table.insert(panelMarks,mark) end
+            end
+        end
+        if #panelMarks>0 then
+            marksExpire=os.clock()+30
+            detail.Text="Red outlines for 30s: "..#panelMarks.." ceiling conflicts. Review in build mode."
+        end
+    end
     if next(state.extras) then
         inform("A temporary item remains alongside a correct copy. Review the plot.",true)
         return state
@@ -2272,7 +2380,8 @@ local function deckTile(p,issue)
         estimate+=math.ceil(x/40)*math.ceil(z/40)
         if not tile then
             local sx,sz=span(x),span(z)
-            tile={kind="Floor",category="Floors",id=p.id,lv=p.lv,
+            tile={kind="Floor",category=isCeiling(p) and "Ceilings" or "Floors",id=p.id,lv=p.lv,
+                ceilingStorey=p.ceilingStorey,
                 size={sx,p.size[2],sz},
                 cf=packCf(cf*CFrame.new(gap[1]+sx*.5,0,gap[3]+sz*.5))}
         end
@@ -2336,6 +2445,61 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         stopped="Plot scan lost objects. Let the plot load before resuming"
         return false
     end
+    -- V4.4 lost all panel dimensions in PlaceItem. Send one sized
+    -- ceiling at a time. Verify a real result before trusting this route
+    -- for another panel or allowing a large panel to split into tiles.
+    local ceilingVerified=false
+    local function verifyCeiling(i,tile)
+        local before=state
+        local piece=tile or bp.parts[i]
+        local target=expectedCf(piece,origin)
+        local unexpected,arrival,arrivals=nil,nil,0
+        for _,delay in ipairs({.25,.45,.8,1.5}) do
+            task.wait(delay)
+            if not scan() then return false end
+            local pending=state.issues[i]
+            local verified=state.matched[i]
+            for _,row in ipairs(state.physical) do
+                if before.objects[row.object] or (row.kind~="Floor" and row.id~="40") then continue end
+                if not mismatch(piece,target,row) then
+                    if tile and pending and pending.kind=="partial" and table.find(pending.tiles,row.object) then
+                        verified=true
+                    end
+                else
+                    arrivals+=1
+                    arrival=row
+                    unexpected=string.format("%s %s at %s (%.3f x %.3f x %.3f)",
+                        row.category,tostring(row.id),tostring(origin:ToObjectSpace(row.cf).Position),
+                        row.size.X,row.size.Y,row.size.Z)
+                end
+            end
+            if verified then
+                ceilingVerified=true
+                log("Ceiling #"..i..(tile and " tile" or "").." verified on F"..(levelOf(piece)+1))
+                return true
+            end
+            if unexpected or (pending and pending.kind~="missing" and pending.kind~="partial") then break end
+        end
+        -- Only use the approved tile budget if a sized request has already
+        -- worked and this whole rectangle is still completely empty.
+        if ceilingVerified and not unexpected and not tile and tileBudget[i]
+            and state.issues[i] and state.issues[i].kind=="missing" then
+            log("Large ceiling #"..i.." did not arrive. Rechecking before smaller tiles.")
+            return true
+        end
+        if arrivals==1 and arrival.guid and state.ids[arrival.guid]==1 and isCeiling(arrival) and
+            not before.ids[arrival.guid] and (arrival.cf.Position-target.Position).Magnitude>2 then
+            local delta=target:PointToObjectSpace(arrival.cf.Position)
+            if math.abs(delta.X)<.2 and math.abs(delta.Z)<.2 then
+                hold(i,arrival.guid)
+                log("Holding ceiling #"..i.." while the displaced panel remains on the plot.")
+            end
+        end
+        log("Ceiling #"..i.." unconfirmed. "..(unexpected and "Observed "..unexpected or
+            "No matching panel appeared at the requested height and size."))
+        stopped="Paused at ceiling #"..i..". Check the panel and COPY LOG."
+        return false
+    end
     local function place(i,spot,tile)
         if not active() then return false end
         local key=tostring(i)
@@ -2352,19 +2516,24 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         progress.attempts[key]=(tonumber(progress.attempts[key]) or 0)+1
         if not ok or not sentOK then
             log("Placement #"..i.." failed: "..tostring(ok and reason or sentOK))
+            if isCeiling(bp.parts[i]) then stopped="Ceiling request failed. See COPY LOG." end
             return false
         end
         sent=sent+1
         if isDeck(bp.parts[i]) then
             local lv=levelOf(bp.parts[i])
             floorSends[lv]+=1
-            if floorSends[lv]<=3 then
-                local p=tile or bp.parts[i]
+            local p=tile or bp.parts[i]
+            if isCeiling(p) then
+                log(string.format("F%d PlaceFloor Ceilings 40 #%d | storey %d, local Y %.4f, %.2f x %.2f%s",
+                    lv+1,i,p.ceilingStorey,p.cf[2],p.size[1],p.size[3],tile and " tile" or ""))
+            elseif floorSends[lv]<=3 then
                 log(string.format("F%d %s #%d | storey %d, local Y %.3f, %.2f x %.2f%s",
                     lv+1,p.deck and "PlaceItem (deck)" or "PlaceFloor",i,lv,p.cf[2],tonumber(p.size[1]),tonumber(p.size[3]),tile and " tile" or ""))
             end
         end
         attempted[i]=true
+        if isCeiling(bp.parts[i]) then return verifyCeiling(i,tile) end
         return true
     end
     local function fromThisRun(row)
@@ -2444,7 +2613,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         local cf=unpackCf(p.cf)
         local _,_,overlap=floorCoverage(p,cf,requestedFloors)
         if overlap then return false end
-        requestedFloors[#requestedFloors+1]={cf=cf,size=Vector3.new(tonumber(p.size[1]),
+        requestedFloors[#requestedFloors+1]={cf=cf,id=p.id,category=p.category,size=Vector3.new(tonumber(p.size[1]),
             tonumber(p.size[2]),tonumber(p.size[3]))}
         return true
     end
@@ -2460,6 +2629,19 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                     not openingCategory(bp.parts[i].category) and not (profile and movable(bp.parts[i])))) then
                 targets[#targets+1]=i
             end
+        end
+        if phase.kind=="Floor" then
+            -- Start with a small missing ceiling. Leave all other requests
+            -- in their original order, including the custom shape platforms.
+            table.sort(targets,function(a,b)
+                local pa,pb=bp.parts[a],bp.parts[b]
+                if isCeiling(pa)~=isCeiling(pb) then return isCeiling(pa) end
+                if isCeiling(pa) then
+                    local aa,ab=pa.size[1]*pa.size[3],pb.size[1]*pb.size[3]
+                    if aa~=ab then return aa<ab end
+                end
+                return a<b
+            end)
         end
         local batch=phase.kind=="Floor" and 3 or openingCategory(bp.parts[phase[1]].category) and 1 or (pass==1 and 7 or 4)
         for first=1,#targets,batch do
@@ -2691,7 +2873,11 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         log("F"..(lv+1).." | "..row.saved.." saved deck pieces | "..floorSends[lv].." requests | "..row.verified.." verified")
     end
     log(sent.." placements sent including "..tileCount.." deck tiles, "..staged.." staged, "..moved.." moves verified.")
-    if stopped then inform(stopped,true);return end
+    if stopped then
+        detail.Text="Use CHECK SPOTS before continuing. See COPY LOG for the last request."
+        inform(stopped,true)
+        return
+    end
     if onlyLevel~=nil then
         local row=floors[onlyLevel]
         detail.Text=row.reason or (row.verified<row.saved and "Floor still incomplete. COPY LOG shows the requests and missing areas." or
@@ -2761,9 +2947,13 @@ local function paste(onlyLevel,request)
     if onlyLevel==nil then profile,reason=getProfile() end
     if request and checking~=request then return end
     local approved,n={},0
-    local tileBudget,tileTotal={},0
+    local tileBudget,tileTotal,ceilingJobs,ceilings={},0,{},0
     for i,issue in pairs(state.issues) do
         if onlyLevel~=nil and (not isDeck(bp.parts[i]) or levelOf(bp.parts[i])~=onlyLevel) then continue end
+        if isCeiling(bp.parts[i]) and (issue.kind=="missing" or issue.kind=="partial") then
+            ceilingJobs[i]=true
+            ceilings+=1
+        end
         local tile,estimate=deckTile(bp.parts[i],issue)
         if tile then
             tileBudget[i]=estimate
@@ -2784,20 +2974,27 @@ local function paste(onlyLevel,request)
         for i in pairs(armed.matched) do if not state.matched[i] then valid=false;break end end
         for i,guid in pairs(approved) do if armed.approved[i]~=guid then valid=false;break end end
         for i,limit in pairs(tileBudget) do if limit>(armed.tiles[i] or 0) then valid=false;break end end
+        for i in pairs(ceilingJobs) do if not armed.ceilingJobs[i] then valid=false;break end end
     end
     if not valid then
         disarm()
         showFloors(bp,state)
         armed={bp=bp,plot=own,origin=origin,overlap=overlap,approved=approved,
-            matched=state.matched,moves=profile~=nil,tiles=tileBudget,onlyLevel=onlyLevel}
+            matched=state.matched,moves=profile~=nil,tiles=tileBudget,onlyLevel=onlyLevel,ceilingJobs=ceilingJobs}
         local warning=(repeatPreview and "Plot changed. " or "")..(overlap and "Overlap risk. " or "")
+        local ceilingPreview
+        if ceilings>0 then
+            ceilingPreview="Ceilings: "..ceilings..". Testing one first. May cost currency."..
+                (tileTotal>0 and (" Up to "..tileTotal.." fallback tiles.") or "")
+            log(ceilingPreview)
+        end
         if onlyLevel~=nil then
             local button=floorButtons[onlyLevel]
             local name="F"..(onlyLevel+1)
             armed.label=button.Text
             button.Text=name.." FIX?"
             local row=floorRows[onlyLevel]
-            detail.Text=(row.saved-row.platforms).." slabs + "..row.platforms.." platform candidates. May cost currency."..
+            detail.Text=ceilingPreview or (row.saved-row.platforms).." slabs + "..row.platforms.." platform candidates. May cost currency."..
                 (tileTotal>0 and (" Up to "..tileTotal.." fallback tiles.") or "")
             inform(warning..own.Name.." | "..row.available..
                 " deck areas. Tap "..name.." again to repair.",overlap)
@@ -2819,6 +3016,7 @@ local function paste(onlyLevel,request)
             detail.Text="Up to "..tileTotal.." smaller deck tiles if needed. May cost currency. Moves: "..n
             log(detail.Text)
         end
+        if ceilingPreview then detail.Text=ceilingPreview.." Moves: "..n end
         inform(warning..own.Name.." | "..state.count.."/"..#bp.parts..
             " correct. Tap again to build.",overlap)
         return
@@ -2937,6 +3135,7 @@ refresh()
 task.spawn(function()
     while alive do
         task.wait(1.5)
+        if #panelMarks>0 and os.clock()>=marksExpire then clearMarks() end
         if alive and deletion and os.clock()>deletion.untilTime then
             disarm()
             detail.Text="No save was removed."

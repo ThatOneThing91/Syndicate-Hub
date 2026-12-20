@@ -76,6 +76,18 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_build44.luau")
         self.assertIn("Plot Studio build checks passed", log)
 
+    def test_logged_ceilings(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_ceilings45.luau")
+        self.assertIn("Plot Studio logged panels passed", log)
+
+    def test_panel_safety(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_panel_safety45.luau")
+        self.assertIn("Plot Studio panel safety passed", log)
+
+    def test_door45(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_door45.luau")
+        self.assertIn("Plot Studio door checks passed", log)
+
     def test_diagnostic_snapshot(self):
         self.run_luau("PlotStudio/PlotStudio_Diagnostic.lua", checks="""
             mock.item("101",CFrame.new(12,1,0),"chair001")

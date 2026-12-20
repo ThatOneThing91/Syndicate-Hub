@@ -1,6 +1,17 @@
-# Plot Studio 4.4
+# Plot Studio 4.5
 
 Select a saved base or copy a visible plot. **Check Spots** compares that blueprint with your own plot and makes no edits. Let your plot finish loading first. **Copy Log** lists sample differences in plot-local coordinates. A match requires a distinct object within 0.10 studs and 1° of the saved pose, with the expected dimensions and storey when available. Walls can swap ends, but both ends must line up.
+
+## Repair a missing upstairs ceiling or deck
+
+1. Open the existing save and run **Check Spots**. Version 4.5 reads the dimensions of thin `Ceilings 40` panels from older saves in memory. A new copy is unnecessary for these panels.
+2. Inspect any red outlines on your own plot. They mark up to 12 misplaced ceiling pieces for 30 seconds. **Copy Log** shows their expected and observed sizes, positions and the number of dependent pieces waiting. The script leaves conflicts in place. If a panel is wrong, correct it or move it clear in build mode, then run **Check Spots** again.
+3. Tap **F2** and then **F2 FIX?** to repair just the deck above the ground floor. Check the preview for possible charges. If placement pauses at a ceiling, inspect the result and **Copy Log** before retrying.
+4. Once the supports are verified, use **Paste / Repair** and confirm to finish the lights and other fixtures.
+
+The ceiling placement method is experimental. The script uses a sized `PlaceFloor` request with the original ceiling category, item ID, box center, width and depth. A new capture preserves the ceiling's source storey when consistent with the surface. For V4.4 saves, it infers the room immediately below the surface. The first missing ceiling must verify before the script proceeds with others. If a later large panel fails to appear, smaller ceiling tiles can fill the saved rectangle. A ceiling and a floor above it are checked separately.
+
+An item that lands on the nearest quarter-stud grid point can still miss its target. The checker keeps the original tolerance and labels those offsets in the log. If a door from an older save has an unclear wall link, close it on the original plot and recapture under a new name. The new capture checks the gap between parallel walls and the door before choosing a host.
 
 ## Saved bases
 
@@ -33,7 +44,7 @@ Horizontal floors can match by equivalent rectangular coverage, including a quar
 1. For an older copy with missing windows or an open ceiling, let the original plot load, close the doors if possible, then use **Copy Plot** and **Save Base** under a new name. Older saves still load, but they may lack nested openings and upper slabs. **Copy Log** shows the number of linked openings and floors captured at each level.
 2. Run **Check Spots** on your own plot. If the log reports a solid wall behind an existing door or window, move that misplaced item aside in build mode and check again. Leave the supporting wall in place. The checker looks for solid rectangular wall parts at the center of an opening. It cannot verify every mesh cutout or whether a door swings freely.
 3. Tap **Paste / Repair** once. The button shows **Checking...** while the script reads your plot. Check the destination and any overlap warning. Placing items can cost game currency.
-4. Tap the same button when it says **Confirm Repair** or **Confirm Overlap**. A new risk requires another preview. Unrelated objects loading between taps no longer reset the preview. Plot Studio scans between structural stages, attaches each snapped opening using its matched destination wall, and holds ceiling lamps that depend on a missing upper slab. It skips ambiguous openings and levels the game reports as locked.
+4. Tap the same button when it says **Confirm Repair** or **Confirm Overlap**. A new risk requires another preview. Unrelated objects loading between taps leave the preview intact. Plot Studio scans between structural stages, attaches each snapped opening using its matched destination wall, and holds ceiling lamps that depend on a missing upper slab. It skips ambiguous openings and levels the game reports as locked.
 5. Use **Stop** to interrupt the transfer. Select the same base and run **Check Spots** before resuming. The copier stores progress locally and never sells or bulldozes anything.
 6. Use **Sync Finishes** to apply colors and materials to matching pieces. It tests each kind of piece separately. **Copy Log** shows which changes were observed. A sampled finish represents the whole object. Separate wall faces and multicolor details may differ.
 
@@ -47,4 +58,4 @@ When enabled, repair can move a uniquely identified free-standing item. If direc
 
 ## Local tests
 
-With the Luau CLI on your path, run `python tests/test_plotstudio.py -v` from the repository root. Set `LUAU` to the executable path if needed. The tests simulate a five-level, 352-piece build, touch callbacks, deletion failures, rotated plots, grouped floors, storefront openings, delayed placement, moves and finishes. They do not contact a live game.
+With the Luau CLI on your path, run `python tests/test_plotstudio.py -v` from the repository root. Set `LUAU` to the executable path if needed. The tests simulate the eight reported ceiling rectangles, a five-level 352-piece build, touch callbacks, deletion failures, rotated plots, grouped floors, storefront openings, delayed placement, moves and finishes. They do not contact a live game.
