@@ -84,6 +84,11 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_panel_safety45.luau")
         self.assertIn("Plot Studio panel safety passed", log)
 
+    def test_panel_clearance(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_clearance46.luau")
+        self.assertIn("Plot Studio clearance checks passed", log)
+        self.assertIn("Plot Studio panel guards passed", log)
+
     def test_door45(self):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_door45.luau")
         self.assertIn("Plot Studio door checks passed", log)

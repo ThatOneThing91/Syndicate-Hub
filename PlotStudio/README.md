@@ -1,13 +1,15 @@
-# Plot Studio 4.5
+# Plot Studio 4.6
 
 Select a saved base or copy a visible plot. **Check Spots** compares that blueprint with your own plot and makes no edits. Let your plot finish loading first. **Copy Log** lists sample differences in plot-local coordinates. A match requires a distinct object within 0.10 studs and 1° of the saved pose, with the expected dimensions and storey when available. Walls can swap ends, but both ends must line up.
 
 ## Repair a missing upstairs ceiling or deck
 
-1. Open the existing save and run **Check Spots**. Version 4.5 reads the dimensions of thin `Ceilings 40` panels from older saves in memory. A new copy is unnecessary for these panels.
-2. Inspect any red outlines on your own plot. They mark up to 12 misplaced ceiling pieces for 30 seconds. **Copy Log** shows their expected and observed sizes, positions and the number of dependent pieces waiting. The script leaves conflicts in place. If a panel is wrong, correct it or move it clear in build mode, then run **Check Spots** again.
+1. Open the existing save and run **Check Spots**. Version 4.6 reads the dimensions of thin `Ceilings 40` panels from older saves in memory. A new copy is unnecessary for these panels.
+2. Inspect the outlines on your own plot. **Red** marks conflicts or an unexpected panel from a previous request. **Amber** marks existing objects with room for a separate ceiling. Leave the amber objects in place during repair. **Check Spots** outlines up to 12 objects for 30 seconds. **Copy Log** lists the blocker position, dimensions, vertical gap and how many pieces need the panel.
 3. Tap **F2** and then **F2 FIX?** to repair just the deck above the ground floor. Check the preview for possible charges. If placement pauses at a ceiling, inspect the result and **Copy Log** before retrying.
 4. Once the supports are verified, use **Paste / Repair** and confirm to finish the lights and other fixtures.
+
+When a thick object has the same ceiling ID as a thin saved panel, the checker projects its rotated dimensions onto the panel's vertical axis. More than 0.02 studs of clearance allows a separate panel. The existing object stays in place and does not count as deck support. A new request that produces another misplaced object pauses the build. Check the result before trying again.
 
 The ceiling placement method is experimental. The script uses a sized `PlaceFloor` request with the original ceiling category, item ID, box center, width and depth. A new capture preserves the ceiling's source storey when consistent with the surface. For V4.4 saves, it infers the room immediately below the surface. The first missing ceiling must verify before the script proceeds with others. If a later large panel fails to appear, smaller ceiling tiles can fill the saved rectangle. A ceiling and a floor above it are checked separately.
 

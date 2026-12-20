@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.5 | Storage Hunters
+  PLOT COPIER V4.6 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.5"
+local VERSION="4.6"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -1392,6 +1392,24 @@ end
 -- In a slab's own X/Z frame, subtract a rectangle without filling any
 -- area outside the original. Each remaining rectangle is an actual gap.
 local FLOOR_SEAM=.01
+-- A generic Ceilings item can have the same catalog ID and center X/Z as
+-- a thin panel. Project all three axes, including the width of a tilted
+-- object. A positive gap measures the air between the two nearest faces.
+local function panelGap(p,goal,row)
+    local normal=goal.UpVector
+    local box,size=row.cf,row.size
+    local half=(math.abs(normal:Dot(box.RightVector))*size.X+
+        math.abs(normal:Dot(box.UpVector))*size.Y+math.abs(normal:Dot(box.LookVector))*size.Z)*.5
+    return math.abs(normal:Dot(box.Position-goal.Position))-half-tonumber(p.size[2])*.5
+end
+local function separatePanel(p,goal,row)
+    if not isCeiling(p) or p.ceilingStorey==nil or not isCeiling(row) or
+        row.ceilingStorey~=nil or row.size.Y<=.15 or goal.UpVector.Y<.99999 then return end
+    local gap=panelGap(p,goal,row)
+    -- Keep a 0.02-stud clearance margin. An actual thin panel near its
+    -- target still needs review even when someone nudged it vertically.
+    if gap>.02 then return gap end
+end
 local function subtractFloor(gaps,x1,x2,z1,z2)
     local out,removed={},0
     local function add(a,b,c,d)
@@ -1416,35 +1434,44 @@ local function subtractFloor(gaps,x1,x2,z1,z2)
 end
 -- Rectangles with the same footprint can have swapped width/depth, or
 -- several smaller tiles. Only use whole, unclaimed, non-overlapping tiles.
-local function floorCoverage(p,goal,rows,claimed)
+local function floorCoverage(p,goal,rows,claimed,separated)
     if goal.UpVector.Y<.99999 then return end
     local x,y,z=tonumber(p.size[1])*.5,tonumber(p.size[2]),tonumber(p.size[3])*.5
     local gaps,tiles={{-x,x,-z,z}},{}
-    local function conflict() return nil,nil,"overlapping or shifted floor" end
+    local function conflict(row)
+        return nil,nil,isCeiling(p) and "ceiling overlap or shift" or "overlapping or shifted floor",row
+    end
     local ceiling=isCeiling(p)
     for _,row in ipairs(rows) do
         -- A floor and its finished underside can share an X/Z footprint.
         if ceiling~=isCeiling(row) then continue end
         local s=row.size
         local offset=goal:PointToObjectSpace(row.cf.Position)
-        if math.abs(offset.Y)>math.max(1,(s.Y+y)*.5) then continue end
-        if math.abs(offset.X)>x+s.X+s.Z or math.abs(offset.Z)>z+s.X+s.Z then continue end
+        if math.abs(offset.X)>x+s.X+s.Y+s.Z or math.abs(offset.Z)>z+s.X+s.Y+s.Z then continue end
         local right=goal:VectorToObjectSpace(row.cf.RightVector):Abs()
         local forward=goal:VectorToObjectSpace(row.cf.LookVector):Abs()
-        local dx=(right.X*s.X+forward.X*s.Z)*.5
-        local dz=(right.Z*s.X+forward.Z*s.Z)*.5
+        local up=goal:VectorToObjectSpace(row.cf.UpVector):Abs()
+        local dy=(right.Y*s.X+up.Y*s.Y+forward.Y*s.Z)*.5
+        if math.abs(offset.Y)>math.max(1,dy+y*.5) then continue end
+        local dx=(right.X*s.X+up.X*s.Y+forward.X*s.Z)*.5
+        local dz=(right.Z*s.X+up.Z*s.Y+forward.Z*s.Z)*.5
         if math.abs(offset.X)>=x+dx-FLOOR_SEAM or math.abs(offset.Z)>=z+dz-FLOOR_SEAM then continue end
+        local gap=separatePanel(p,goal,row)
+        if gap then
+            if separated and row.object then separated[row.object]={row=row,gap=gap} end
+            continue
+        end
         -- Without a claim map the caller only needs an intersection test.
         if not claimed or claimed[row.object] or not sameType(p,row) or (ceiling and not row.ceilingStorey) or
             (row.lv and row.lv~=tonumber(p.lv)) or math.abs(offset.Y)>POSITION_EPS or
             math.abs(s.Y-y)>SIZE_EPS or row.cf.UpVector.Y<.99999 or
             math.min(right.X,right.Z)*math.max(s.X,s.Z)>FLOOR_SEAM or
             math.abs(offset.X)+dx>x+FLOOR_SEAM or math.abs(offset.Z)+dz>z+FLOOR_SEAM then
-            return conflict()
+            return conflict(row)
         end
         local remaining,removed=subtractFloor(gaps,offset.X-dx,offset.X+dx,offset.Z-dz,offset.Z+dz)
         if removed<=0 or 4*dx*dz-removed>FLOOR_SEAM*(s.X+s.Z) or #remaining>128 then
-            return conflict()
+            return conflict(row)
         end
         tiles[#tiles+1]=row.object
         gaps=remaining
@@ -1498,7 +1525,7 @@ local function reconcile(bp,origin,physical,holds,plan)
                                 (p.legacyBounds and (desired.Position-real.cf.Position).Magnitude<=POSITION_EPS) then
                                 if not mismatch(p,desired,real) then
                                     edges[#edges+1]={index=j,distance=distance}
-                                else
+                                elseif not separatePanel(p,desired,real) then
                                     neighbors[#neighbors+1]=j
                                 end
                             end
@@ -1596,7 +1623,7 @@ local function reconcile(bp,origin,physical,holds,plan)
             end
         end
     end
-    local floors,claimed,composite,unassigned={},{},{},{}
+    local floors,claimed,composite,unassigned,separated={},{},{},{},{}
     for j,row in ipairs(physical) do
         if row.kind=="Floor" then
             floors[#floors+1]=row
@@ -1610,17 +1637,17 @@ local function reconcile(bp,origin,physical,holds,plan)
             -- A delayed full slab and its fallback tile can coexist. Exclude
             -- the tile from paint and do not call that an exact success.
             if #unassigned>0 then
-                local _,_,overlap=floorCoverage(p,expectedCf(p,origin),unassigned)
+                local _,_,overlap,blocker=floorCoverage(p,expectedCf(p,origin),unassigned,nil,separated)
                 if overlap then
                     matched[i],links[i]=nil,nil
                     count-=1
-                    issues[i]={kind="blocked",reason="extra floor overlaps this slab"}
+                    issues[i]={kind="blocked",reason=isCeiling(p) and "extra ceiling overlaps panel" or "extra floor overlaps this slab",blocker=blocker}
                 end
             end
             continue
         end
         if issue.kind=="unsupported" or (isCeiling(p) and (issue.tracked or issue.kind=="pending")) then continue end
-        local tiles,gaps,reason=floorCoverage(p,expectedCf(p,origin),floors,claimed)
+        local tiles,gaps,reason,blocker=floorCoverage(p,expectedCf(p,origin),floors,claimed,separated)
         if tiles then
             for _,tile in ipairs(tiles) do claimed[tile]=true end
             if #gaps==0 then
@@ -1630,12 +1657,13 @@ local function reconcile(bp,origin,physical,holds,plan)
             else
                 issues[i]={kind="partial",gaps=gaps,tiles=tiles}
             end
-        elseif reason and issue.kind=="missing" then
-            issues[i]={kind="blocked",reason=reason}
+        elseif reason then
+            if issue.kind=="missing" then issue.kind="blocked";issue.reason=reason end
+            issue.blocker=blocker
         end
     end
     count-=checkSupport(bp,plan or supportPlan(bp),origin,physical,byGuid,matched,links,issues)
-    return matched,count,links,issues,composite
+    return matched,count,links,issues,composite,separated
 end
 local function remote(name)
     local e=RS:FindFirstChild("Events")
@@ -2173,7 +2201,13 @@ local function floorReport(bp,issues,verbose)
     if verbose and note then log(note) end
     return note
 end
-local function issueSummary(bp,issues,origin)
+local function panelInfo(row,origin,gap)
+    local pos=origin:ToObjectSpace(row.cf).Position
+    local s=row.size
+    return string.format("%s %s at (%.3f, %.3f, %.3f) | size %.3f x %.3f x %.3f | vertical gap %.4f",
+        row.category,tostring(row.id),pos.X,pos.Y,pos.Z,s.X,s.Y,s.Z,gap)
+end
+local function issueSummary(bp,issues,origin,separated)
     local counts={off=0,missing=0,pending=0,ambiguous=0,unsupported=0,blocked=0,partial=0}
     local shown,structural=0,0
     local waiting={}
@@ -2210,15 +2244,37 @@ local function issueSummary(bp,issues,origin)
                         description..=" | snapped to 0.25 grid"
                     end
                 end
+                if isCeiling(p) and issue.blocker and desired then
+                    local blocker=issue.blocker
+                    description..=" | blocker "..panelInfo(blocker,origin,panelGap(p,origin*desired,blocker))
+                end
                 log(description)
                 if priority then structural+=1 else shown+=1 end
             end
         end
     end
+    counts.separate=0
+    for _,entry in pairs(separated or {}) do
+        counts.separate+=1
+        if counts.separate<=12 then log("Separate layer | "..panelInfo(entry.row,origin,entry.gap)) end
+    end
     counts.floorNote=floorReport(bp,issues,true)
     log(string.format("Spots: %d off, %d missing, %d partial, %d blocked, %d ambiguous, %d pending, %d unsupported",
         counts.off,counts.missing,counts.partial,counts.blocked,counts.ambiguous,counts.pending,counts.unsupported))
     return counts
+end
+-- Some builds do not expose a unique ID. Count only the matching
+-- objects at the observed point so a pre-existing object there does not
+-- indefinitely hold a repair after a failed arrival has been cleared.
+local function panelCount(physical,spot)
+    local n,last=0,nil
+    for _,row in ipairs(physical) do
+        if isCeiling(row) and (spot.Position-row.cf.Position).Magnitude<=.02 then
+            n+=1
+            last=row
+        end
+    end
+    return n,last
 end
 local function snapshot(bp,plot,origin,progress,plan)
     plan=plan or supportPlan(bp)
@@ -2234,10 +2290,15 @@ local function snapshot(bp,plot,origin,progress,plan)
     for key,record in pairs(progress.held) do
         local i=tonumber(key)
         local p=bp.parts[i]
-        -- A panel observed on the wrong storey must not be ordered again
-        -- while it still exists. Once cleared, normal coverage checks apply.
+        -- Track a bad arrival even when a pre-existing object at that
+        -- height would have had enough clearance for a separate panel.
         if p and isCeiling(p) and record.guid and not ids[record.guid] then continue end
         local spot=unpackCf(record.spot)
+        if p and isCeiling(p) and spot and not record.guid then
+            local n,row=panelCount(physical,origin*spot)
+            if n>(tonumber(record.prior) or 0) then holds[key]={panel=row} end
+            continue
+        end
         holds[key]=record
         if not record.guid and p and spot then
             spot=origin*spot
@@ -2256,7 +2317,7 @@ local function snapshot(bp,plot,origin,progress,plan)
             elseif nearby==0 then empty[i]=true end
         end
     end
-    local matched,count,links,issues=reconcile(bp,origin,physical,holds,plan)
+    local matched,count,links,issues,_,separated=reconcile(bp,origin,physical,holds,plan)
     local locked={}
     pcall(function()
         local cfg=require(RS.Modules.PlotConfig)
@@ -2267,6 +2328,13 @@ local function snapshot(bp,plot,origin,progress,plan)
     for i,issue in pairs(issues) do
         local p=bp.parts[i]
         local level=tonumber(p.lv)
+        local hold=holds[tostring(i)]
+        if hold and hold.panel then
+            issues[i]={kind="blocked",reason="unexpected ceiling from prior request",blocker=hold.panel}
+            separated[hold.panel.object]=nil
+        elseif issue.tracked and issue.row then
+            separated[issue.row.object]=nil
+        end
         if isCeiling(p) and locked[p.ceilingStorey] then level=p.ceilingStorey end
         if locked[level] then issues[i]={kind="blocked",reason="F"..(level+1).." locked"} end
     end
@@ -2277,7 +2345,7 @@ local function snapshot(bp,plot,origin,progress,plan)
             links[i]:GetAttribute("GUID")~=record.guid then extras[i]=true end
     end
     return {physical=physical,matched=matched,count=count,links=links,issues=issues,
-        ids=ids,objects=objects,empty=empty,extras=extras,plan=plan}
+        ids=ids,objects=objects,empty=empty,extras=extras,plan=plan,separated=separated}
 end
 local function checkSpots()
     if busy then inform("Stop the active transfer first",true);return end
@@ -2291,7 +2359,7 @@ local function checkSpots()
     local state=snapshot(bp,own,origin,progress)
     showFloors(bp,state)
     log("CHECK SPOTS | "..own.Name.." | "..tostring(bp.name).." | plot-local coordinates")
-    local c=issueSummary(bp,state.issues,origin)
+    local c=issueSummary(bp,state.issues,origin,state.separated)
     local profile,reason=getProfile()
     local held=c.ambiguous+c.pending+c.unsupported+c.blocked+c.partial
     detail.Text=profile and "Move sample verified. See COPY LOG for details." or
@@ -2299,21 +2367,30 @@ local function checkSpots()
     if not profile then log("Moves off: "..reason) end
     if c.blocked>0 then detail.Text=c.blocked.." blocked. See COPY LOG for walls, slabs and levels." end
     if c.floorNote then detail.Text=c.floorNote end
-    -- Mark only uniquely located panel conflicts on the owned plot.
-    -- These outlines never alter, resize or remove any build object.
+    -- Deduplicate shared blockers. Intersections take priority over
+    -- separate objects when one object spans multiple panel footprints.
     if sameDestination(own,origin) then
+        local marked={}
+        local function mark(row,color)
+            if not row or marked[row.object] or #panelMarks>=12 or not row.object:IsDescendantOf(own) then return end
+            local ok,highlight=pcall(make,"Highlight",{Name="PlotStudioPanel"..(#panelMarks+1),Adornee=row.object,
+                FillColor=color,FillTransparency=.7,OutlineColor=color,
+                OutlineTransparency=0,DepthMode=Enum.HighlightDepthMode.AlwaysOnTop},workspace)
+            if ok then marked[row.object]=true;table.insert(panelMarks,highlight) end
+        end
         for i,issue in pairs(state.issues) do
-            if #panelMarks>=12 then break end
-            if isCeiling(bp.parts[i]) and issue.kind=="off" and issue.row.object:IsDescendantOf(own) then
-                local ok,mark=pcall(make,"Highlight",{Name="PlotStudioPanel"..i,Adornee=issue.row.object,
-                    FillColor=COLORS.red,FillTransparency=.7,OutlineColor=COLORS.red,
-                    OutlineTransparency=0,DepthMode=Enum.HighlightDepthMode.AlwaysOnTop},workspace)
-                if ok then table.insert(panelMarks,mark) end
+            if isCeiling(bp.parts[i]) then
+                mark(issue.blocker,COLORS.red)
+                if issue.kind=="off" then mark(issue.row,COLORS.red) end
             end
         end
+        local red=#panelMarks
+        local amber=Color3.fromRGB(255,192,70)
+        for _,entry in pairs(state.separated) do mark(entry.row,amber) end
         if #panelMarks>0 then
             marksExpire=os.clock()+30
-            detail.Text="Red outlines for 30s: "..#panelMarks.." ceiling conflicts. Review in build mode."
+            detail.Text=string.format("Red: %d conflicts | Amber: %d clear of the deck | Outlines last 30s",
+                red,#panelMarks-red)
         end
     end
     if next(state.extras) then
@@ -2412,10 +2489,10 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         end
         writeProgress(progress,path,remaining)
     end
-    local function hold(i,guid,spot)
+    local function hold(i,guid,spot,prior)
         local p=bp.parts[i]
         progress.held[tostring(i)]={id=p.id,category=p.category,lv=p.lv,cf=p.cf,
-            guid=guid,spot=spot and packCf(origin:ToObjectSpace(spot)) or nil}
+            guid=guid,spot=spot and packCf(origin:ToObjectSpace(spot)) or nil,prior=prior}
         checkpoint()
     end
     local function complete(nextState)
@@ -2487,12 +2564,18 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             log("Large ceiling #"..i.." did not arrive. Rechecking before smaller tiles.")
             return true
         end
-        if arrivals==1 and arrival.guid and state.ids[arrival.guid]==1 and isCeiling(arrival) and
-            not before.ids[arrival.guid] and (arrival.cf.Position-target.Position).Magnitude>2 then
+        if arrivals==1 and isCeiling(arrival) then
             local delta=target:PointToObjectSpace(arrival.cf.Position)
-            if math.abs(delta.X)<.2 and math.abs(delta.Z)<.2 then
-                hold(i,arrival.guid)
+            if math.abs(delta.X)<=tonumber(piece.size[1])*.5+.2 and
+                math.abs(delta.Z)<=tonumber(piece.size[3])*.5+.2 then
+                if arrival.guid and state.ids[arrival.guid]==1 and not before.ids[arrival.guid] then
+                    hold(i,arrival.guid)
+                else
+                    local prior=panelCount(before.physical,arrival.cf)
+                    hold(i,nil,arrival.cf,prior)
+                end
                 log("Holding ceiling #"..i.." while the displaced panel remains on the plot.")
+                if not scan() then return false end
             end
         end
         log("Ceiling #"..i.." unconfirmed. "..(unexpected and "Observed "..unexpected or
@@ -2865,7 +2948,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     end
     if active() then task.wait(.45);scan() end
     checkpoint()
-    local review=issueSummary(bp,state.issues,origin)
+    local review=issueSummary(bp,state.issues,origin,state.separated)
     if not alive then return end
     local floors=showFloors(bp,state)
     for lv=0,4 do
@@ -2882,6 +2965,9 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         local row=floors[onlyLevel]
         detail.Text=row.reason or (row.verified<row.saved and "Floor still incomplete. COPY LOG shows the requests and missing areas." or
             "Tap another floor to check it, or PASTE / REPAIR for the full build.")
+        if review.separate>0 and row.verified==row.saved then
+            detail.Text="Deck verified. CHECK SPOTS marks separate objects in amber for review."
+        end
         inform((cancel and "STOPPED | " or "").."F"..(onlyLevel+1).." | "..row.verified.."/"..row.saved..
             " deck pieces verified | "..floorSends[onlyLevel].." requests",cancel or row.verified<row.saved)
         return
@@ -2890,6 +2976,9 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     local title=cancel and "STOPPED" or (state.count==total and "VERIFIED" or "INCOMPLETE")
     detail.Text=review.blocked>0 and (review.blocked.." blocked. See COPY LOG for reasons.") or
         "Use SYNC FINISHES to check paint and materials on matched pieces."
+    if review.separate>0 then
+        detail.Text=review.separate.." separate ceiling objects remain. CHECK SPOTS marks them in amber."
+    end
     if review.floorNote then
         detail.Text=review.floorNote
         if title=="VERIFIED" then
@@ -2925,7 +3014,7 @@ local function paste(onlyLevel,request)
                 inform(prefix..row.saved.." deck pieces already verified. Nothing ordered.")
             else
                 detail.Text="See COPY LOG for floor dimensions and blockers."
-                issueSummary(bp,state.issues,origin)
+                issueSummary(bp,state.issues,origin,state.separated)
                 inform(prefix..(row.reason or "Check blocked slabs")..". Nothing ordered.",true)
             end
             return
@@ -2940,6 +3029,10 @@ local function paste(onlyLevel,request)
         disarm()
         local note=floorReport(bp,state.issues,false)
         if note then inform(note,true);return end
+        if next(state.separated) then
+            inform("Saved spots match. CHECK SPOTS shows separate ceiling objects in amber.")
+            return
+        end
         inform("All "..state.count.." spots match. No changes needed.")
         return
     end
@@ -3116,7 +3209,10 @@ action(3,2,"STOP",function()
     elseif preview then
         refresh()
         inform("Preview cancelled. No changes made.")
-    else inform("Nothing is currently pasting") end
+    elseif status.Text:sub(1,6)~="Idle |" then
+        -- Keep the last result visible and avoid burying the panel log.
+        status.Text="Idle | "..status.Text
+    end
 end)
 local extraY=buttonY+81
 btn(win,"SYNC FINISHES",14,extraY+1,bw,25,syncFinishes,true)
