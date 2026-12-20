@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.2 | Storage Hunters
+  PLOT COPIER V4.3 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.2"
+local VERSION="4.3"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -38,7 +38,12 @@ local selectedPlot=nil
 local selectedBase=nil
 local library={}
 local armed,pasteButton
+local floorButtons={}
 local function disarm()
+    if armed and armed.onlyLevel~=nil then
+        local button=floorButtons[armed.onlyLevel]
+        if button then button.Text=armed.label end
+    end
     armed=nil
     if pasteButton then pasteButton.Text="PASTE / REPAIR" end
 end
@@ -346,6 +351,41 @@ local function floorCategory(category,id)
         (category=="Structures" or category=="Structural" or
         category=="Ceilings" or category=="Furniture"))
 end
+-- Storey is zero-based. A stale zero tag on a genuinely elevated slab
+-- must not send every floor to ground. Only infer from a thin, horizontal
+-- slab near a storey plane; keep an intentional off-plane slab's own tag.
+local function slabPlane(cf,thickness,base,h)
+    if not cf or not thickness or thickness<=0 or thickness>2 or cf.UpVector.Y<.9999 then return end
+    local y=cf.Y-base
+    local lv=math.round(y/h)
+    if lv>=0 and lv<=4 and math.abs(y-lv*h)<=thickness*.5+.25 then return math.abs(lv) end
+end
+local function levelOf(p)
+    return math.clamp(math.floor(tonumber(p.lv) or 0),0,4)
+end
+local function normalizeSlabs(bp)
+    local h=tonumber(bp.storeyHeight)
+    if not h or h<6 or h>30 then h=getStoreyHeight() end
+    bp.storeyHeight=h
+    local n=0
+    for _,p in ipairs(bp.parts) do
+        if p.kind~="Floor" or type(p.size)~="table" then continue end
+        local cf=unpackCf(p.cf)
+        local plane=slabPlane(cf,tonumber(p.size[2]),0,h)
+        local tag=tonumber(p.lv)
+        if plane==0 and tag and tag>=1 and tag<=4 and tag%1==0 and not bp.plotRelativeFloors then
+            -- A legacy storey-local slab has a base-relative height plus a
+            -- positive level. Convert it once, never offset a live object.
+            p.cf=packCf(cf+Vector3.new(0,h*tag,0))
+            n+=1
+        elseif plane and plane~=tag then
+            p.lv=plane
+            n+=1
+        end
+    end
+    bp.plotRelativeFloors=true
+    if n>0 then log("Resolved "..n.." saved floor heights across five levels.") end
+end
 local function normalizeBlueprint(bp)
     -- V3.3 incorrectly classified item "114" in category Shelves as a Floor.
     -- The old JSON remains intact on disk. Migrate it after each load.
@@ -380,6 +420,7 @@ local function normalizeBlueprint(bp)
             piece.style=tostring(piece.id):match("^Roof_(.+)")
         end
     end
+    normalizeSlabs(bp)
     return changed
 end
 local function getBPfromText(source)
@@ -491,37 +532,59 @@ local ROOTS={"Structures","Floors","Furniture","Shapes","Decorations","Roofs",
     "Structural","Lights","Tables","Chairs","Kitchen","Railings","Fences"}
 local function scene(plot,includeIgnored)
     local result,ignored={},0
-    for _,rootName in ipairs(ROOTS) do
-        local root=plot:FindFirstChild(rootName)
+    local frame,h=plotFrame(plot),getStoreyHeight()
+    local roots=table.clone(ROOTS)
+    local configured
+    pcall(function()
+        local cfg=require(RS.Modules.PlotConfig)
+        configured=cfg.CategoryToFolder and cfg.CategoryToFolder.Floors
+    end)
+    for _,child in ipairs(plot:GetChildren()) do
+        local key=child.Name:lower():gsub("[ _%-]","")
+        if key~="base" and not table.find(roots,child.Name) and
+            (child.Name==configured or key=="storeys" or key=="stories" or key=="levels" or
+            key:match("^level%d+$") or key:match("^storey%d+$") or key:match("^floor%d+$")) then
+            roots[#roots+1]=child.Name
+        end
+    end
+    for k,name in ipairs(roots) do
+        local root=plot:FindFirstChild(name)
         if root then
+            local rootName=k>#ROOTS and (name==configured and "Floors" or "Structures") or name
             -- A storey or group may itself be a Model. Don't let its aggregate
             -- bounds swallow individual slabs, or turn a floor's trim into slabs.
-            local containers={}
+            local containers,slabParents={},{}
             if rootName=="Floors" or rootName=="Roofs" or rootName=="Rooves" or
-                rootName=="Structures" or rootName=="Structural" or rootName=="Ceilings" then
+                rootName=="Structures" or rootName=="Structural" or rootName=="Ceilings" or rootName=="Walls" then
                 for _,child in ipairs(root:GetDescendants()) do
                     if (child:IsA("Model") or child:IsA("BasePart")) and
                         (child:GetAttribute("ItemId") or child:GetAttribute("WallCFrame") or
-                        child:GetAttribute("RoofStyle") or child:GetAttribute("Category")=="Floors") then
+                        child:GetAttribute("RoofStyle") or child:GetAttribute("Category")=="Floors" or
+                        child:GetAttribute("ItemCategory")=="Floors") then
+                        local slab=child:GetAttribute("GUID") and
+                            floorCategory(buildCategory(child,rootName),child:GetAttribute("ItemId"))
                         local parent=child.Parent
-                        while parent and parent~=root and not containers[parent] do
+                        while parent and parent~=root and (not containers[parent] or (slab and not slabParents[parent])) do
                             containers[parent]=true
+                            if slab then slabParents[parent]=true end
                             parent=parent.Parent
                         end
                     end
                 end
             end
-            local function visit(m,inside)
+            local function visit(m,inside,folder)
                 local isModel=m:IsA("Model")
                 local isPart=m:IsA("BasePart")
-                if (isModel or isPart) and (not inside or inside=="Wall") then
+                if not isModel and not isPart and m.Name=="Floors" then folder="Floors" end
+                if isModel or isPart then
                     local wallCf=m:GetAttribute("WallCFrame")
                     local wallLen=m:GetAttribute("WallLength")
                     local id=m:GetAttribute("ItemId")
-                    local cat=buildCategory(m,rootName)
-                    local kind=classify(rootName,cat,id,m.Name,
+                    local cat=buildCategory(m,folder)
+                    local kind=classify(folder,cat,id,m.Name,
                         wallCf,wallLen,m:GetAttribute("RoofStyle"))
-                    if inside and not openingCategory(cat) then kind=nil end
+                    if inside and not (inside=="Wall" and openingCategory(cat)) and
+                        not (kind=="Floor" and m:GetAttribute("GUID") and floorCategory(cat,id)) then kind=nil end
                     if containers[m] and not id and not wallCf and not m:GetAttribute("RoofStyle") then kind=nil end
                     if kind then
                         local ok,box,size=pcall(function()
@@ -536,11 +599,15 @@ local function scene(plot,includeIgnored)
                             end
                             local guid=m:GetAttribute("GUID")
                             if guid~=nil and tostring(guid)=="" then guid=nil end
+                            local lv=tonumber(m:GetAttribute("Storey"))
+                            if kind=="Floor" and frame then
+                                lv=slabPlane(cf,size.Y,frame.Y,h) or lv
+                            end
                             result[#result+1]={object=m,kind=kind,
                                 id=id~=nil and tostring(id) or nil,
                                 category=cat,cf=cf,boundsCf=box,
                                 size=size,length=wallLen,height=tonumber(m:GetAttribute("WallHeight")),
-                                lv=tonumber(m:GetAttribute("Storey")),
+                                lv=lv,
                                 style=m:GetAttribute("RoofStyle") or tostring(id):match("^Roof_(.+)") or
                                     (kind=="Roof" and "Hip" or nil),
                                 guid=guid and tostring(guid) or nil,
@@ -549,11 +616,11 @@ local function scene(plot,includeIgnored)
                         else ignored=ignored+1 end
                     elseif not inside and not containers[m] then ignored=ignored+1 end
                 end
-                if inside=="Wall" or (not inside and not isPart) then
-                    for _,child in ipairs(m:GetChildren()) do visit(child,inside) end
+                if inside=="Wall" or (not inside and not isPart) or (inside~="Floor" and slabParents[m]) then
+                    for _,child in ipairs(m:GetChildren()) do visit(child,inside,folder) end
                 end
             end
-            for _,child in ipairs(root:GetChildren()) do visit(child,nil) end
+            for _,child in ipairs(root:GetChildren()) do visit(child,nil,rootName) end
         end
     end
     if includeIgnored then return result,ignored end
@@ -679,7 +746,7 @@ end
 local function capture(plot)
     local origin=plotFrame(plot)
     if not origin then return nil,"Could not read this plot's origin" end
-    local bp={format="plotcopier-1",version=1,
+    local bp={format="plotcopier-1",version=1,plotRelativeFloors=true,
         name=plot.Name.."_"..os.date("%Y%m%d_%H%M"),
         creator=(function()
             local owner,raw=ownerInfo(plot)
@@ -734,7 +801,7 @@ local function capture(plot)
     table.sort(summary)
     log("Source categories: "..table.concat(summary,", "))
     for level=0,4 do
-        if slabs[level] then log("Level "..level..": captured "..slabs[level].." floor slabs.") end
+        if slabs[level] then log("F"..(level+1).." | captured "..slabs[level].." floor slabs.") end
     end
     log("Appearance recorded for "..colored.."/"..#bp.parts.." objects.")
     for _,child in ipairs(plot:GetChildren()) do
@@ -770,6 +837,35 @@ local function stat(bp)
         if canPlace(p) then supported=supported+1 end
     end
     return counts,supported
+end
+-- F1 through F5 are human-facing labels. Only the placement calls use 0..4.
+local function showFloors(bp,state,activeLevel)
+    local rows={}
+    for lv=0,4 do rows[lv]={saved=0,verified=0,available=0} end
+    for i,p in ipairs(bp and bp.parts or {}) do
+        if p.kind~="Floor" then continue end
+        local row=rows[levelOf(p)]
+        row.saved+=1
+        if state then
+            local issue=state.issues[i]
+            if state.matched[i] then row.verified+=1
+            elseif issue and (issue.kind=="missing" or issue.kind=="partial") then row.available+=1
+            elseif issue then row.reason=issue.reason or issue.kind end
+        end
+    end
+    for lv,row in pairs(rows) do
+        local button=floorButtons[lv]
+        if not button or (armed and armed.onlyLevel==lv) then continue end
+        local label="F"..(lv+1).."  "
+        if row.saved==0 then label=label.."—"
+        elseif state then label=label..row.verified.."/"..row.saved
+        else label=label..row.saved end
+        button.Text=label
+        button.BackgroundColor3=activeLevel==lv and COLORS.purple or COLORS.raised
+        button.TextColor3=activeLevel==lv and COLORS.bg or row.saved==0 and COLORS.dim or
+            not state and COLORS.ink or row.verified==row.saved and COLORS.green or COLORS.red
+    end
+    return rows
 end
 local panelW=math.floor((W-44)/2)
 local panelY=91
@@ -865,6 +961,7 @@ refresh=function()
         end
         refresh()
     end)
+    showFloors(current)
     if current then
         local counts,supported=stat(current)
         detail.Text=string.format("%d saved parts  |  %d supported for paste  |  W:%d F:%d I:%d R:%d",
@@ -1394,7 +1491,7 @@ local function placeOne(part,origin,storey,stagingCf,wall)
         r:FireServer(part.id,"Walls",a,b,length,
             math.atan2(-d.Z,d.X),refY,nil,nil,nil,lv)
     elseif part.kind=="Floor" then
-        local r=remote("Floor")
+        local r=remote("PlaceFloor")
         if not r then return false,"PlaceFloor remote unavailable" end
         r:FireServer(part.id or "32","Floors",cf,
             tonumber(part.size and part.size[1]) or 4,
@@ -1861,7 +1958,7 @@ local function floorReport(bp,issues,verbose)
             level.total+=1
             if not issue then level.ok+=1 end
             if verbose and y and math.abs(y-h*lv)>h*.5 then
-                log("Slab #"..i.." has level "..lv.." but local Y "..y..". Check the saved level.")
+                log("Slab #"..i.." has F"..(lv+1).." but local Y "..y..". Check the saved level.")
             end
         elseif p.kind=="Item" then
             level.items+=1
@@ -1873,7 +1970,7 @@ local function floorReport(bp,issues,verbose)
     for lv=0,4 do
         local level=levels[lv]
         if not level then continue end
-        local label="Level "..lv
+        local label="F"..(lv+1)
         if verbose then
             log(string.format("%s | %d/%d floor slabs verified | %d items, %d shapes, %d railing/fence items%s",
                 label,level.ok,level.total,level.items,level.shapes,level.rails,level.locked and " | LOCKED" or ""))
@@ -1901,7 +1998,7 @@ local function issueSummary(bp,issues,origin)
             if priority and structural<18 or not priority and shown<12 then
                 local desired=unpackCf(p.cf)
                 local description="#"..i.." "..tostring(p.kind=="Item" and p.category or p.kind)..
-                    " "..tostring(p.id or p.style or "").." level "..tostring(p.lv or 0)..
+                    " "..tostring(p.id or p.style or "").." F"..(levelOf(p)+1)..
                     " "..issue.kind.." | target "..tostring(desired and desired.Position)
                 if issue.kind=="blocked" then description=description.." | "..issue.reason end
                 if p.kind=="Floor" and validSize(p.size) then
@@ -1966,7 +2063,7 @@ local function snapshot(bp,plot,origin,progress,plan)
     end)
     for i,issue in pairs(issues) do
         local level=tonumber(bp.parts[i].lv)
-        if locked[level] then issues[i]={kind="blocked",reason="storey "..level.." locked"} end
+        if locked[level] then issues[i]={kind="blocked",reason="F"..(level+1).." locked"} end
     end
     local extras={}
     for key,record in pairs(holds) do
@@ -1987,6 +2084,7 @@ local function checkSpots()
     if not origin then inform("Your owned plot is unavailable",true);return end
     local progress=readProgress(bp,own)
     local state=snapshot(bp,own,origin,progress)
+    showFloors(bp,state)
     log("CHECK SPOTS | "..own.Name.." | "..tostring(bp.name).." | plot-local coordinates")
     local c=issueSummary(bp,state.issues,origin)
     local profile,reason=getProfile()
@@ -2010,7 +2108,7 @@ local function canMove(p,issue)
     return (issue.reason=="position" or issue.reason=="rotation") and
         row.category==p.category and not row.grouped and row.object:GetAttribute("GUID")==row.guid
 end
-local function orderedTargets(bp)
+local function orderedTargets(bp,onlyLevel)
     local list,phases={},{}
     local function phase(kind,lv,openings)
         local batch={}
@@ -2021,14 +2119,19 @@ local function orderedTargets(bp)
                 batch[#batch+1]=i
             end
         end
-        if #batch>0 then phases[#phases+1]=batch end
+        if #batch>0 then
+            batch.kind=kind
+            batch.level=lv
+            phases[#phases+1]=batch
+        end
     end
     -- Rescan between stages. The next storey's deck also supports the
     -- preceding storey's ceiling lamps. No insert shares a batch with its wall.
     for lv=0,4 do
-        phase("Floor",lv)
-        phase("Wall",lv)
+        if onlyLevel==nil or onlyLevel==lv then phase("Floor",lv) end
+        if onlyLevel==nil then phase("Wall",lv) end
     end
+    if onlyLevel~=nil then return list,phases end
     for lv=0,4 do phase("Roof",lv) end
     for lv=0,4 do phase("Item",lv,true) end
     for lv=0,4 do phase("Item",lv,false) end
@@ -2061,9 +2164,11 @@ local function deckTile(p,issue)
     end
     if estimate<=64 then return tile,estimate end
 end
-local function transfer(bp,own,origin,state,progress,path,profile,approved,tileBudget)
+local function transfer(bp,own,origin,state,progress,path,profile,approved,tileBudget,onlyLevel)
     local baseline=state
-    local order,phases=orderedTargets(bp)
+    local order,phases=orderedTargets(bp,onlyLevel)
+    local floorSends,heldLevels={ [0]=0,0,0,0,0 },{}
+    local activeFloor
     local sent,moved,staged,total=0,0,0,#bp.parts
     local tileCount=0
     local attempted={}
@@ -2101,6 +2206,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             local nextState=snapshot(bp,own,origin,progress,baseline.plan)
             if complete(nextState) then
                 state=nextState
+                if activeFloor~=nil then showFloors(bp,state,activeFloor) end
                 for i in pairs(state.matched) do
                     local key=tostring(i)
                     if not state.extras[i] and progress.held[key] and
@@ -2134,16 +2240,25 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             return false
         end
         sent=sent+1
+        if bp.parts[i].kind=="Floor" then
+            local lv=levelOf(bp.parts[i])
+            floorSends[lv]+=1
+            if floorSends[lv]<=3 then
+                local p=tile or bp.parts[i]
+                log(string.format("F%d PlaceFloor #%d | storey %d, local Y %.3f, %.2f x %.2f%s",
+                    lv+1,i,lv,p.cf[2],tonumber(p.size[1]),tonumber(p.size[3]),tile and " tile" or ""))
+            end
+        end
         attempted[i]=true
         return true
     end
     local function fromThisRun(row)
         return not baseline.objects[row.object] and not baseline.ids[row.guid]
     end
-    local function repairDeck()
+    local function repairDeck(phase)
         local failed=0
-        for i in pairs(tileBudget) do
-            if attempted[i] and state.issues[i] and state.issues[i].kind=="missing" then
+        for _,i in ipairs(phase) do
+            if tileBudget[i] and attempted[i] and state.issues[i] and state.issues[i].kind=="missing" then
                 inform("Waiting for large floor slabs before using smaller tiles...")
                 for _=1,5 do
                     task.wait(.5)
@@ -2153,7 +2268,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                 break
             end
         end
-        for _,i in ipairs(order) do
+        for _,i in ipairs(phase) do
             if not tileBudget[i] then continue end
             for attempt=1,tileBudget[i] do
                 if not active() or not scan() then return end
@@ -2225,12 +2340,13 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             -- A movable item that got no response takes the staging path
             -- after settling. An off-target item is never placed a second time.
             if issue and issue.kind=="missing" and
-                (pass==1 or not attempted[i] or (not tileBudget[i] and state.count>baseline.count and
+                (pass==1 or not attempted[i] or (not tileBudget[i] and
+                    (phase.kind=="Floor" or state.count>baseline.count) and
                     not openingCategory(bp.parts[i].category) and not (profile and movable(bp.parts[i])))) then
                 targets[#targets+1]=i
             end
         end
-        local batch=openingCategory(bp.parts[phase[1]].category) and 1 or (pass==1 and 7 or 4)
+        local batch=phase.kind=="Floor" and 3 or openingCategory(bp.parts[phase[1]].category) and 1 or (pass==1 and 7 or 4)
         for first=1,#targets,batch do
             local before=state
             local last=math.min(first+batch-1,#targets)
@@ -2241,7 +2357,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                 if issue and issue.kind=="missing" and
                     (pass==1 or not unknownArrival(bp.parts[i])) and reserveFloor(i,bp.parts[i]) then
                     place(i)
-                    task.wait(pass==1 and .075 or .13)
+                    task.wait(phase.kind=="Floor" and .15 or (pass==1 and .075 or .13))
                 end
             end
             if not active() then return end
@@ -2280,15 +2396,61 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                 end
             end
             if first==1 or last%35<batch or last==#targets then
-                inform("PASS "..pass.." | "..state.count.."/"..total.." correct | "..sent.." placements sent")
+                if phase.kind=="Floor" then
+                    inform("F"..(phase.level+1).." | "..floorSends[phase.level].." floor requests sent | checking placement")
+                else
+                    inform("PASS "..pass.." | "..state.count.."/"..total.." correct | "..sent.." placements sent")
+                end
                 checkpoint()
             end
         end
     end
+    local function floorPhase(phase)
+        local lv=phase.level
+        activeFloor=lv
+        local row=showFloors(bp,state,lv)[lv]
+        if row.verified<#phase then
+            inform("F"..(lv+1).." | "..row.verified.."/"..#phase.." slabs verified | building floor")
+            directPhase(1,phase)
+            if not active() then return end
+            local pending=false
+            for _,i in ipairs(phase) do
+                if attempted[i] and not state.matched[i] then pending=true;break end
+            end
+            if pending then
+                -- Check for delayed slabs on this storey before any retry,
+                -- even if this was the only missing piece in the whole save.
+                task.wait(1.5)
+                if not scan() then return end
+                directPhase(2,phase)
+            end
+            if not active() then return end
+            repairDeck(phase)
+            if not active() then return end
+        end
+        activeFloor=nil
+        row=showFloors(bp,state)[lv]
+        if lv>0 and row.verified==0 then
+            heldLevels[lv]=phase
+            log("F"..(lv+1).." | no saved slab confirmed. Holding this floor's other pieces.")
+        end
+        log("F"..(lv+1).." | "..floorSends[lv].." floor requests | "..row.verified.."/"..row.saved.." verified")
+    end
+    local function levelReady(lv)
+        if not heldLevels[lv] then return true end
+        for _,i in ipairs(heldLevels[lv]) do
+            if state.matched[i] then heldLevels[lv]=nil;return true end
+        end
+        return false
+    end
     local function direct(pass)
         for _,phase in ipairs(phases) do
             if not active() then return end
-            directPhase(pass,phase)
+            if phase.kind=="Floor" then
+                if pass==1 then floorPhase(phase) end
+            elseif levelReady(phase.level) then
+                directPhase(pass,phase)
+            end
         end
     end
     local function fix(i,issue)
@@ -2360,7 +2522,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         return false
     end
     log("Starting "..tostring(bp.name).." on "..own.Name..". "..state.count.."/"..total.." already correct.")
-    if next(baseline.empty) then
+    if onlyLevel==nil and next(baseline.empty) then
         -- Only retry an empty staging record on a newly confirmed run, after
         -- two independent scans with no arrival at the saved temporary spot.
         task.wait(2)
@@ -2373,21 +2535,18 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         end
     end
     if scan() then direct(1) end
-    if active() and state.count<total then
+    if onlyLevel==nil and active() and state.count<total then
         -- Even a single blocked piece gets a recovery attempt. Give replication
         -- time to catch up before deciding that anything is missing.
         task.wait(1.5)
-        if scan() then
-            if next(tileBudget) then repairDeck() end
-            if active() then direct(2) end
-        end
+        if scan() then direct(2) end
     end
     if profile and active() and state.count<total and scan() then
         local movesOK=true
         for _,i in ipairs(order) do
             if cancel or stopped or not alive then break end
             local issue=state.issues[i]
-            if canMove(bp.parts[i],issue) then
+            if levelReady(levelOf(bp.parts[i])) and canMove(bp.parts[i],issue) then
                 if not fix(i,issue) then movesOK=false;break end
             end
         end
@@ -2410,9 +2569,22 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     if active() then task.wait(.45);scan() end
     checkpoint()
     local review=issueSummary(bp,state.issues,origin)
-    log(sent.." placements sent including "..tileCount.." deck tiles, "..staged.." staged, "..moved.." moves verified.")
     if not alive then return end
+    local floors=showFloors(bp,state)
+    for lv=0,4 do
+        local row=floors[lv]
+        log("F"..(lv+1).." | "..row.saved.." saved slabs | "..floorSends[lv].." requests | "..row.verified.." verified")
+    end
+    log(sent.." placements sent including "..tileCount.." deck tiles, "..staged.." staged, "..moved.." moves verified.")
     if stopped then inform(stopped,true);return end
+    if onlyLevel~=nil then
+        local row=floors[onlyLevel]
+        detail.Text=row.reason or (row.verified<row.saved and "Floor still incomplete. COPY LOG shows the requests and missing areas." or
+            "Tap another floor to check it, or PASTE / REPAIR for the full build.")
+        inform((cancel and "STOPPED | " or "").."F"..(onlyLevel+1).." | "..row.verified.."/"..row.saved..
+            " slabs verified | "..floorSends[onlyLevel].." requests",cancel or row.verified<row.saved)
+        return
+    end
     if next(state.extras) then inform("An extra item remains. Review temporary spots.",true);return end
     local title=cancel and "STOPPED" or (state.count==total and "VERIFIED" or "INCOMPLETE")
     detail.Text=review.blocked>0 and (review.blocked.." blocked. See COPY LOG for reasons.") or
@@ -2424,7 +2596,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     inform(title.." | "..state.count.."/"..total.." correct | "..moved.." moved | "..
         (total-state.count).." unresolved",cancel or state.count<total)
 end
-local function paste()
+local function paste(onlyLevel)
     if busy then inform("Already transferring. Use STOP if needed.",true);return end
     local bp,err=chooseBase()
     if not bp then inform(err or "Select a saved base",true);return end
@@ -2433,6 +2605,26 @@ local function paste()
     if not origin then inform("Your owned plot is unavailable",true);return end
     local progress,path=readProgress(bp,own)
     local state=snapshot(bp,own,origin,progress)
+    local floorRows=showFloors(bp,state)
+    if onlyLevel~=nil then
+        local row=floorRows[onlyLevel]
+        local prefix="F"..(onlyLevel+1).." | "
+        if row.saved==0 or row.available==0 then
+            disarm()
+            showFloors(bp,state)
+            if row.saved==0 then
+                detail.Text="Copy the original plot with this floor loaded if a deck is missing."
+                inform(prefix.."No floor slabs in this save. Nothing ordered.",true)
+            elseif row.verified==row.saved then
+                inform(prefix..row.saved.." slabs already verified. Nothing ordered.")
+            else
+                detail.Text="See COPY LOG for floor dimensions and blockers."
+                issueSummary(bp,state.issues,origin)
+                inform(prefix..(row.reason or "Check blocked slabs")..". Nothing ordered.",true)
+            end
+            return
+        end
+    end
     if next(state.extras) then
         disarm()
         inform("Extra item at a temporary spot. Review it before repairing.",true)
@@ -2445,10 +2637,12 @@ local function paste()
         inform("All "..state.count.." spots match. No changes needed.")
         return
     end
-    local profile,reason=getProfile()
+    local profile,reason
+    if onlyLevel==nil then profile,reason=getProfile() end
     local approved,n={},0
     local tileBudget,tileTotal={},0
     for i,issue in pairs(state.issues) do
+        if onlyLevel~=nil and (bp.parts[i].kind~="Floor" or levelOf(bp.parts[i])~=onlyLevel) then continue end
         local tile,estimate=deckTile(bp.parts[i],issue)
         if tile then
             tileBudget[i]=estimate
@@ -2460,15 +2654,28 @@ local function paste()
         end
     end
     local overlap=#state.physical>0 and state.count==0
-    local valid=armed and armed.bp==bp and armed.plot==own and sameDestination(own,armed.origin)
+    local valid=armed and armed.onlyLevel==onlyLevel and armed.bp==bp and armed.plot==own and sameDestination(own,armed.origin)
         and armed.overlap==overlap and armed.n==n and armed.count==state.count
         and armed.size==#state.physical and armed.moves==(profile~=nil) and armed.tileTotal==tileTotal
     if valid then
         for i,guid in pairs(approved) do if armed.approved[i]~=guid then valid=false;break end end
     end
     if not valid then
+        disarm()
+        showFloors(bp,state)
         armed={bp=bp,plot=own,origin=origin,overlap=overlap,approved=approved,n=n,
-            count=state.count,size=#state.physical,moves=profile~=nil,tileTotal=tileTotal}
+            count=state.count,size=#state.physical,moves=profile~=nil,tileTotal=tileTotal,onlyLevel=onlyLevel}
+        if onlyLevel~=nil then
+            local button=floorButtons[onlyLevel]
+            local name="F"..(onlyLevel+1)
+            armed.label=button.Text
+            button.Text=name.." FIX?"
+            local row=floorRows[onlyLevel]
+            detail.Text="Floors only. May cost currency."..(tileTotal>0 and (" Up to "..tileTotal.." fallback tiles.") or "")
+            inform((overlap and "Overlap risk. " or "")..own.Name.." | "..row.available..
+                " slab areas. Tap "..name.." again to repair.",overlap)
+            return
+        end
         pasteButton.Text=overlap and "CONFIRM OVERLAP" or "CONFIRM REPAIR"
         if not profile then log("Moves off: "..reason) end
         detail.Text=profile and ("Move "..n.." identified items and stage blocked items if needed.") or
@@ -2484,10 +2691,17 @@ local function paste()
     disarm()
     busy=true;cancel=false
     task.spawn(function()
-        local ok,problem=pcall(transfer,bp,own,origin,state,progress,path,profile,approved,tileBudget)
+        local ok,problem=pcall(transfer,bp,own,origin,state,progress,path,profile,approved,tileBudget,onlyLevel)
         busy=false
         if not ok then inform("Transfer error: "..tostring(problem),true) end
     end)
+end
+local floorWidth=math.floor((W-44)/5)
+for level=0,4 do
+    local button=btn(win,"F"..(level+1),14+level*(floorWidth+4),64,floorWidth,24,
+        function() paste(level) end,false)
+    button.TextSize=W<460 and 10 or 12
+    floorButtons[level]=button
 end
 action(1,1,"COPY PLOT",function()
     if busy then inform("Stop the current paste first",true);return end

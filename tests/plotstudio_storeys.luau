@@ -83,7 +83,7 @@ do
     local lights=mock.remote("PlaceItem")
     paste()
     paste()
-    assert(#refused.calls==1 and #lights.calls==0,"no floating lights if the deck failed")
+    assert(#refused.calls==2 and #lights.calls==0,"retry once, no floating lights if the deck failed")
     local result=checkSpots()
     for i,p in ipairs(current.parts) do
         if p.category=="Lights" then assert(result.issues[i].kind=="blocked") end
@@ -95,6 +95,6 @@ do
     end
     paste()
     paste()
-    assert(#refused.calls==1 and #lights.calls==0,"skip a known locked level")
+    assert(#refused.calls==2 and #lights.calls==0,"skip a known locked level")
     print("Plot Studio storey checks passed")
 end
