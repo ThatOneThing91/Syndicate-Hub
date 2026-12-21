@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.15 | Storage Hunters
+  PLOT COPIER V4.16 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.15"
+local VERSION="4.16"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -2823,15 +2823,17 @@ local function moveProfile()
     local reason="Run PlotStudio_Diagnostic, cancel a chair move, then move the same chair and finish the report."
     if type(readfile)~="function" then return nil,"No local diagnostic file access" end
     local path=folder.."/plotstudio_diagnostic.json"
-    if not fileMayExist(path) then return nil,reason end
+    if not fileMayExist(path) then return nil,"No report. "..reason end
     local ok,report=pcall(function()
         return Http:JSONDecode(readfile(path))
     end)
     if not ok or type(report)~="table" or report.schema~="plotstudio-diagnostic-1" or
-        report.placeId~=game.PlaceId or not report.player or report.player.userId~=player.UserId or
-        type(report.capturedRemoteCalls)~="table" then return nil,reason end
+        type(report.capturedRemoteCalls)~="table" then return nil,"Unreadable report. Run PlotStudio_Diagnostic again." end
+    if report.placeId~=game.PlaceId or not report.player or report.player.userId~=player.UserId then
+        return nil,"Report is from a different place or player."
+    end
     local target=report.targetPlot
-    if not target or not target.objects or report.ownTargetVerified~=true then return nil,reason end
+    if not target or not target.objects or report.ownTargetVerified~=true then return nil,"Report did not verify your plot." end
     local begin,undo,move
     for _,call in ipairs(report.capturedRemoteCalls) do
         if call.remote=="BeginMoveItem" then begin=call.args
@@ -2896,7 +2898,7 @@ local function moveProfile()
             if undo.argumentCount==0 then profile.undo=0
             elseif undo.argumentCount==1 and arg(undo,1)==guid then profile.undo=1 end
         end
-        if not profile.undo then return nil,reason end
+        if not profile.undo then return nil,"No verified cancel step. "..reason end
     end
     return profile
 end
@@ -3407,8 +3409,8 @@ function repair.focusSpot(bp,own,origin,state,list,previous)
     local delta=target.Position-actual.Position
     detail.Text=string.format("Local X %+.2f   Y %+.2f   Z %+.2f  |  %.1f° apart",
         delta.X,delta.Y,delta.Z,issue.angle)
-    local msg=string.format("#%d to F%d  |  %s %.2f studs  |  %d left",i,levelOf(p)+1,
-        delta.Y>0 and "Raise" or "Lower",math.abs(delta.Y),#list)
+    local msg=string.format("Guide only | #%d F%d | Target %.2f studs %s",i,levelOf(p)+1,
+        math.abs(delta.Y),delta.Y>0 and "higher" or "lower")
     log(msg.." | "..detail.Text)
     inform(msg)
 end
@@ -4106,6 +4108,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         end
         retryPodiums(pass)
     end
+    local moveRequests,moveFailure=0,nil
     local function fix(i,issue)
         local p,row=bp.parts[i],issue.row
         local guid=row.guid
@@ -4118,8 +4121,12 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         if not active() then return false end
         local target=pivotTarget(p,origin,row,state.goals[i])
         local step=profile.grid and bestGrid(origin:ToObjectSpace(target),profile.step,steps)
+        local fromY=origin:ToObjectSpace(row.cf).Y
+        local toY=origin:ToObjectSpace(target).Y
         local ok,err=pcall(sendMove,profile,guid,target,tonumber(p.lv) or 0,step)
         if ok then
+            moveRequests+=1
+            inform(string.format("Move #%d sent | F%d | Y %.3f to %.3f | Checking",i,levelOf(p)+1,fromY,toY))
             for _,delay in ipairs({.25,.4,.7,1.2}) do
                 task.wait(delay)
                 if not scan() then break end
@@ -4133,7 +4140,16 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             end
         end
         if sameDestination(own,origin) then cancelMove(profile,guid) end
-        log("Move #"..i.." not confirmed. No replacement ordered. "..tostring(err or ""))
+        moveFailure=ok and ("#"..i.." unconfirmed") or ("#"..i.." send failed")
+        local latest=state.issues[i]
+        if ok and latest and latest.row and latest.row.guid==guid and latest.uniqueGuid then
+            local y=origin:ToObjectSpace(latest.row.cf).Y
+            if math.abs(toY-y)>POSITION_EPS then
+                moveFailure=string.format("#%d Y %s %.3f | Target %.3f",i,
+                    math.abs(y-fromY)<.001 and "stayed at" or "ended at",y,toY)
+            end
+        end
+        log("Move #"..i.." not confirmed. No replacement ordered. "..moveFailure.." "..tostring(err or ""))
         return false
     end
     local function stage(i)
@@ -4276,6 +4292,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         local row=floors[lv]
         log("F"..(lv+1).." | "..row.saved.." saved deck pieces | "..floorSends[lv].." requests | "..row.verified.." verified")
     end
+    log(moveRequests.." move requests sent | "..moved.." verified")
     log(sent.." placements sent including "..tileCount.." deck tiles, "..staged.." staged, "..moved.." moves verified.")
     if stopped then
         detail.Text="Use CHECK SPOTS before continuing. See COPY LOG for the last request."
@@ -4324,6 +4341,11 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             inform("Saved pieces match. Check the missing floor data.",true)
             return
         end
+    end
+    if moveOnly and not cancel and state.count<total then
+        detail.Text=moveFailure or "Review unresolved items with CHECK SPOTS."
+        inform(string.format("Move requests %d | %d verified | %d left",moveRequests,moved,total-state.count),true)
+        return
     end
     inform(title.." | "..state.count.."/"..total.." correct | "..moved.." moved | "..
         (total-state.count).." unresolved",cancel or state.count<total)
@@ -4528,7 +4550,8 @@ local function paste(onlyLevel,request)
         if not profile then log("Moves off: "..reason) end
         log("No eligible moves. No placements needed. NEXT SPOT is read-only.")
         repair.focusSpot(bp,own,origin,state,vertical,0)
-        detail.Text=(profile and "No eligible moves" or "Moves off").." | NEXT SPOT for offsets | COPY LOG for setup"
+        inform((profile and "No eligible moves" or "Moves off").." | 0 requests sent",true)
+        detail.Text=profile and "Check item identity and grid. NEXT SPOT is a guide." or reason
         return
     end
     local overlap=#state.physical>0 and state.count==0
@@ -4607,7 +4630,7 @@ local function paste(onlyLevel,request)
     end
     disarm()
     busy=true;cancel=false
-    inform("Building on "..own.Name.." | verifying saved spots...")
+    inform(vertical and ("Checking "..n.." moves on "..own.Name) or ("Building on "..own.Name.." | verifying saved spots..."))
     task.spawn(function()
         local ok,problem=pcall(transfer,bp,own,origin,state,progress,path,profile,approved,tileBudget,onlyLevel)
         busy=false

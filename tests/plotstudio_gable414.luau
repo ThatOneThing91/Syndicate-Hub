@@ -63,7 +63,9 @@ local function replayGable()
     end
     assert(detail.Text:find("180.0°",1,true))
     paste()
-    assert(not armed and detail.Text:find("Moves off") and #items.calls==0)
+    assert(not armed and status.Text:find("Moves off | 0 requests sent") and #items.calls==0)
+    tap()
+    assert(status.Text:find("Guide only") and not armed)
     sessionProgress[path]=nil;mock.files[path]=nil
     assert(checkSpots().issues[7].kind=="ambiguous")
     paste()
@@ -72,8 +74,10 @@ local function replayGable()
     sessionProgress[path]=progress
     local models={}
     for i,issue in pairs(checkSpots().issues) do models[issue.row.guid]=issue.row.object end
+    local ignore=true
     local move=mock.remote("MoveItem",function(guid,cf,empty,step,flag,other,level)
         assert(step==.05 and models[guid])
+        if ignore then return end
         models[guid]:PivotTo(cf)
         models[guid]:SetAttribute("Storey",level)
     end)
@@ -98,6 +102,12 @@ local function replayGable()
     assert(getProfile())
     paste()
     assert(armed and detail.Text:find("Move 6 of 6"),detail.Text)
+    paste()
+    assert(#move.calls==1 and status.Text:find("Move requests 1") and detail.Text:find("stayed at"),status.Text.." "..detail.Text)
+    assert(#items.calls==0 and checkSpots().count==2)
+    ignore=false
+    table.clear(move.calls)
+    paste()
     paste()
     assert(#move.calls==6 and #items.calls==0 and #event.calls==1,status.Text)
     assert(checkSpots().count==8)

@@ -1,4 +1,4 @@
-# Plot Studio 4.15
+# Plot Studio 4.16
 
 Select a saved base or copy a visible plot. **Check Spots** compares that blueprint with your own plot and makes no edits. Let your plot finish loading first. **Copy Log** lists sample differences in plot-local coordinates. A standard match requires a distinct object within 0.10 studs and 1° of the saved pose, with the expected dimensions and storey when available. Walls can swap ends, but both ends must line up.
 
@@ -11,6 +11,8 @@ For the last 12 issues, **Check Spots** marks vertically displaced outdoor items
 When the only remaining issues are up to 12 vertically displaced outdoor items, **Check Spots** changes **Test Roof** to **Next Spot**. Tap it to isolate one item for 30 seconds. Red marks the current item and cyan marks its saved box. The signed X, Y and Z offsets use the plot axes. The angle shows how far the orientations differ. Each tap checks the plot again and skips corrected items. Use **Check Spots** to return to the overview.
 
 If no move is eligible, **Paste / Repair** opens this read-only guide. With a verified move sample, the preview shows how many items can move. Confirming that preview only attempts those moves and never orders replacement items. The game can still reject an adjustment. Check the result before continuing.
+
+**Guide only** displays the difference between the saved and current positions. **Moves off** means no move request went out. Check the line below it or **Copy Log** for the reason. When a move is sent, Plot Studio checks the same item on your plot. If the item stays at its original height, the panel reports that height and its target. Automatic movement pauses on an unconfirmed result to avoid moving other pieces while the first move is unresolved.
 
 ## Start a large build
 
