@@ -1,6 +1,12 @@
-# Plot Studio 4.13
+# Plot Studio 4.14
 
 Select a saved base or copy a visible plot. **Check Spots** compares that blueprint with your own plot and makes no edits. Let your plot finish loading first. **Copy Log** lists sample differences in plot-local coordinates. A standard match requires a distinct object within 0.10 studs and 1° of the saved pose, with the expected dimensions and storey when available. Walls can swap ends, but both ends must line up.
+
+## Check the Plot3 gable and outdoor items
+
+For the reported gable #1023, **Test Roof** should show an estimated 10 × 30 footprint at X 85, Z 10. The estimate removes overhang and trim from the ridge length and uses the measured cross section and height to estimate the span. Check the preview against the building before confirming. A successful test requires the resulting model to match the save.
+
+For the last 12 issues, **Check Spots** marks vertically displaced outdoor items in red and their saved boxes in cyan. **Copy Log** gives the signed height correction in studs. A short Outdoor 280 whose bottom sits just above the next deck can use that higher floor even when the save has an older floor label. A previously tracked item retains its identity. If two objects coincide and the saved tracking information is unavailable, check them manually. Moves still require a verified move sample.
 
 ## Start a large build
 
@@ -10,23 +16,23 @@ The preview displays five steps and elapsed seconds. It finds your plot and prog
 
 You can switch from a pending preview to a single floor by tapping its button. Tap the same floor again to confirm a deck repair. For the full base use **Paste / Repair**. **Stop** cancels a pending check or an active build. If a preview stalls for 20 seconds without progress, the controls reset and **Copy Log** identifies the last step.
 
-## Check an existing barrel roof
+## Check an existing barrel or gable roof
 
-If **Check Spots** reports an **off** barrel, the plot already contains a roof near that location. Placing another can stack two roofs. The copier leaves existing roofs in place.
+If **Check Spots** reports an **off** barrel or gable, the plot already contains a roof near that location. Placing another can stack two roofs. The copier leaves existing roofs in place.
 
-1. Select the same save and let the plot load fully. Tap **Test Roof**. Missing barrels take priority. When none are missing, the copier highlights one conflicting barrel in red for 30 seconds and shows its index and floor. This step makes no changes.
+1. Select the same save and let the plot load fully. Tap **Test Roof**. Missing barrels and gables take priority. When none are missing, the copier highlights one conflicting roof in red for 30 seconds and shows its index and floor. This step makes no changes.
 2. Check **Copy Log** for the saved dimensions, height, overhang and rotation alongside the existing settings. The angle in the comparison measures the orientation of the generated roof section. Use the saved rotation value in the editor.
 3. If the editor lets you correct the existing roof, retest after editing. To replace a roof instead, first verify the red piece, the floor and the cost in the game. Only clear that one piece if you want to replace it. The copier never removes a roof for you.
 4. Tap **Check #** for the highlighted roof. When its spot is empty, the copier previews that same index. Confirm only if the index and floor match. A different missing roof, a moved original or a previously verified piece disappearing cancels the guided preview. Verify the result before moving on.
 
-## Test a missing barrel roof
+## Test a missing barrel or gable roof
 
 1. Select the existing save and use **Check Spots**. A red outline can indicate a roof that is present but differs from the save. Review **Copy Log** for its index and the saved and live settings.
-2. Tap **Test Roof** to preview the first missing barrel roof. Check its number, floor, center and dimensions. The preview makes no changes.
+2. Tap **Test Roof** to preview the first missing barrel or gable roof. Check its number, floor, center and dimensions. The preview makes no changes.
 3. Tap **Confirm #** with that roof number to request only that piece. Placement can cost currency. The test never orders shelves, other roofs or floors. A changed selection requires a new preview.
-4. Inspect the result. If it does not verify, keep the roof in place and copy the log before trying anything else. Automatic repair pauses further barrel requests for that run after the first unconfirmed placement. Existing roofs are never sold, replaced or resized by these buttons.
+4. Inspect the result. If it does not verify, keep the roof in place and copy the log before trying anything else. Automatic repair pauses further requests for that roof style for that run after the first unconfirmed placement. Existing roofs are never sold, replaced or resized by these buttons.
 
-Height, overhang and rotation now come from saved attributes when present. A **footprint** uses saved width and depth. An **estimated footprint** uses the measured ridge, overhang, arch bounds, height and a five-stud building grid. The estimate was fitted to six observed barrels and can be wrong. **Bounds only** falls back to the model dimensions when the estimate does not fit. Check the preview before buying. Verification still compares the placed object with the original save, including its settings.
+Height, overhang and rotation now come from saved attributes when present. A **footprint** uses saved width and depth. An **estimated footprint** uses the measured ridge, overhang, arch bounds, height and a five-stud building grid. The estimate was fitted to six observed barrels and one gable and can be wrong. **Bounds only** falls back to the model dimensions when the estimate does not fit. Check the preview before buying. Verification still compares the placed object with the original save, including its settings.
 
 ## Check Wooden Large Floor Podiums
 
@@ -40,8 +46,8 @@ Podiums use 0.01 stud and 0.15° pose tolerances. Each new capture stores the mo
 
 Open the same saved base and press **Check Spots**. The five floor buttons inspect the saved decks. Use **Paste / Repair** for individual objects and openings. Leave verified floors in place.
 
-- **Copy Log** lists all issues when 64 or fewer remain, including totals by missing item type. Barrel roof entries compare saved and live attributes when available. **Bounds only** means the save lacks a separate width and depth. A curved roof's model bounds can differ from the building footprint. Review the existing roof before placing another. Repair never sells or resizes an existing roof.
-- After three previous attempts, repair normally tests one repeatedly missing shelf or barrel roof per ID and level. It holds the rest of that group until the test piece verifies. With 13 to 64 unresolved entries, **Check Spots** marks up to 12 missing shelf locations in cyan. For Wooden Large Floor Podiums it can show up to 24 targets.
+- **Copy Log** lists all issues when 64 or fewer remain, including totals by missing item type. Barrel and gable roof entries compare saved and live attributes when available. **Bounds only** means the save lacks a separate width and depth. A curved roof's model bounds can differ from the building footprint. Review the existing roof before placing another. Repair never sells or resizes an existing roof.
+- After three previous attempts, repair normally tests one repeatedly missing shelf, barrel roof or gable roof per ID and level. It holds the rest of that group until the test piece verifies. With 13 to 64 unresolved entries, **Check Spots** marks up to 12 missing shelf locations in cyan. For Wooden Large Floor Podiums it can show up to 24 targets.
 - For a nearly complete build with up to 64 unresolved entries, **Paste / Repair** checks repeatedly missing Wooden Large Floor Podiums at up to two distinct saved heights per floor. It starts with a less-tried spot and uses fewer overlapping boxes to break ties. It waits for each arrival before continuing. If a spot fails, other spots at that height wait. A displaced, unassigned copy pauses further requests for review.
 - **Copy Log** reports visible podiums, matching models, checked selling points and the number of targets with measured dimensions. Each podium gets at most one placement request per run. If a placement stays unconfirmed, check the indicated spot and any warning in the editor before trying again.
 - Very thin upright cubes that cross a storey boundary use their center and height to correct stale floor labels. Repair removes small measurement errors from basic cube and cylinder dimensions while keeping the saved verification targets.

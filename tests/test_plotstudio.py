@@ -117,6 +117,10 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_large_repair410.luau")
         self.assertIn("Large repair checks passed", log)
 
+    def test_plot3_gable_and_outdoor(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_gable414.luau")
+        self.assertIn("Gable and outdoor checks passed", log)
+
     def test_barrel411(self):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_barrel411.luau")
         self.assertIn("Barrel roof checks passed", log)

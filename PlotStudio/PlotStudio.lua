@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.13 | Storage Hunters
+  PLOT COPIER V4.14 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.13"
+local VERSION="4.14"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -483,6 +483,14 @@ local function structuralLevel(kind,category,tag,box,size,base,h,id)
             math.abs(center-(level+.5)*h)<=.5 and math.abs(center-size.Y*.5-level*h)<=1 then
             return level
         end
+    end
+    -- Some low outdoor props retain the storey below their actual base.
+    -- Require the whole box to begin on the next level, close to its deck.
+    if kind=="Item" and category=="Outdoor" and tostring(id)=="280" and tag and tag>=1 and tag<4 then
+        local half=(math.abs(box.RightVector.Y)*size.X+math.abs(box.UpVector.Y)*size.Y+
+            math.abs(box.LookVector.Y)*size.Z)*.5
+        local clearance=box.Y-base-half-(tag+1)*h
+        if clearance>=-.15 and clearance<=3 and half<h*.5 then return tag+1 end
     end
     if tag and tag~=0 then return tag end
     -- A tall ground-floor model can have a high pivot. Use its lowest point.
@@ -1799,6 +1807,8 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
                             local observed=observedCf(p,real)
                             local distance=(desired.Position-observed.Position).Magnitude
                             if distance<=(p.kind=="Roof" and 3 or 2) or
+                                (p.category=="Outdoor" and distance<=3 and
+                                (desired.X-observed.X)^2+(desired.Z-observed.Z)^2<=.2^2) or
                                 (p.legacyBounds and (desired.Position-real.cf.Position).Magnitude<=POSITION_EPS) then
                                 if not mismatch(p,desired,real) then
                                     edges[#edges+1]={index=j,distance=distance}
@@ -1811,9 +1821,26 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
                 end
             end end end
         end
+        -- An earlier paste may have dropped a prop a full floor below.
+        -- Flag it as a conflict even if the original tracking file is gone.
+        if desired and p.category=="Outdoor" and tostring(p.id)=="280" and levelOf(p)>0 then
+            local x,y,z=bucketCoord(desired.Position-Vector3.new(0,tonumber(bp.storeyHeight) or 15,0))
+            for dx=-1,1 do for dy=-1,1 do for dz=-1,1 do
+                for _,j in ipairs(buckets[bucketKey(x+dx,y+dy,z+dz)] or none) do
+                    local row=physical[j]
+                    if not seen[j] and row.lv==levelOf(p)-1 and sameType(p,row) then
+                        local delta=desired.Position-observedCf(p,row).Position
+                        if delta.X^2+delta.Z^2<=.2^2 and math.abs(delta.Y-(tonumber(bp.storeyHeight) or 15))<=3 then
+                            neighbors[#neighbors+1]=j
+                            seen[j]=true
+                        end
+                    end
+                end
+            end end end
+        end
         -- Curved roof bounds can shift vertically farther than the normal
         -- search radius. Never buy another at the same center just for that.
-        if desired and p.kind=="Roof" and p.style=="Barrel" then
+        if desired and repair.guidedStyle(p) then
             for _,j in ipairs(roofs) do
                 local row=physical[j]
                 local delta=row.cf.Position-desired.Position
@@ -1910,6 +1937,9 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
                 issue.reason=mismatch(p,desired,row)
                 issue.distance=(desired.Position-actual.Position).Magnitude
                 issue.angle=rotationError(desired,actual,p.kind=="Wall")
+                if p.category=="Outdoor" and math.abs(desired.Y-actual.Y)>POSITION_EPS then
+                    issue.vertical=desired.Y-actual.Y
+                end
                 if issue.reason=="podium box position" or issue.reason=="podium box rotation" then
                     local box=desired*unpackCf(p.boundsOffset)
                     issue.distance=(box.Position-row.boundsCf.Position).Magnitude
@@ -2026,35 +2056,42 @@ local function shapeSize(p)
     end
     return Vector3.new(dimension(p.size[1]),dimension(p.size[2]),dimension(p.size[3]))
 end
+function repair.guidedStyle(p)
+    if p.kind~="Roof" then return end
+    local style=p.style or tostring(p.id):match("^Roof_(.+)")
+    if style=="Barrel" or style=="Gable" then return style end
+end
 -- Roof bounds are measured along a generated segment. The other two
 -- axes can be tilted across the arch. Fit only the observed five-stud
--- barrel family, never use a low-confidence estimate as a verified match.
+-- roof families, never use a low-confidence estimate as a verified match.
 local function roofPlan(p)
     local a=type(p.roofSettings)=="table" and p.roofSettings or {}
     local cf=unpackCf(p.cf)
     if not cf or not validSize(p.size) then return end
     local w,d=tonumber(a.RoofWidth),tonumber(a.RoofDepth or a.RoofLength)
-    local barrel=p.style=="Barrel" or p.id=="Roof_Barrel"
+    local style=repair.guidedStyle(p)
     local function option(key,default)
         local value=tonumber(a[key])
         if value and value>=0 and value<10000 then return value end
         return default
     end
     local plan={x=cf.X,z=cf.Z,height=option("RoofHeight",.6),overhang=option("RoofOverhang",.8),
-        rotation=option("RoofRotation",barrel and 0 or .4),source="footprint"}
+        rotation=option("RoofRotation",style and 0 or .4),source="footprint"}
     if w and d and w>0 and d>0 and w<10000 and d<10000 then
         plan.w,plan.d=w,d
         return plan
     end
     plan.source="bounds only"
     plan.w,plan.d=tonumber(p.size[1]),tonumber(p.size[3])
-    if not barrel or not tonumber(a.RoofHeight) or not tonumber(a.RoofOverhang) then return plan end
+    if not style or not tonumber(a.RoofHeight) or not tonumber(a.RoofOverhang) then return plan end
     local along=cf.RightVector:Abs()
     local trim=2*plan.overhang+.5
     local length=plan.w-trim
-    -- Empirical correction from the six logged barrel envelopes. Require
+    -- The logged gable cross-section diagonal includes roughly one rise.
+    -- Barrel envelopes fit a smaller correction. Both estimates require
     -- agreement with grid-aligned edges and a nearly horizontal ridge.
-    local span=math.sqrt(tonumber(p.size[2])^2+plan.d^2)-trim-.4*plan.height
+    local rise=style=="Gable" and 1 or .4
+    local span=math.sqrt(tonumber(p.size[2])^2+plan.d^2)-trim-rise*plan.height
     local l,b=math.round(length/5)*5,math.round(span/5)*5
     if math.abs(length-l)>.03 or math.abs(span-b)>.5 or math.min(l,b)<5 or
         math.max(along.X,along.Z)<.9999 then return plan end
@@ -2902,7 +2939,9 @@ local function readProgress(bp,plot)
             for key,record in pairs(old.held) do
                 local piece=bp.parts[tonumber(key)]
                 if type(record)=="table" and piece and record.id==piece.id and
-                    record.category==piece.category and record.lv==piece.lv and
+                    record.category==piece.category and (record.lv==piece.lv or
+                        (piece.category=="Outdoor" and tostring(piece.id)=="280" and
+                        tonumber(record.lv)==levelOf(piece)-1)) and
                     unpackCf(record.cf) and unpackCf(piece.cf) and
                     table.concat(record.cf,",")==table.concat(piece.cf,",") then
                     p.held[tostring(key)]=record
@@ -3045,7 +3084,11 @@ local function issueSummary(bp,issues,origin,separated)
                     local actual=origin:ToObjectSpace(observedCf(p,issue.row))
                     description=description..string.format(" | got %s | %s, %.3f studs, %.2f deg",
                         tostring(actual.Position),issue.reason,issue.distance,issue.angle)
+                    if issue.vertical then
+                        description..=string.format(" | vertical adjustment %+.3f studs",issue.vertical)
+                    end
                     if p.kind=="Roof" then
+                        description..=" | live ridge "..tostring(actual.RightVector)
                         local fields={}
                         for key,value in pairs(roofSettings(issue.row.object)) do
                             table.insert(fields,key.."="..value)
@@ -3259,7 +3302,7 @@ local function showTargets(own,origin,bp,state)
             repair.showSale(i,goal,floor,origin)
             continue
         end
-        if issue.kind~="missing" and not issue.unassigned and
+        if issue.kind~="missing" and not issue.vertical and not issue.unassigned and
             not (issue.kind=="blocked" and openingCategory(p.category)) then continue end
         local cf=unpackCf(p.cf)
         if p.kind~="Item" or p.deck or not cf or not validSize(p.size) then continue end
@@ -3304,7 +3347,7 @@ end
 function repair.guideRoof(bp,own,origin,state)
     for i,p in ipairs(bp.parts) do
         local issue=state.issues[i]
-        if p.kind~="Roof" or p.style~="Barrel" or not issue or issue.kind~="off" or not issue.row then continue end
+        if not repair.guidedStyle(p) or not issue or issue.kind~="off" or not issue.row then continue end
         local row,plan=issue.row,roofPlan(p)
         local actual=origin:ToObjectSpace(row.cf)
         local wanted=unpackCf(p.cf)
@@ -3358,7 +3401,7 @@ local function checkSpots()
             if row and not marked[row.object] and repair.highlight(own,row,color) then marked[row.object]=true end
         end
         for i,issue in pairs(state.issues) do
-            if bp.parts[i].kind=="Roof" and issue.kind=="off" then mark(issue.row,COLORS.red) end
+            if (bp.parts[i].kind=="Roof" or issue.vertical) and issue.kind=="off" then mark(issue.row,COLORS.red) end
             local goal=state.goals[i]
             if goal and (issue.kind=="off" or issue.podium) then
                 mark(issue.blocker,COLORS.red)
@@ -3419,7 +3462,9 @@ local function canMove(p,issue,profile)
         local _,miss=bestGrid(issue.podiumPivot or unpackCf(p.cf),profile.step,profile.steps)
         if miss>(repair.isPodium(p) and .01 or POSITION_EPS) then return false end
     end
-    return (issue.reason=="position" or issue.reason=="rotation") and
+    local previousLevel=issue.reason=="storey" and issue.tracked and p.category=="Outdoor"
+        and tostring(p.id)=="280" and row.lv==levelOf(p)-1 and sameGeometry(p,row)
+    return (previousLevel or issue.reason=="position" or issue.reason=="rotation") and
         row.category==p.category and not row.grouped and row.object:GetAttribute("GUID")==row.guid
 end
 local function orderedTargets(bp,onlyLevel)
@@ -3488,7 +3533,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         order={roofIndex}
         phases={{roofIndex,kind="Roof",level=levelOf(bp.parts[roofIndex])}}
     end
-    local barrelPaused=false
+    local pausedRoofs={}
     local floorSends,heldLevels={ [0]=0,0,0,0,0 },{}
     local activeFloor
     local sent,moved,staged,total=0,0,0,#bp.parts
@@ -3761,7 +3806,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         local issue=baseline.issues[i]
         if podiumFor[i] or not issue or issue.kind~="missing" or (issue.attempts or 0)<3 then continue end
         if not ((p.kind=="Item" and p.category=="Shelves" and not p.deck) or
-            (p.kind=="Roof" and p.style=="Barrel")) then continue end
+            repair.guidedStyle(p)) then continue end
         if roofIndex then continue end
         local key=p.kind.."/"..tostring(p.id).."/"..levelOf(p)
         local probe=probes[key]
@@ -3818,8 +3863,8 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         for first=1,#targets,batch do
             local before=state
             local index=targets[first]
-            local barrel=phase.kind=="Roof" and bp.parts[index].style=="Barrel"
-            if barrel and (barrelPaused or attempted[index]) then continue end
+            local style=repair.guidedStyle(bp.parts[index])
+            if style and (pausedRoofs[style] or attempted[index]) then continue end
             local last=math.min(first+batch-1,#targets)
             for j=first,last do
                 if not active() then return end
@@ -3834,15 +3879,15 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             if not active() then return end
             task.wait(pass==1 and .4 or .7)
             if not scan() then return end
-            if barrel and not state.matched[index] then
+            if style and not state.matched[index] then
                 for _,delay in ipairs({.5,1,1.5}) do
                     if not active() or state.matched[index] then break end
                     task.wait(delay)
                     if not scan() then return end
                 end
                 if not state.matched[index] then
-                    barrelPaused=true
-                    log("Barrel roof #"..index.." did not verify. Paused further barrel requests.")
+                    pausedRoofs[style]=true
+                    log(style.." roof #"..index.." did not verify. Paused further "..style.." requests.")
                 end
             end
             -- A server snap can be farther than the normal two-stud search.
@@ -4193,8 +4238,8 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         detail.Text=remainingPodiums.." podiums unresolved. CHECK SPOTS shows targets. See COPY LOG."
     end
     for i,issue in pairs(state.issues) do
-        if issue.kind=="off" and bp.parts[i].kind=="Roof" and bp.parts[i].style=="Barrel" then
-            detail.Text="Use TEST ROOF to inspect a barrel. CHECK SPOTS shows missing pieces."
+        if issue.kind=="off" and repair.guidedStyle(bp.parts[i]) then
+            detail.Text="Use TEST ROOF to inspect a roof. CHECK SPOTS shows missing pieces."
             break
         end
     end
@@ -4281,7 +4326,7 @@ local function paste(onlyLevel,request)
         local i
         for index,p in ipairs(bp.parts) do
             local issue=state.issues[index]
-            if p.kind=="Roof" and p.style=="Barrel" and issue and issue.kind=="missing" then
+            if repair.guidedStyle(p) and issue and issue.kind=="missing" then
                 i=index
                 break
             end
@@ -4304,7 +4349,7 @@ local function paste(onlyLevel,request)
         if not i then
             disarm()
             if not repair.guideRoof(bp,own,origin,state) then
-                inform("No missing barrel roof. Use CHECK SPOTS to review.",true)
+                inform("No missing barrel or gable roof. Use CHECK SPOTS to review.",true)
             end
             return
         end
