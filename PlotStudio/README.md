@@ -1,4 +1,4 @@
-# Plot Studio 4.14
+# Plot Studio 4.15
 
 Select a saved base or copy a visible plot. **Check Spots** compares that blueprint with your own plot and makes no edits. Let your plot finish loading first. **Copy Log** lists sample differences in plot-local coordinates. A standard match requires a distinct object within 0.10 studs and 1° of the saved pose, with the expected dimensions and storey when available. Walls can swap ends, but both ends must line up.
 
@@ -7,6 +7,10 @@ Select a saved base or copy a visible plot. **Check Spots** compares that bluepr
 For the reported gable #1023, **Test Roof** should show an estimated 10 × 30 footprint at X 85, Z 10. The estimate removes overhang and trim from the ridge length and uses the measured cross section and height to estimate the span. Check the preview against the building before confirming. A successful test requires the resulting model to match the save.
 
 For the last 12 issues, **Check Spots** marks vertically displaced outdoor items in red and their saved boxes in cyan. **Copy Log** gives the signed height correction in studs. A short Outdoor 280 whose bottom sits just above the next deck can use that higher floor even when the save has an older floor label. A previously tracked item retains its identity. If two objects coincide and the saved tracking information is unavailable, check them manually. Moves still require a verified move sample.
+
+When the only remaining issues are up to 12 vertically displaced outdoor items, **Check Spots** changes **Test Roof** to **Next Spot**. Tap it to isolate one item for 30 seconds. Red marks the current item and cyan marks its saved box. The signed X, Y and Z offsets use the plot axes. The angle shows how far the orientations differ. Each tap checks the plot again and skips corrected items. Use **Check Spots** to return to the overview.
+
+If no move is eligible, **Paste / Repair** opens this read-only guide. With a verified move sample, the preview shows how many items can move. Confirming that preview only attempts those moves and never orders replacement items. The game can still reject an adjustment. Check the result before continuing.
 
 ## Start a large build
 

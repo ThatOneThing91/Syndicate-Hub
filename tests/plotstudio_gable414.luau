@@ -2,6 +2,7 @@
 -- GUIDs are synthetic. A simulated arrival tests verification, not server geometry.
 local function replayGable()
     mock.clear()
+    game.PlaceId=123
     mock.plot:SetAttribute("RotationY",90)
     local origin=plotFrame(mock.plot)
     local parts={}
@@ -53,11 +54,53 @@ local function replayGable()
     assert(armed and armed.roofIndex==1 and #event.calls==0,status.Text)
     tap()
     assert(#event.calls==1 and #items.calls==0 and checkSpots().matched[1],status.Text)
+    assert(roofButton.Text=="NEXT SPOT")
+    for i=3,8 do
+        tap()
+        assert(repair.focus.index==i and #panelMarks==1 and #targetMarks==1)
+        assert(targetMarks[1].Name=="PlotStudioTarget"..i)
+        assert(panelMarks[1].Adornee:GetAttribute("GUID")=="prop"..(i-2))
+    end
+    assert(detail.Text:find("180.0°",1,true))
+    paste()
+    assert(not armed and detail.Text:find("Moves off") and #items.calls==0)
     sessionProgress[path]=nil;mock.files[path]=nil
     assert(checkSpots().issues[7].kind=="ambiguous")
     paste()
     paste()
     assert(#items.calls==0 and #event.calls==1)
+    sessionProgress[path]=progress
+    local models={}
+    for i,issue in pairs(checkSpots().issues) do models[issue.row.guid]=issue.row.object end
+    local move=mock.remote("MoveItem",function(guid,cf,empty,step,flag,other,level)
+        assert(step==.05 and models[guid])
+        models[guid]:PivotTo(cf)
+        models[guid]:SetAttribute("Storey",level)
+    end)
+    mock.remote("BeginMoveItem")
+    mock.remote("CancelMoveItem")
+    local function recordCall(name,...)
+        local values={}
+        for i,v in ipairs({...}) do values[i]={index=i,value=v} end
+        return {remote=name,args={argumentCount=#values,values=values}}
+    end
+    local chair={type="CFrame",components=packCf(CFrame.new(-4,1,0))}
+    local function sample(step,flag)
+        local empty={type="nil"}
+        local report={schema="plotstudio-diagnostic-1",player={userId=42},placeId=123,ownTargetVerified=true,
+            targetPlot={objects={{kind="Item",category="Furniture",cframe=chair,
+                attributes={GUID="example",Storey=0}}}},
+            capturedRemoteCalls={recordCall("BeginMoveItem","example"),recordCall("CancelMoveItem","example"),
+                recordCall("BeginMoveItem","example"),recordCall("MoveItem","example",chair,empty,step,flag,empty,0)}}
+        writefile(folder.."/plotstudio_diagnostic.json",Http:JSONEncode(report))
+    end
+    sample(.05,false)
+    assert(getProfile())
+    paste()
+    assert(armed and detail.Text:find("Move 6 of 6"),detail.Text)
+    paste()
+    assert(#move.calls==6 and #items.calls==0 and #event.calls==1,status.Text)
+    assert(checkSpots().count==8)
     roof.size[1]+=1
     assert(roofPlan(roof).source=="bounds only")
     roof.roofSettings.RoofWidth,roof.roofSettings.RoofDepth=22,40

@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.14 | Storage Hunters
+  PLOT COPIER V4.15 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.14"
+local VERSION="4.15"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -49,6 +49,7 @@ local function clearMarks()
 end
 local function disarm()
     clearMarks()
+    repair.focus=nil
     repair.guide=nil
     if armed and armed.onlyLevel~=nil then
         local button=floorButtons[armed.onlyLevel]
@@ -3287,7 +3288,7 @@ function repair.showSale(i,goal,floor,origin)
         end
     end
 end
-local function showTargets(own,origin,bp,state)
+local function showTargets(own,origin,bp,state,only)
     local remaining=#bp.parts-state.count
     if remaining>64 then return end
     local base=own:FindFirstChild("Base")
@@ -3296,6 +3297,7 @@ local function showTargets(own,origin,bp,state)
     for i,p in ipairs(bp.parts) do
         local issue=state.issues[i]
         if not issue then continue end
+        if only and i~=only then continue end
         if remaining>12 and (p.category~="Shelves" or #targetMarks>=(repair.isPodium(p) and 24 or 12)) then continue end
         local goal=state.goals[i]
         if goal and (issue.kind=="missing" or issue.kind=="off" or issue.podium or issue.unassigned) then
@@ -3370,6 +3372,68 @@ function repair.guideRoof(bp,own,origin,state)
     end
     return false
 end
+-- Only take over the roof button when every outstanding spot is a
+-- displaced outdoor item. Keep indices, never live model references.
+function repair.outdoors(bp,state)
+    local count=#bp.parts-state.count
+    if count<1 or count>12 or next(state.extras) then return end
+    local list={}
+    for i,issue in pairs(state.issues) do
+        if issue.kind~="off" or not issue.vertical or not issue.row then return end
+        table.insert(list,i)
+    end
+    if #list~=count then return end
+    table.sort(list)
+    return list
+end
+function repair.focusSpot(bp,own,origin,state,list,previous)
+    local i=list[1]
+    for _,index in ipairs(list) do
+        if index>previous then i=index;break end
+    end
+    local issue=state.issues[i]
+    local p=bp.parts[i]
+    clearMarks()
+    if not repair.highlight(own,issue.row,COLORS.red) then
+        inform("Spot changed. Check again.",true)
+        return
+    end
+    showTargets(own,origin,bp,state,i)
+    marksExpire=os.clock()+30
+    repair.focus={bp=bp,plot=own,origin=origin,index=i}
+    roofButton.Text="NEXT SPOT"
+    local target=unpackCf(p.cf)
+    local actual=origin:ToObjectSpace(observedCf(p,issue.row))
+    local delta=target.Position-actual.Position
+    detail.Text=string.format("Local X %+.2f   Y %+.2f   Z %+.2f  |  %.1f° apart",
+        delta.X,delta.Y,delta.Z,issue.angle)
+    local msg=string.format("#%d to F%d  |  %s %.2f studs  |  %d left",i,levelOf(p)+1,
+        delta.Y>0 and "Raise" or "Lower",math.abs(delta.Y),#list)
+    log(msg.." | "..detail.Text)
+    inform(msg)
+end
+function repair.nextSpot()
+    if busy or checking then return end
+    local last=repair.focus
+    disarm()
+    if not last or chooseBase()~=last.bp or not sameDestination(last.plot,last.origin) then
+        inform("Selection or destination changed. Check again.",true)
+        return
+    end
+    local progress=readProgress(last.bp,last.plot)
+    local state=snapshot(last.bp,last.plot,last.origin,progress)
+    local list=repair.outdoors(last.bp,state)
+    if state.count==#last.bp.parts and not next(state.extras) and chooseBase()==last.bp and sameDestination(last.plot,last.origin) then
+        detail.Text=""
+        inform("All "..state.count.." spots verified.")
+        return
+    end
+    if not list or chooseBase()~=last.bp or not sameDestination(last.plot,last.origin) then
+        inform("Spot list changed. Tap CHECK SPOTS to verify.")
+        return
+    end
+    repair.focusSpot(last.bp,last.plot,last.origin,state,list,last.index)
+end
 local function checkSpots()
     if busy then inform("Stop the active transfer first",true);return end
     disarm()
@@ -3428,6 +3492,11 @@ local function checkSpots()
     if next(state.extras) then
         inform("A temporary item remains alongside a correct copy. Review the plot.",true)
         return state
+    end
+    if repair.outdoors(bp,state) and sameDestination(own,origin) then
+        repair.focus={bp=bp,plot=own,origin=origin,index=0}
+        roofButton.Text="NEXT SPOT"
+        detail.Text=(profile and "Move sample verified" or "Moves off").." | NEXT SPOT shows one correction at a time."
     end
     local hint=moveNote(profile,bp,state)
     if hint then
@@ -3527,6 +3596,7 @@ local function deckTile(p,issue)
 end
 local function transfer(bp,own,origin,state,progress,path,profile,approved,tileBudget,onlyLevel)
     local baseline=state
+    local moveOnly=onlyLevel==nil and repair.outdoors(bp,state)
     local order,phases=orderedTargets(bp,onlyLevel)
     local roofIndex=onlyLevel=="roof" and approved.roofIndex
     if roofIndex then
@@ -4152,11 +4222,11 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     if scan() then
         if #baseline.physical==0 and #state.physical>0 and state.count==0 then
             stopped="Plot changed during setup. Preview again before building."
-        else
+        elseif not moveOnly then
             direct(1)
         end
     end
-    if onlyLevel==nil and active() and state.count<total then
+    if not moveOnly and onlyLevel==nil and active() and state.count<total then
         -- Even a single blocked piece gets a recovery attempt. Give replication
         -- time to catch up before deciding that anything is missing.
         task.wait(1.5)
@@ -4169,6 +4239,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             for _,i in ipairs(order) do
                 if not active() then return false end
                 local issue=state.issues[i]
+                if moveOnly and (not issue or not issue.row or not approved[i] or approved[i]~=issue.row.guid) then continue end
                 if issue and (issue.gridSnap==true)==snaps and levelReady(levelOf(bp.parts[i])) and
                     canMove(bp.parts[i],issue,profile) and not fix(i,issue) then return false end
             end
@@ -4451,6 +4522,15 @@ local function paste(onlyLevel,request)
             n=n+1
         end
     end
+    local vertical=onlyLevel==nil and repair.outdoors(bp,state)
+    if vertical and n==0 then
+        disarm()
+        if not profile then log("Moves off: "..reason) end
+        log("No eligible moves. No placements needed. NEXT SPOT is read-only.")
+        repair.focusSpot(bp,own,origin,state,vertical,0)
+        detail.Text=(profile and "No eligible moves" or "Moves off").." | NEXT SPOT for offsets | COPY LOG for setup"
+        return
+    end
     local overlap=#state.physical>0 and state.count==0
     local repeatPreview=armed and armed.onlyLevel==onlyLevel and armed.bp==bp
     -- Streaming another unrelated object should not reset a preview.
@@ -4517,6 +4597,11 @@ local function paste(onlyLevel,request)
         if ceilingPreview then detail.Text=ceilingPreview.." Moves: "..n end
         local summary=state.plan.deferred and ("No pieces detected | "..#bp.parts.." saved") or
             (state.count.."/"..#bp.parts.." correct")
+        if vertical then
+            detail.Text=string.format("Move %d of %d outdoor items | No new placements",n,#vertical)
+            inform(own.Name.." | "..summary..". Tap again to move.")
+            return
+        end
         inform(warning..own.Name.." | "..summary..". Tap again to build.",overlap)
         return
     end
@@ -4622,7 +4707,7 @@ deleteButton.TextColor3=COLORS.red
 pasteButton=btn(win,"PASTE / REPAIR",14,buttonY+37,bw,35,
     function() requestPaste(nil) end,true)
 roofButton=btn(win,"TEST ROOF",14+bw+9,buttonY+37,bw,35,
-    function() requestPaste("roof") end,true)
+    function() if repair.focus then repair.nextSpot() else requestPaste("roof") end end,true)
 if W<460 then pasteButton.TextSize=10;roofButton.TextSize=10 end
 action(3,2,"STOP",function()
     local preview=armed or deletion or checking or repair.guide
