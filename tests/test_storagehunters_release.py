@@ -41,7 +41,8 @@ local AuctionDropdown={SetOptions=function() end,Set=function() end}
 '''+areas+block('local AreaNames = {','\n                                                                \n               ')+refresh+api+'\n'+block('local fallbackAreas=', '\nlocal areas=')+r'''
 local expected={
  ['Admin Event']={},
- ['Christmas']={},
+ ['Christmas']={'Christmas Garage 1','Christmas Garage 2','Christmas Garage 3','Christmas Garage 4'},
+ ['Advent']={},
  ['Military Base']={'Enforced Barrack','Barrack','Military Tent','Camo Airdrop','Bunker Garage'},
  ['The Mines']={'Mine Bunker','Ore Hopper Depot',"Prospector's Shack",'Twin Drill Rig'},
  ['Back Alley']={'Camo Shop Front','Shop Front'},
@@ -55,8 +56,8 @@ local expected={
  ['Cargo Train']={'Train Container 1','Train Container 2','Train Container 3','Train Container 4'},
 }
 for unit=1,10 do expected['Admin Event'][unit]='Admin Storage Unit '..unit end
-for day=1,25 do expected.Christmas[day]='Advent Garage '..day end
-local expectedOrder={'Admin Event','Christmas','Military Base','The Mines','Back Alley','Business Bay','Farmyard','Junk Yard','Lucky Beach','Power Plant','Shipyard','Cargo Ship','Cargo Train'}
+for day=1,25 do expected.Advent[day]='Advent Garage '..day end
+local expectedOrder={'Admin Event','Christmas','Advent','Military Base','The Mines','Back Alley','Business Bay','Farmyard','Junk Yard','Lucky Beach','Power Plant','Shipyard','Cargo Ship','Cargo Train'}
 local actualAreas=ThisHubInstance.GetFarmAreas()
 assert(#actualAreas==#expectedOrder and #fallbackAreas==#expectedOrder)
 for i,name in ipairs(expectedOrder) do
@@ -86,20 +87,20 @@ assert(ThisHubInstance.SetFarmAuction('Bunker Garage'))
 assert(ThisHubInstance.SetFarmArea('The Mines'))
 assert(ThisHubInstance.SetFarmArea('Military Base'))
 assert(State.SelectedAuction=='Bunker Garage')
-assert(ThisHubInstance.SetFarmArea('Christmas'))
+assert(ThisHubInstance.SetFarmArea('Advent'))
 for day=1,25 do
  assert(ThisHubInstance.SetFarmAuction('Advent Garage '..day))
  assert(State.SelectedAuction=='Advent Garage '..day and FarmingPreferredAuction==State.SelectedAuction)
 end
 for _,name in ipairs({'Advent Garage 0','Advent Garage 26','Advent Garage 09','Thanksgiving Garage 1','Bunker Garage'}) do
- assert(not ThisHubInstance.SetFarmAuction(name),'foreign/nonexistent Christmas garage: '..name)
+ assert(not ThisHubInstance.SetFarmAuction(name),'foreign/nonexistent Advent garage: '..name)
 end
 assert(ThisHubInstance.SetFarmAuction('Advent Garage 9'))
 assert(ThisHubInstance.SetFarmArea('Military Base'))
-assert(ThisHubInstance.SetFarmArea('Christmas'))
-assert(State.SelectedAuction=='Advent Garage 9','Christmas selection must survive area changes')
+assert(ThisHubInstance.SetFarmArea('Advent'))
+assert(State.SelectedAuction=='Advent Garage 9','Advent selection must survive area changes')
 assert(not ThisHubInstance.SetFarmArea('Thanksgiving'))
-assert(State.SelectedArea=='Christmas' and State.SelectedAuction=='Advent Garage 9','retired area changed the saved selection')
+assert(State.SelectedArea=='Advent' and State.SelectedAuction=='Advent Garage 9','retired area changed the saved selection')
 assert(#ThisHubInstance.GetFarmAuctions('Thanksgiving')==0,'retired area still has auction options')
 local retired={"Gobbler's Drop",'Thanksgiving Garage 1','Thanksgiving Garage 2','Thanksgiving Garage 3','Thanksgiving Garage 4'}
 for _,area in ipairs(expectedOrder) do
@@ -111,7 +112,7 @@ for _,area in ipairs(expectedOrder) do
  end
 end
 assert(not ThisHubInstance.SetFarmArea('Unknown'))
-print('PASS area transitions: '..count..'; 25 exact Advent garages, backend/UI order, saved selections, copied options and retired-area rejection')
+print('PASS area transitions: '..count..'; 4 exact Christmas and 25 exact Advent garages, backend/UI order, saved selections, copied options and retired-area rejection')
 '''
 
 christmas_routing_test = r'''
@@ -119,7 +120,7 @@ local now=10
 local os={clock=function() return now end}
 local task={wait=function() end}
 local ThisHubInstance={IndexSkipUntil={},MinimumBidSkipUntil={}}
-local State={SelectedArea='Christmas',SelectedAuction='Advent Garage 9',Farming=true,AutoCompleteIndex=false,MinimumBidEnabled=false}
+local State={SelectedArea='Advent',SelectedAuction='Advent Garage 9',Farming=true,AutoCompleteIndex=false,MinimumBidEnabled=false}
 local ninth={Name='Advent Garage 9',available=true,price=9}
 local last={Name='Advent Garage 25',available=true,price=25}
 local foreign={Name='Thanksgiving Garage 4',available=true,price=999999}
@@ -138,28 +139,28 @@ ThisHubInstance.IsFarmGarageAvailable=function(garage) return garage.available e
 ThisHubInstance.GetGarageAuctionNetWorth=function() return nil end
 ThisHubInstance.CheckAuctionFunds=function(price,kind,cash) return price<=cash end
 '''+block('local AreaAuctions = {', '\n                                                                                      \nThisHubInstance.GetAllowedAreaAuctions')+block('ThisHubInstance.GetAuctionDropName = function(', '\nlocal function GetGarageByNameForArea(')+block('ThisHubInstance.AuctionPriceHistory = {}', '\nThisHubInstance.FormatAuctionOption = function(')+r'''
-local snapshot=ThisHubInstance.ScanFarmAuctions('Christmas',true)
-assert(#snapshot.entries==2,'Christmas scan must ignore foreign names and deduplicate instances')
+local snapshot=ThisHubInstance.ScanFarmAuctions('Advent',true)
+assert(#snapshot.entries==2,'legacy Advent scan must ignore foreign names and deduplicate instances')
 for day=1,25 do assert(snapshot.byName['Advent Garage '..day],'missing Advent day '..day) end
 assert(not snapshot.byName[foreign.Name] and not snapshot.byName[invalid.Name])
-local name,garage=ThisHubInstance.FindFarmableAuction('Christmas')
+local name,garage=ThisHubInstance.FindFarmableAuction('Advent')
 assert(name=='Advent Garage 9' and garage==ninth,'selected Advent garage must outrank higher-priced alternatives')
 State.SelectedAuction='Advent Garage 25'
-name,garage=ThisHubInstance.FindFarmableAuction('Christmas')
+name,garage=ThisHubInstance.FindFarmableAuction('Advent')
 assert(name=='Advent Garage 25' and garage==last,'changing Advent priority must select its actual instance')
 last.available=false
-assert(ThisHubInstance.FindFarmableAuction('Christmas')==nil,'missing selected garage must respect fallback grace')
+assert(ThisHubInstance.FindFarmableAuction('Advent')==nil,'missing selected garage must respect fallback grace')
 now+=.81
-name,garage=ThisHubInstance.FindFarmableAuction('Christmas')
-assert(name=='Advent Garage 9' and garage==ninth,'fallback must stay within Christmas')
+name,garage=ThisHubInstance.FindFarmableAuction('Advent')
+assert(name=='Advent Garage 9' and garage==ninth,'fallback must stay within Advent')
 State.AutoCompleteIndex=true
 ThisHubInstance.IndexSkipUntil[ninth]=now+5
-assert(ThisHubInstance.FindFarmableAuction('Christmas')==nil,'index skip must apply to Advent garages')
+assert(ThisHubInstance.FindFarmableAuction('Advent')==nil,'index skip must apply to Advent garages')
 State.AutoCompleteIndex=false
 State.MinimumBidEnabled=true
 ThisHubInstance.MinimumBidSkipUntil[ninth]=now+5
-assert(ThisHubInstance.FindFarmableAuction('Christmas')==nil,'minimum-bid skip must apply to Advent garages')
-print('PASS Christmas scan isolation, all 25 names, selected priority, fallback and existing filter skips')
+assert(ThisHubInstance.FindFarmableAuction('Advent')==nil,'minimum-bid skip must apply to Advent garages')
+print('PASS legacy Advent scan isolation, all 25 names, selected priority, fallback and existing filter skips')
 '''
 
 admin_routing_test = r'''
