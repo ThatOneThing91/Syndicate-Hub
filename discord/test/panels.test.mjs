@@ -10,7 +10,7 @@ const scratch=mkdtempSync(join(tmpdir(),"syndicate-panels-"));
 const fetchKey=Symbol.for("syndicate.panels.test.fetch");
 after(()=>{delete globalThis[fetchKey];rmSync(scratch,{recursive:true,force:true});});
 const source=readFileSync(new URL("../src/index.js",import.meta.url),"utf8")
- .replace(/from "\.\/item-index\.mjs"/, "from "+JSON.stringify(new URL("../src/item-index.mjs",import.meta.url).href))
+ .replace(/from "\.\/(item-index|shadow-pepper)\.mjs"/g, (_,name)=>"from "+JSON.stringify(new URL("../src/"+name+".mjs",import.meta.url).href))
  .replaceAll(/import \{ (DurableObject|WorkerEntrypoint) \} from "cloudflare:workers";/g,(_,name)=>"class "+name+" {}")
  +"\nexport {ensurePlatformPanel,togglePlatformRole,platformPayload,PLATFORM_PANEL_REVISION,refreshClubServerNotice,refreshCommunityPanelPresentation,ensureClubEventTables};\n";
 const path=join(scratch,"fixture.mjs");
@@ -274,3 +274,4 @@ test("existing event wording is updated while host, time, signups, controls and 
  assert.equal(calls.filter(call=>call.method==="PATCH"&&call.route.endsWith(eventMessageId)).length,eventEdits,"retries do not rewrite unchanged event announcements");
  f.sql.close();
 });
+

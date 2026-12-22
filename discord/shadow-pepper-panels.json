@@ -1,0 +1,228 @@
+{
+  "schema_version": 1,
+  "replacement_note": "Replace {{key}} tokens with Discord channel mentions before posting. Buttons are ordinary HTTPS links; role controls are added by the bot implementation.",
+  "palette": {
+    "primary": 8410574,
+    "accent": 12991317
+  },
+  "topics": {
+    "welcome": "Welcome to Shadow Pepper. Start with the rules, choose your roles, then find your squad.",
+    "rules": "The ground rules for every channel, voice room, and squad.",
+    "roles": "Choose your platform, region, and preferred modes. Update your choices whenever you like.",
+    "announcements": "Server updates, planned events, and important notices from the team.",
+    "siege_chat": "Talk Siege: operators, matches, map changes, and everything between rounds.",
+    "stats": "Check your Rainbow Six Siege profile through R6 Tracker. Use /r6 from Stat Tracker once that app is installed.",
+    "ranked": "Find a ranked squad. Include platform, region, rank, mode, open slots, and voice room. Mark the post FULL when filled.",
+    "casual": "Find teammates for relaxed matches, learning, and warm-ups. Include platform, region, playlist, and open slots.",
+    "customs": "Organize customs, scrims, and community matches. Share start time with timezone, rules, and slots.",
+    "strats": "Share site setups, callouts, operator tips, and match reviews. Add the map, site, and side.",
+    "clips": "Aces, clutches, funny moments, and close calls. Credit the creator when sharing someone else's clip.",
+    "news": "Staff-curated Siege news, patch notes, and official links. Discuss updates in siege-chat.",
+    "general": "The Shadow Pepper hangout. Catch up with the crew between games.",
+    "other_games": "Playing something else? Find teammates and talk other games here.",
+    "memes": "Keep it funny and within the server rules.",
+    "suggestions": "Ideas for the server, channels, and events. One clear suggestion per message."
+  },
+  "panels": {
+    "welcome": {
+      "allowed_mentions": {
+        "parse": []
+      },
+      "embeds": [
+        {
+          "title": "SHADOW PEPPER",
+          "description": "Queue up. Find your squad. Make the next round count.\n\n**Start here**\n1. Read {{rules}}.\n2. Choose your platform, region, and playstyle in {{roles}}.\n3. Find teammates in {{ranked}}, {{casual}}, or {{customs}}.\n\n**Between matches**\nCheck your profile in {{stats}}, trade ideas in {{strats}}, and share your best moments in {{clips}}.\n\nAll ranks and platforms are welcome. Say hello in {{siege_chat}} or hang out in {{general}}.",
+          "color": 8410574,
+          "footer": {
+            "text": "Shadow Pepper • Rainbow Six Siege"
+          }
+        }
+      ]
+    },
+    "rules": {
+      "allowed_mentions": {
+        "parse": []
+      },
+      "embeds": [
+        {
+          "title": "RULES OF ENGAGEMENT",
+          "description": "**1 · Respect the squad.** No harassment, slurs, threats, discrimination, or rank shaming. Keep criticism constructive.\n\n**2 · Play fair.** No cheats, exploit promotion, boosting services, or account trading.\n\n**3 · Keep comms useful.** No mic spam, soundboard flooding, or deliberately disrupting matches. Respect the room's host and mode.\n\n**4 · Keep channels clean.** Use the right channel. No spam, repeated pings, unsolicited ads, or explicit content.\n\n**5 · Protect people's privacy.** No doxxing, private screenshots, or sharing personal details without consent.\n\n**6 · Handle problems calmly.** Contact staff with context or evidence. Do not start public pile-ons or evade moderation.",
+          "color": 12991317,
+          "footer": {
+            "text": "Shadow Pepper • Rainbow Six Siege"
+          }
+        }
+      ]
+    },
+    "roles": {
+      "allowed_mentions": {
+        "parse": []
+      },
+      "embeds": [
+        {
+          "title": "SET YOUR PLAYER PROFILE",
+          "description": "Choose the roles that help the squad find you.\n\n**Platform** · PC, PlayStation, or Xbox. Pick every platform you actually use.\n**Region** · Where you normally queue.\n**Playstyle** · Ranked, Casual, or Customs.\n\nUse the controls below to update your choices. These are community preferences; they do not verify your game account or rank.\n\nOnce you’re set, head to {{ranked}}, {{casual}}, or {{customs}}.",
+          "color": 8410574,
+          "footer": {
+            "text": "Shadow Pepper • Rainbow Six Siege"
+          }
+        }
+      ]
+    },
+    "stats": {
+      "allowed_mentions": {
+        "parse": []
+      },
+      "embeds": [
+        {
+          "title": "R6 TRACKER • PLAYER STATS",
+          "description": "**Check a profile now**\nOpen **R6 Tracker** below and search for the player's username and platform.\n\n**Check stats inside Discord**\nThis uses Tracker Network’s separate **Stat Tracker** app. Once it is installed in this server, type `/r6`, choose the command from **Stat Tracker**, and complete the player/platform options Discord shows.\n\nIf `/r6` is missing, the server owner can install the official app using the second button. Syndicate Hub provides this guide; Stat Tracker provides the stat lookup.\n\nShare your profile link with your LFG post so teammates can find the right account.",
+          "color": 8410574,
+          "footer": {
+            "text": "Shadow Pepper • Rainbow Six Siege"
+          }
+        }
+      ],
+      "components": [
+        {
+          "type": 1,
+          "components": [
+            {
+              "type": 2,
+              "style": 5,
+              "label": "Open R6 Tracker",
+              "url": "https://tracker.gg/r6siege",
+              "emoji": {
+                "name": "📊"
+              }
+            },
+            {
+              "type": 2,
+              "style": 5,
+              "label": "Official Stat Tracker App",
+              "url": "https://discord.com/discovery/applications/190198394503954432",
+              "emoji": {
+                "name": "🔗"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "ranked": {
+      "allowed_mentions": {
+        "parse": []
+      },
+      "embeds": [
+        {
+          "title": "FIND YOUR RANKED SQUAD",
+          "description": "Copy this into your post:\n```text\nPlatform:\nRegion:\nRank:\nRanked mode:\nNeed: __ players\nMic / comms:\nVoice room:\nTracker link (optional):\n```\nChoose the voice room you’re joining so teammates can find you. Be clear about the mode and pace you want. Edit your post to **FULL** when the squad is ready.",
+          "color": 8410574,
+          "footer": {
+            "text": "Shadow Pepper • Rainbow Six Siege"
+          }
+        }
+      ]
+    },
+    "casual": {
+      "allowed_mentions": {
+        "parse": []
+      },
+      "embeds": [
+        {
+          "title": "GOOD COMMS. LOW PRESSURE.",
+          "description": "Looking for warm-ups, relaxed games, or people to learn with? Post here.\n```text\nPlatform:\nRegion:\nPlaylist:\nNeed: __ players\nMic / no mic:\nVoice room:\nNew players welcome: yes / no\n```\nSet expectations before you queue. Keep it friendly, and mark your post **FULL** once everyone is in.",
+          "color": 8410574,
+          "footer": {
+            "text": "Shadow Pepper • Rainbow Six Siege"
+          }
+        }
+      ]
+    },
+    "customs": {
+      "allowed_mentions": {
+        "parse": []
+      },
+      "embeds": [
+        {
+          "title": "CUSTOMS & COMMUNITY MATCHES",
+          "description": "Set up a friendly custom, a scrim, or a server game night.\n```text\nPlatform / lobby requirements:\nRegion:\nStart time + timezone:\nFormat / maps:\nRules:\nPlayers needed:\nHost / voice room:\n```\nConfirm the format and rules before the first round. Add **FULL**, **STARTED**, or **CANCELLED** to keep everyone informed.",
+          "color": 8410574,
+          "footer": {
+            "text": "Shadow Pepper • Rainbow Six Siege"
+          }
+        }
+      ]
+    },
+    "strats": {
+      "allowed_mentions": {
+        "parse": []
+      },
+      "embeds": [
+        {
+          "title": "BUILD A BETTER ROUND",
+          "description": "Share the details that make a setup useful:\n\n**Map & site** · Where does it work?\n**Side & operators** · Who needs to bring what?\n**Setup or execute** · Show the steps, angles, and utility.\n**Tradeoffs** · What counters it, and what can go wrong?\n\nScreenshots, short clips, and clear callouts help. For match reviews, tell the squad what you want feedback on. Ask questions freely; keep advice constructive.",
+          "color": 8410574,
+          "footer": {
+            "text": "Shadow Pepper • Rainbow Six Siege"
+          }
+        }
+      ]
+    },
+    "clips": {
+      "allowed_mentions": {
+        "parse": []
+      },
+      "embeds": [
+        {
+          "title": "SAVE THE REPLAY",
+          "description": "Aces, clutches, lucky shots, and rounds nobody will believe.\n\nPost the clip with a short caption. Add the map or operator if it helps. Credit the creator if it isn’t yours, and keep personal information out of screenshots.\n\nCheer on the play. Keep player callouts and harassment out of the comments.",
+          "color": 12991317,
+          "footer": {
+            "text": "Shadow Pepper • Rainbow Six Siege"
+          }
+        }
+      ]
+    },
+    "news": {
+      "allowed_mentions": {
+        "parse": []
+      },
+      "embeds": [
+        {
+          "title": "SIEGE BRIEFING",
+          "description": "Official patch notes, game updates, and selected news shared by the team.\n\nUse the links below for Ubisoft’s latest information. This channel is curated by staff; it is not an automatic news feed.\n\nTake the discussion to {{siege_chat}}.",
+          "color": 8410574,
+          "footer": {
+            "text": "Shadow Pepper • Rainbow Six Siege"
+          }
+        }
+      ],
+      "components": [
+        {
+          "type": 1,
+          "components": [
+            {
+              "type": 2,
+              "style": 5,
+              "label": "Official Siege News",
+              "url": "https://www.ubisoft.com/en-gb/game/rainbow-six/siege/news-updates",
+              "emoji": {
+                "name": "📰"
+              }
+            },
+            {
+              "type": 2,
+              "style": 5,
+              "label": "Official Roadmap",
+              "url": "https://www.ubisoft.com/en-us/game/rainbow-six/siege/news-updates/roadmap",
+              "emoji": {
+                "name": "🗺️"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
