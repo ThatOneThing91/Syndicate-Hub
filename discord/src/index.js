@@ -5084,7 +5084,7 @@ export default {
 async scheduled(event,env,ctx){
   if(!env.DISCORD_BOT_TOKEN)return;
   if(event.cron==="*/1 * * * *"){
-   await runShadowPepper(env,{discordApi,applicationId:APPLICATION_ID,maxJobs:10}).catch(e=>console.error("Shadow Pepper setup",String(e)));
+   await runShadowPepper(env,{discordApi,applicationId:APPLICATION_ID,maxJobs:20}).catch(e=>console.error("Shadow Pepper setup",String(e)));
    return;
   }
   if(event.cron===ITEM_INDEX_CRON){

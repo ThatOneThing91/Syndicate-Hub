@@ -31,6 +31,7 @@ export function validatePepperRequest(method, path) {
   if (/[#\\]|\.\.|%2f|%5c/i.test(path)) throw Error('Invalid setup path');
   const plain = path.split('?')[0];
   if (plain === BASE && ['GET','PATCH'].includes(method)) return null;
+  if (plain === BASE+'/integrations' && method==='GET') return null;
   if (plain === BASE+'/channels' && ['GET','POST','PATCH'].includes(method)) return null;
   if (plain === BASE+'/roles' && ['GET','POST','PATCH'].includes(method)) return null;
   if (new RegExp('^'+BASE+'/roles/\\d{16,22}$').test(plain) && ['GET','PATCH'].includes(method)) return null;
@@ -165,7 +166,7 @@ export async function runShadowPepper(env,{discordApi,applicationId,maxJobs=10})
   if (config.inventory_requested) return inventory(env,api,applicationId);
   if (!config?.enabled || !first) return {disabled:true};
   let completed=0;
-  for(let n=0;n<Math.min(10,Math.max(1,maxJobs));n++) {
+  for(let n=0;n<Math.min(20,Math.max(1,maxJobs));n++) {
     if(api.remaining()<5)break;
     const job=await env.DB.prepare("SELECT * FROM shadow_pepper_jobs WHERE status<>'done' ORDER BY id LIMIT 1").first();
     if(!job || job.status==='error' || job.lease_until>now())break;

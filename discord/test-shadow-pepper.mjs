@@ -59,6 +59,10 @@ assert.throws(()=>resolvePepperRefs('$ref:missing',{}),/Unresolved/);
 assert.throws(()=>validatePepperRequest('DELETE',`/channels/${MEMBER}`),/Unsupported/);
 assert.throws(()=>validatePepperRequest('POST',`/guilds/${FOREIGN}/channels`),/Out-of-scope/);
 assert.throws(()=>validatePepperRequest('PATCH',`/channels/${MEMBER}/../${FOREIGN}`),/Invalid/);
+assert.equal(validatePepperRequest('GET',`/guilds/${G}/integrations`),null);
+assert.throws(()=>validatePepperRequest('POST',`/guilds/${G}/integrations`),/Out-of-scope/);
+assert.throws(()=>validatePepperRequest('PATCH',`/guilds/${G}/integrations`),/Out-of-scope/);
+assert.throws(()=>validatePepperRequest('GET',`/guilds/${FOREIGN}/integrations`),/Out-of-scope/);
 
 const first=await runShadowPepper(env,{discordApi:f.api,applicationId:APP});
 assert.equal(first.guild_name,'Shadow Peppers');
