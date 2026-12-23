@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.21 | Storage Hunters
+  PLOT COPIER V4.22 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.21"
+local VERSION="4.22"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -3077,6 +3077,13 @@ local function moveProfile()
     if type(n)~="number" or n<2 or n>10 or move.truncated then return nil,unknown end
     local guid,cf
     local profile={n=n,steps=editorSteps()}
+    -- Preserve the observed 0,true pair as opaque editor arguments.
+    -- Zero is not a numeric grid interval.
+    local function empty(i)
+        local v=arg(move,i)
+        return type(v)=="table" and v.type=="nil"
+    end
+    local paired=n==7 and empty(3) and arg(move,4)==0 and arg(move,5)==true and empty(6)
     for i=1,n do
         local value=arg(move,i)
         if type(value)=="string" and value~="" and not profile.guid then
@@ -3087,6 +3094,8 @@ local function moveProfile()
             cf=unpackCf(value.components)
         elseif type(value)=="table" and value.type=="nil" then
             -- Preserve argument slots, including trailing nils.
+        elseif paired and (i==4 or i==5) then
+            profile.paired=true
         elseif not profile.grid and (value==.25 or (i==4 and (n==5 or n==7) and
             type(value)=="number" and (value==.05 or value==.1 or value==.125 or
                 value==.5 or value==1 or table.find(profile.steps,value)))) then
@@ -3099,6 +3108,7 @@ local function moveProfile()
         else return nil,unknown end
     end
     if not cf or not guid then return nil,unknown end
+    if paired and (profile.guid~=1 or profile.frame~=2 or profile.level~=7 or profile.grid) then return nil,unknown end
     if profile.plain or (profile.grid and profile.step~=.25) then
         if profile.guid~=1 or profile.frame~=2 or profile.grid~=4 or profile.level~=n or
             (n==7 and not profile.plain) then return nil,unknown end
@@ -3113,6 +3123,7 @@ local function moveProfile()
         end
     end
     if not sample then return nil,"Move sample could not be verified on the destination plot" end
+    if paired and (sample.attributes.GroupId~=nil or sample.attributes.GroupGUID~=nil) then return nil,unknown end
     if profile.level and arg(move,profile.level)~=sample.attributes.Storey then return nil,unknown end
     if begin then
         if begin.argumentCount~=1 or arg(begin,1)~=guid or not remote("BeginMoveItem") then
@@ -3139,6 +3150,7 @@ local function sendMove(profile,guid,cf,level,step)
     local args={[profile.guid]=guid,[profile.frame]=cf}
     if profile.grid then args[profile.grid]=step or profile.step end
     if profile.plain then args[5]=false end
+    if profile.paired then args[4],args[5]=0,true end
     if profile.level then args[profile.level]=level end
     if profile.begin then remote("BeginMoveItem"):FireServer(guid) end
     event:FireServer(unpackArgs(args,1,profile.n))
@@ -3551,7 +3563,7 @@ local function showTargets(own,origin,bp,state,only)
         end
     end
 end
-local function moveNote(profile,bp,state)
+local function moveNote(profile,bp,state,reason)
     local snapped,coarse=0,0
     for i,issue in pairs(state.issues) do
         if not issue.gridSnap then continue end
@@ -3562,7 +3574,11 @@ local function moveNote(profile,bp,state)
         end
     end
     if snapped==0 then return end
-    if not profile then return "Moves off. Record a fine-grid chair move." end
+    if not profile then
+        if repair.guest then return "Moves off. Guest builds use direct placement only." end
+        if reason and reason:find("No report",1,true) then return "Moves off. Run PlotStudio_Diagnostic and finish the report." end
+        return "Moves off. "..(reason or "See COPY LOG for the diagnostic result.")
+    end
     if coarse>0 then
         return "Move sample verified. Grid too coarse for "..coarse.."."
     end
@@ -3731,7 +3747,7 @@ local function checkSpots()
         roofButton.Text="NEXT SPOT"
         detail.Text=(profile and "Move sample verified" or "Moves off").." | NEXT SPOT shows one correction at a time."
     end
-    local hint=moveNote(profile,bp,state)
+    local hint=moveNote(profile,bp,state,reason)
     if hint then
         log(hint)
         detail.Text=hint..((#panelMarks>0 or #targetMarks>0) and ("  "..detail.Text) or "")
