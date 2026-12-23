@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.17 | Storage Hunters
+  PLOT COPIER V4.18 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.17"
+local VERSION="4.18"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -1620,7 +1620,22 @@ local function checkSupport(bp,plan,origin,physical,byGuid,matched,links,issues)
             local fits,close,separate=wallFit(wall.cf,wall.length,wall.height or tonumber(bp.storeyHeight) or 15,
                 box,mount.size,target,host and wall~=host and wall)
             if wall==host and not fits then return "wall no longer fits" end
-            if wall~=host and close and not separate then return "another wall overlaps this opening" end
+            if wall~=host and close and not separate then
+                -- Check actual window bounds against short returns and end
+                -- walls. A positive projected gap proves disjoint boxes.
+                local clear=false
+                if host and p.category=="Windows" and wall.boundsCf and wall.size then
+                    local frame=wall.boundsCf
+                    local delta=frame.Position-box.Position
+                    for _,axis in ipairs({box.RightVector,box.LookVector,box.UpVector,
+                        frame.RightVector,frame.LookVector,frame.UpVector}) do
+                        local radii=box:VectorToObjectSpace(axis):Abs():Dot(mount.size)
+                            +frame:VectorToObjectSpace(axis):Abs():Dot(wall.size)
+                        if math.abs(delta:Dot(axis))>radii*.5+.05 then clear=true;break end
+                    end
+                end
+                if not clear then return "another wall overlaps this opening" end
+            end
         end
         if obj then
             local ref=wallReference(obj)
@@ -2060,7 +2075,7 @@ end
 function repair.guidedStyle(p)
     if p.kind~="Roof" then return end
     local style=p.style or tostring(p.id):match("^Roof_(.+)")
-    if style=="Barrel" or style=="Gable" then return style end
+    if style=="Barrel" or style=="Gable" or style=="Gambrel" then return style end
 end
 -- Roof bounds are measured along a generated segment. The other two
 -- axes can be tilted across the arch. Fit only the observed five-stud
@@ -2093,6 +2108,13 @@ local function roofPlan(p)
     -- agreement with grid-aligned edges and a nearly horizontal ridge.
     local rise=style=="Gable" and 1 or .4
     local span=math.sqrt(tonumber(p.size[2])^2+plan.d^2)-trim-rise*plan.height
+    if style=="Gambrel" then
+        -- Generated end caps widen the measured box. Only infer the grid
+        -- when both edges agree with a centered, unrotated footprint.
+        if plan.rotation~=0 or plan.overhang~=0 or along.X<.9999 then return plan end
+        span=plan.d-1
+        if math.abs(span-math.round(span/5)*5)>.05 then return plan end
+    end
     local l,b=math.round(length/5)*5,math.round(span/5)*5
     if math.abs(length-l)>.03 or math.abs(span-b)>.5 or math.min(l,b)<5 or
         math.max(along.X,along.Z)<.9999 then return plan end
@@ -2100,6 +2122,7 @@ local function roofPlan(p)
     local x=math.round((cf.X-w/2)/5)*5+w/2
     local z=math.round((cf.Z-d/2)/5)*5+d/2
     if math.abs(x-cf.X)>1.1 or math.abs(z-cf.Z)>1.1 then return plan end
+    if style=="Gambrel" and (math.abs(x-cf.X)>.1 or math.abs(z-cf.Z)>.1) then return plan end
     plan.x,plan.z,plan.w,plan.d,plan.source=x,z,w,d,"estimated footprint"
     return plan
 end
@@ -3635,16 +3658,59 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         checkpoint()
     end
     local function complete(nextState)
-        if #nextState.physical<#state.physical then return false end
-        for id in pairs(state.ids) do if not nextState.ids[id] then return false end end
-        for i in pairs(state.matched) do if not nextState.matched[i] then return false end end
-        return true
+        if not nextState then return false,"no snapshot" end
+        if #nextState.physical<#state.physical then
+            return false,string.format("%d of %d objects visible",#nextState.physical,#state.physical)
+        end
+        for i in pairs(state.matched) do
+            if not nextState.matched[i] then
+                local issue=nextState.issues[i]
+                return false,"#"..i.." "..tostring(issue and (issue.reason or issue.kind) or "unverified")
+            end
+        end
+        local oldWalls,newWalls,changes
+        for id in pairs(state.ids) do
+            if nextState.ids[id] then continue end
+            -- A cut may regenerate a wall. Only accept a new unique ID
+            -- at the same verified wall slot, never an unrelated arrival.
+            if not oldWalls then
+                oldWalls,newWalls,changes={},{},{}
+                for _,row in ipairs(state.physical) do
+                    if row.kind=="Wall" then oldWalls[row.object]=row end
+                end
+                for _,row in ipairs(nextState.physical) do
+                    if row.kind=="Wall" then newWalls[row.object]=row end
+                end
+                for i in pairs(state.matched) do
+                    local old,new=oldWalls[state.links[i]],newWalls[nextState.links[i]]
+                    if old and new and old.guid and new.guid and old.id==new.id and old.lv==new.lv and
+                        state.ids[old.guid]==1 and not state.ids[new.guid] and nextState.ids[new.guid]==1 then
+                        changes[old.guid]=new.guid
+                    end
+                end
+            end
+            if not changes[id] then return false,"missing GUID "..id end
+        end
+        return true,nil,changes
     end
     local function scan()
-        for attempt=1,3 do
+        local reason,recovering,priorChanges
+        for attempt=1,17 do
             if not active() then return false end
             local nextState=snapshot(bp,own,origin,progress,baseline.plan)
-            if complete(nextState) then
+            if not active() then return false end
+            local ok,why,changes=complete(nextState)
+            if changes then
+                for id,value in pairs(changes) do
+                    if not priorChanges or priorChanges[id]~=value then
+                        ok,why=false,"verifying rebuilt wall"
+                        break
+                    end
+                end
+            end
+            priorChanges=changes
+            if ok and (not reason or recovering) then
+                if reason then log("Plot recovered | "..nextState.count.."/"..total.." verified | resuming") end
                 state=nextState
                 if activeFloor~=nil then showFloors(bp,state,activeFloor) end
                 for i in pairs(state.matched) do
@@ -3656,9 +3722,14 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                 end
                 return true
             end
-            if attempt<3 then task.wait(.45) end
+            recovering=ok
+            reason=why or reason
+            if attempt==1 or attempt%5==0 then
+                inform("Waiting for plot | "..reason.." | scan "..attempt.."/17")
+            end
+            if attempt<17 then task.wait(ok and .25 or math.min(.3*attempt,1.5)) end
         end
-        stopped="Plot scan lost objects. Let the plot load before resuming"
+        stopped="Plot scan lost objects | "..reason.." | paused to prevent duplicates"
         return false
     end
     -- V4.4 lost all panel dimensions in PlaceItem. Send one sized
@@ -4442,7 +4513,7 @@ local function paste(onlyLevel,request)
         if not i then
             disarm()
             if not repair.guideRoof(bp,own,origin,state) then
-                inform("No missing barrel or gable roof. Use CHECK SPOTS to review.",true)
+                inform("No missing barrel, gable or gambrel roof. Use CHECK SPOTS to review.",true)
             end
             return
         end
