@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.19 | Storage Hunters
+  PLOT COPIER V4.20 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.19"
+local VERSION="4.20"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -1617,6 +1617,33 @@ local function checkSupport(bp,plan,origin,physical,byGuid,matched,links,issues)
             issues[i].support=primary
         end
     end
+    -- A saved partition can terminate exactly on the glazing plane.
+    -- Model bounds include end caps. Compare wall centerline endpoints
+    -- in both the blueprint and the destination before allowing the joint.
+    local savedWalls={}
+    for j,obj in pairs(links) do
+        if matched[j] and bp.parts[j].kind=="Wall" then savedWalls[obj]=bp.parts[j] end
+    end
+    local function endsAt(frame,branch,length,center)
+        if not frame or not branch or not length or length<=0 or
+            frame.UpVector.Y<.9999 or branch.UpVector.Y<.9999 or
+            math.abs(frame.RightVector:Dot(branch.RightVector))>.0005 then return false end
+        local point=frame:PointToObjectSpace(branch.Position)
+        local window=frame:PointToObjectSpace(center)
+        return math.abs(math.abs(point.Z)-length*.5)<.015 and
+            math.abs(point.X-window.X)<=2.01 and math.abs(window.Z)<=.25
+    end
+    local function savedJoint(p,mount,host,wall,box)
+        if p.category~="Windows" or tostring(p.id)~="335" or not host or
+            not p.wallIndex or p.wallIndex~=mount.index or p.wallUnresolved or
+            not wall.guid or not byGuid[wall.guid] or not host.guid or not byGuid[host.guid] or
+            math.abs(mount.size.X-4)>.02 or math.abs(mount.size.Y-5)>.02 or
+            math.abs(mount.size.Z-.4)>.02 then return false end
+        local a,b=savedWalls[host.object],savedWalls[wall.object]
+        return a and b and tonumber(a.lv)==tonumber(p.lv) and tonumber(b.lv)==tonumber(p.lv)
+            and endsAt(host.cf,wall.cf,wall.length,box.Position)
+            and endsAt(unpackCf(a.cf),unpackCf(b.cf),tonumber(b.length),mount.box.Position)
+    end
     local function opening(i,mount)
         if mount.reason and not mount.checkWalls then return mount.reason end
         local p=bp.parts[i]
@@ -1675,10 +1702,14 @@ local function checkSupport(bp,plan,origin,physical,byGuid,matched,links,issues)
                         if penetration<=.002 then clear=true;break end
                     end
                 end
+                if not clear and penetration<=.42 and savedJoint(p,mount,host,wall,box) then
+                    clear=true
+                end
                 if not clear then
                     if penetration<math.huge then
-                        return string.format("another wall overlaps this opening | wall at %s | overlap %.3f",
-                            tostring(origin:ToObjectSpace(wall.cf).Position),penetration)
+                        return string.format("another wall overlaps this opening | wall at %s | overlap %.3f | length %s | axis %s | saved host %s",
+                            tostring(origin:ToObjectSpace(wall.cf).Position),penetration,tostring(wall.length),
+                            tostring(origin:VectorToObjectSpace(wall.cf.RightVector)),tostring(p.wallIndex))
                     end
                     return "another wall overlaps this opening"
                 end
