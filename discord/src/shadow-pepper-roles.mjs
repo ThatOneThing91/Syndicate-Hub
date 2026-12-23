@@ -4,11 +4,12 @@ const GUILD = '1481877784413606041';
 const BASE = `/guilds/${GUILD}`;
 const ID = /^\d{16,22}$/;
 const KEY = /^[a-z0-9_-]{1,40}$/i;
-const COLOR = 0x8059ce;
+const COLOR = 8410574;
 const mentions = () => ({parse:[]});
 const response = (type, data) => new Response(JSON.stringify({type,data}), {headers:{'content-type':'application/json'}});
 const reply = content => response(4,{flags:64,content,allowed_mentions:mentions()});
 const text = (value, limit=100) => String(value||'').replace(/[\u0000-\u001f]/g,' ').slice(0,limit);
+const descriptionText = (value, limit=2000) => String(value||'').replace(/\r\n?/g,'\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g,' ').slice(0,limit);
 const label = (group, value) => text(group.labels?.[value]||value.replaceAll('_',' '));
 const groupLabel = (key, group) => text(group.label||key.replaceAll('_',' '),80);
 const row = components => ({type:1,components});
@@ -100,21 +101,21 @@ export function buildPepperRolePanel(key,group) {
   scopeFor(group,entries);
   if(group.tiers)return buildPepperRankPanel(key,group);
   if(entries.length>25)throw Error('Role menus support at most 25 choices');
-  return {embeds:[{title:groupLabel(key,group),description:text(group.description||(group.mode==='single'?'Choose one role. You can change or clear it anytime.':'Choose the roles you want. You can change or clear them anytime.'),2000),color:COLOR}],components:[row([button(`pepper:role:open:${key}`,text(group.button_label||'Choose '+groupLabel(key,group),80),1)])],allowed_mentions:mentions()};
+  return {embeds:[{title:groupLabel(key,group),description:descriptionText(group.description||(group.mode==='single'?'Choose one role. You can change or clear it anytime.':'Choose the roles you want. You can change or clear them anytime.'),2000),color:COLOR}],components:[row([button(`pepper:role:open:${key}`,text(group.button_label||'Choose '+groupLabel(key,group),80),1)])],allowed_mentions:mentions()};
 }
 
 /** A compact hub can group up to five categories into one public panel. */
 export function buildPepperRoleHub(config,keys,{title='Make it yours',description='Pick a category below. Your current choices appear privately, ready to update.'}={}) {
   if(!Array.isArray(keys)||!keys.length||keys.length>5)throw Error('A role hub supports one to five categories');
   const buttons=keys.map(key=>{const {group}=assertGroup(config,key);return button(`pepper:role:open:${key}`,groupLabel(key,group),1);});
-  return {embeds:[{title:text(title,256),description:text(description,2000),color:COLOR}],components:[row(buttons)],allowed_mentions:mentions()};
+  return {embeds:[{title:text(title,256),description:descriptionText(description,2000),color:COLOR}],components:[row(buttons)],allowed_mentions:mentions()};
 }
 
 /** Public rank picker: one tier dropdown, followed by a private division menu. */
 export function buildPepperRankPanel(key,group) {
   if(!KEY.test(key))throw Error('Invalid group key');
   scopeFor(group);if(!tiersFor(group).length)throw Error('A rank panel requires tier choices');
-  return {embeds:[{title:groupLabel(key,group),description:text(group.description||'Choose your tier, then your division. Picking a new rank replaces your previous rank role.',2000),color:COLOR}],components:[tierSelect(key,group),clearRow(key,group)],allowed_mentions:mentions()};
+  return {embeds:[{title:groupLabel(key,group),description:descriptionText(group.description||'Choose your tier, then your division. Picking a new rank replaces your previous rank role.',2000),color:COLOR}],components:[tierSelect(key,group),clearRow(key,group)],allowed_mentions:mentions()};
 }
 
 function privatePicker(key,group,held,tierKey=null) {
