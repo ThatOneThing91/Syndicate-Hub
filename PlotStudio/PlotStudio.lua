@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.18 | Storage Hunters
+  PLOT COPIER V4.19 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.18"
+local VERSION="4.19"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -903,6 +903,18 @@ local function flushDoor(cf,length,height,box,size,pivot)
 end
 -- Persist only piece indices as attachment references. Reconstruct them for
 -- older saves from geometry. Never use a source GUID for a destination call.
+-- Projecting windows can have a pivot more than a stud from the
+-- wall. Require the actual window envelope to reach the wall surface.
+function repair.windowFit(cf,length,height,box,size)
+    if not cf or not length or length<=0 or cf.UpVector.Y<.9999 or box.UpVector.Y<.9999 then return false end
+    local point=cf:PointToObjectSpace(box.Position)
+    local axis=size.X>=size.Z and box.RightVector or box.LookVector
+    local width,depth=math.max(size.X,size.Z),math.min(size.X,size.Z)
+    return math.abs(axis:Dot(cf.RightVector))>.9999 and
+        math.abs(point.Z)<=math.min(1.26,depth*.5+.26) and
+        math.abs(point.X)+width*.5<=length*.5+.02 and
+        math.abs(point.Y)+size.Y*.5<=height*.5+.02
+end
 local function supportPlan(bp,items,tick)
     local plan={openings={},supports={}}
     local walls,floors={},{}
@@ -1009,6 +1021,22 @@ local function supportPlan(bp,items,tick)
             end
             if source then
                 if mount.reason then p.wallUnresolved=true;p.wallReason=mount.reason else p.wallIndex=mount.index end
+            end
+            if not source and p.category=="Windows" and not p.wallIndex and
+                mount.reason=="unmatched source wall link" and unpackCf(p.boundsOffset) then
+                local found,n=nil,0
+                for _,wall in ipairs(walls) do
+                    local w=wall.p
+                    if tonumber(w.lv)==tonumber(p.lv) and repair.windowFit(wall.cf,tonumber(w.length),
+                        tonumber(w.height) or h,box,size) then
+                        found,n=wall.i,n+1
+                    end
+                end
+                if n==1 then
+                    mount.index,mount.reason,mount.recovered=found,nil,true
+                else
+                    mount.reason=mount.reason.." | "..n.." fitting walls"
+                end
             end
             plan.openings[i]=mount
         else
@@ -1619,11 +1647,23 @@ local function checkSupport(bp,plan,origin,physical,byGuid,matched,links,issues)
             if wall.lv and wall.lv~=tonumber(p.lv) then continue end
             local fits,close,separate=wallFit(wall.cf,wall.length,wall.height or tonumber(bp.storeyHeight) or 15,
                 box,mount.size,target,host and wall~=host and wall)
+            if mount.recovered and repair.windowFit(wall.cf,wall.length,wall.height or
+                tonumber(bp.storeyHeight) or 15,box,mount.size) then
+                if wall~=host then return "multiple live walls fit this window" end
+                fits=true
+            elseif mount.recovered and wall==host then
+                return "recovered wall no longer fits"
+            end
             if wall==host and not fits then return "wall no longer fits" end
+            -- The ordinary center test misses the far edge of deep bays.
+            if mount.recovered and wall~=host and wall.boundsCf and wall.size and
+                (wall.boundsCf.Position-box.Position).Magnitude<=(wall.size.Magnitude+mount.size.Magnitude)*.5 then
+                close,separate=true,false
+            end
             if wall~=host and close and not separate then
                 -- Check actual window bounds against short returns and end
-                -- walls. A positive projected gap proves disjoint boxes.
-                local clear=false
+                -- walls. Allow flush edges within coordinate rounding error.
+                local clear,penetration=false,math.huge
                 if host and p.category=="Windows" and wall.boundsCf and wall.size then
                     local frame=wall.boundsCf
                     local delta=frame.Position-box.Position
@@ -1631,10 +1671,17 @@ local function checkSupport(bp,plan,origin,physical,byGuid,matched,links,issues)
                         frame.RightVector,frame.LookVector,frame.UpVector}) do
                         local radii=box:VectorToObjectSpace(axis):Abs():Dot(mount.size)
                             +frame:VectorToObjectSpace(axis):Abs():Dot(wall.size)
-                        if math.abs(delta:Dot(axis))>radii*.5+.05 then clear=true;break end
+                        penetration=math.min(penetration,radii*.5-math.abs(delta:Dot(axis)))
+                        if penetration<=.002 then clear=true;break end
                     end
                 end
-                if not clear then return "another wall overlaps this opening" end
+                if not clear then
+                    if penetration<math.huge then
+                        return string.format("another wall overlaps this opening | wall at %s | overlap %.3f",
+                            tostring(origin:ToObjectSpace(wall.cf).Position),penetration)
+                    end
+                    return "another wall overlaps this opening"
+                end
             end
         end
         if obj then
@@ -3102,7 +3149,7 @@ local function issueSummary(bp,issues,origin,separated)
                     description..=" | "..(plan and roofDescription(plan) or "invalid roof")..
                         " | ridge "..tostring(desired and desired.RightVector).." | settings "..(#fields>0 and table.concat(fields,", ") or "none")
                 end
-                if (isDeck(p) or issue.kind=="missing" or p.kind=="Roof") and validSize(p.size) then
+                if (isDeck(p) or issue.kind=="missing" or p.kind=="Roof" or p.category=="Windows") and validSize(p.size) then
                     description=description.." | size "..table.concat(p.size," x ")
                     if issue.gaps then description=description.." | "..#issue.gaps.." uncovered rectangles" end
                 end
@@ -3127,6 +3174,10 @@ local function issueSummary(bp,issues,origin,separated)
                         description..=string.format(" | actual %.3f x %.3f x %.3f",size.X,size.Y,size.Z)
                     elseif issue.gridSnap then
                         description..=" | snapped to 0.25 grid"
+                        if desired then
+                            description..=string.format(" | plot-local correction X %+.3f Z %+.3f",
+                                desired.X-actual.X,desired.Z-actual.Z)
+                        end
                     end
                 end
                 if isCeiling(p) and issue.blocker and desired then
