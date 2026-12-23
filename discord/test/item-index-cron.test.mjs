@@ -19,12 +19,13 @@ removeObsoleteGetKeyDescription maintainFeatureChannel maintainMutationsReferenc
 maintainScriptReleaseFeed cleanupUnwantedReleaseMessage retirePurchaseFlow ensureStaffTicketTables ensureStaffTicketPanel
 retryStaffTicketDeletions ensurePlatformPanel syncExistingKeyAccessPanel maintainCommunitySetup ensureWelcomeStickerPool
 refreshExecutorStatus refreshRobloxUpdates sendExecutionLogs managementPost checkDepartedIssuances backfillMemberRoles syncMemberRoles`.split(/\s+/);
-function fixture(indexJob){
+function fixture(indexJob,pepperDisabled=false){
  const calls=[],errors=[],pending=[];
  const globals={GUILD_ID:'1563067666170646558',APPLICATION_ID:'1563150574805983252',discordApi:()=>{},console:{error:(...args)=>errors.push(args)},
   maintainItemIndexFeature:async(env,options)=>{calls.push('item-index');assert.equal(options.guildId,globals.GUILD_ID);assert.equal(options.applicationId,globals.APPLICATION_ID);assert.equal(options.discordApi,globals.discordApi);await indexJob?.();}};
  for(const name of regularJobs)globals[name]=async()=>{calls.push(name);};
- globals.runShadowPepper=async(env,options)=>{calls.push('shadow-pepper');assert.equal(options.applicationId,globals.APPLICATION_ID);assert.equal(options.maxJobs,20);};
+ globals.runShadowPepper=async(env,options)=>{calls.push('shadow-pepper');assert.equal(options.applicationId,globals.APPLICATION_ID);assert.equal(options.maxJobs,20);return {disabled:pepperDisabled};};
+ globals.maintainPepperSquads=async(env,options)=>{calls.push('pepper-squad-maintenance');assert.equal(options.applicationId,globals.APPLICATION_ID);};
  const routed=runInNewContext(`const ITEM_INDEX_CRON=${cronDeclaration};({cron:ITEM_INDEX_CRON,${handler}})`,globals);
  const env={DISCORD_BOT_TOKEN:'fixture',MEMBER_JOIN_GATEWAY:{getByName(name){assert.equal(name,'member-join-listener');return{async fetch(){calls.push('member-gateway');}};}}};
  const ctx={waitUntil(p){pending.push(p);}};
@@ -52,5 +53,10 @@ test('catalogue failure stays isolated instead of falling through to ordinary jo
 test('Shadow Pepper setup has a separate invocation and never starts other server jobs',async()=>{
  const f=fixture();await f.scheduled({cron:'*/1 * * * *'},f.env,f.ctx);
  assert.deepEqual(f.calls,['shadow-pepper']);assert.equal(f.pending.length,0);assert.equal(f.errors.length,0);
+});
+
+test('Shadow Peppers squad maintenance runs only after setup is disabled in its isolated invocation',async()=>{
+ const f=fixture(undefined,true);await f.scheduled({cron:'*/1 * * * *'},f.env,f.ctx);
+ assert.deepEqual(f.calls,['shadow-pepper','pepper-squad-maintenance']);assert.equal(f.pending.length,0);assert.equal(f.errors.length,0);
 });
 

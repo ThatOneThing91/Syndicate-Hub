@@ -1,6 +1,6 @@
 {
-  "schema_version": 1,
-  "replacement_note": "Replace {{key}} tokens with Discord channel mentions before posting. Buttons are ordinary HTTPS links; role controls are added by the bot implementation.",
+  "schema_version": 2,
+  "replacement_note": "Resolve {{key}} channel mentions before posting. Squad and stats component IDs are handled by the Shadow Peppers modules; role controls come from the stored curated role configuration.",
   "palette": {
     "primary": 8410574,
     "accent": 12991317
@@ -8,13 +8,13 @@
   "topics": {
     "welcome": "Welcome to Shadow Pepper. Start with the rules, choose your roles, then find your squad.",
     "rules": "The ground rules for every channel, voice room, and squad.",
-    "roles": "Choose your platform, region, and preferred modes. Update your choices whenever you like.",
+    "roles": "Set your platform, region, playstyle and Siege rank. Original role choices are available below; each menu shows your current selections privately.",
     "announcements": "Server updates, planned events, and important notices from the team.",
     "siege_chat": "Talk Siege: operators, matches, map changes, and everything between rounds.",
-    "stats": "Check your Rainbow Six Siege stats with Stat Tracker: type /r6 and select your player and platform. Full profiles: tracker.gg/r6siege.",
-    "ranked": "Find a ranked squad. Include platform, region, rank, mode, open slots, and voice room. Mark the post FULL when filled.",
-    "casual": "Find teammates for relaxed matches, learning, and warm-ups. Include platform, region, playlist, and open slots.",
-    "customs": "Organize customs, scrims, and community matches. Share start time with timezone, rules, and slots.",
+    "stats": "Tap Set up my profile once, then My profile to open your R6 Tracker page. For stats inside Discord, use Stat Tracker’s /r6 command.",
+    "ranked": "Tap Create squad to post a ranked squad card. Join or leave with the card buttons; hosts close recruiting when ready.",
+    "casual": "Tap Create squad for relaxed matches, warm-ups or learning. Pick your platform, region and open spots in the form.",
+    "customs": "Tap Create squad for a custom lobby. Add the start time, timezone and rules in the notes; players join with one button.",
     "strats": "Share site setups, callouts, operator tips, and match reviews. Add the map, site, and side.",
     "clips": "Aces, clutches, funny moments, and close calls. Credit the creator when sharing someone else's clip.",
     "news": "Staff-curated Siege news, patch notes, and official links. Discuss updates in siege-chat.",
@@ -30,8 +30,8 @@
       },
       "embeds": [
         {
-          "title": "SHADOW PEPPER",
-          "description": "Queue up. Find your squad. Make the next round count.\n\n**Start here**\n1. Read {{rules}}.\n2. Choose your platform, region, and playstyle in {{roles}}.\n3. Find teammates in {{ranked}}, {{casual}}, or {{customs}}.\n\n**Between matches**\nCheck your profile in {{stats}}, trade ideas in {{strats}}, and share your best moments in {{clips}}.\n\nAll ranks and platforms are welcome. Say hello in {{siege_chat}} or hang out in {{general}}.",
+          "title": "SHADOW PEPPERS",
+          "description": "**Your next squad starts here.**\n\n1. Read {{rules}}.\n2. Set your platform, region and rank in {{roles}}.\n3. Open {{ranked}}, {{casual}} or {{customs}} and tap **Create squad**.\n\n**Make it yours**\nSave your R6 profile in {{stats}}, share a play in {{clips}}, or trade ideas in {{strats}}.\n\nAll ranks are welcome. Say hello in {{siege_chat}} or catch up in {{general}}.",
           "color": 8410574,
           "footer": {
             "text": "Shadow Pepper • Rainbow Six Siege"
@@ -75,11 +75,11 @@
       },
       "embeds": [
         {
-          "title": "R6 TRACKER • PLAYER STATS",
-          "description": "**Check a player inside Discord**\nType `/r6`, choose the command from **Stat Tracker**, and complete the player/platform options Discord shows.\n\n**Open your full profile**\nUse **Open R6 Tracker** below to search on the website. Add your profile link to an LFG post so teammates can find the right account.\n\nIf a lookup fails, double-check the username and platform, or use the website button.",
+          "title": "R6 STATS • YOUR PLAYER PROFILE",
+          "description": "**Set it up once. Find it again with one tap.**\nSave your platform and exact player name below. **My profile** brings back your details and opens your full Tracker page.\n\n**Stats inside Discord**\nUse `/r6` from **Stat Tracker** and fill in the player/platform options Discord shows. Tap **Stats help** for a quick guide.",
           "color": 8410574,
           "footer": {
-            "text": "Shadow Pepper • Rainbow Six Siege"
+            "text": "Shadow Pepper • stats_guide"
           }
         }
       ],
@@ -89,12 +89,21 @@
           "components": [
             {
               "type": 2,
-              "style": 5,
-              "label": "Open R6 Tracker",
-              "url": "https://tracker.gg/r6siege",
-              "emoji": {
-                "name": "📊"
-              }
+              "style": 1,
+              "label": "Set up my profile",
+              "custom_id": "pepper:stats:setup"
+            },
+            {
+              "type": 2,
+              "style": 2,
+              "label": "My profile",
+              "custom_id": "pepper:stats:profile"
+            },
+            {
+              "type": 2,
+              "style": 2,
+              "label": "Stats help",
+              "custom_id": "pepper:stats:help"
             }
           ]
         }
@@ -106,12 +115,33 @@
       },
       "embeds": [
         {
-          "title": "FIND YOUR RANKED SQUAD",
-          "description": "Copy this into your post:\n```text\nPlatform:\nRegion:\nRank:\nRanked mode:\nNeed: __ players\nMic / comms:\nVoice room:\nTracker link (optional):\n```\nChoose the voice room you’re joining so teammates can find you. Be clear about the mode and pace you want. Edit your post to **FULL** when the squad is ready.",
+          "title": "🏆 Find your ranked squad",
           "color": 8410574,
+          "description": "**Create squad** opens a short form. Choose your platform, region, and open spots, then we post the card for you.\n\nTap **Join squad** on a card to claim a spot. The count updates as players join or leave. Hosts can close their post when it is time to play.\n\nAdd your preferred rank, mic needs, or playlist in the form.",
           "footer": {
-            "text": "Shadow Pepper • Rainbow Six Siege"
+            "text": "Shadow Peppers • One open post per host • Listings last 2 hours"
           }
+        }
+      ],
+      "components": [
+        {
+          "type": 1,
+          "components": [
+            {
+              "type": 2,
+              "custom_id": "pepper:squad:create:ranked",
+              "label": "Create squad",
+              "style": 1,
+              "disabled": false
+            },
+            {
+              "type": 2,
+              "custom_id": "pepper:squad:mine:ranked",
+              "label": "My squad",
+              "style": 2,
+              "disabled": false
+            }
+          ]
         }
       ]
     },
@@ -121,12 +151,33 @@
       },
       "embeds": [
         {
-          "title": "GOOD COMMS. LOW PRESSURE.",
-          "description": "Looking for warm-ups, relaxed games, or people to learn with? Post here.\n```text\nPlatform:\nRegion:\nPlaylist:\nNeed: __ players\nMic / no mic:\nVoice room:\nNew players welcome: yes / no\n```\nSet expectations before you queue. Keep it friendly, and mark your post **FULL** once everyone is in.",
+          "title": "🎮 Good comms. Low pressure.",
           "color": 8410574,
+          "description": "**Create squad** opens a short form. Choose your platform, region, and open spots, then we post the card for you.\n\nTap **Join squad** on a card to claim a spot. The count updates as players join or leave. Hosts can close their post when it is time to play.\n\nAdd your preferred rank, mic needs, or playlist in the form.",
           "footer": {
-            "text": "Shadow Pepper • Rainbow Six Siege"
+            "text": "Shadow Peppers • One open post per host • Listings last 2 hours"
           }
+        }
+      ],
+      "components": [
+        {
+          "type": 1,
+          "components": [
+            {
+              "type": 2,
+              "custom_id": "pepper:squad:create:casual",
+              "label": "Create squad",
+              "style": 1,
+              "disabled": false
+            },
+            {
+              "type": 2,
+              "custom_id": "pepper:squad:mine:casual",
+              "label": "My squad",
+              "style": 2,
+              "disabled": false
+            }
+          ]
         }
       ]
     },
@@ -136,12 +187,33 @@
       },
       "embeds": [
         {
-          "title": "CUSTOMS & COMMUNITY MATCHES",
-          "description": "Set up a friendly custom, a scrim, or a server game night.\n```text\nPlatform / lobby requirements:\nRegion:\nStart time + timezone:\nFormat / maps:\nRules:\nPlayers needed:\nHost / voice room:\n```\nConfirm the format and rules before the first round. Add **FULL**, **STARTED**, or **CANCELLED** to keep everyone informed.",
+          "title": "⚔️ Customs & community matches",
           "color": 8410574,
+          "description": "**Create squad** opens a short form. Choose your platform, region, and open spots, then we post the card for you.\n\nTap **Join squad** on a card to claim a spot. The count updates as players join or leave. Hosts can close their post when it is time to play.\n\nAdd a start time, timezone, and any lobby rules in the notes.",
           "footer": {
-            "text": "Shadow Pepper • Rainbow Six Siege"
+            "text": "Shadow Peppers • One open post per host • Listings last 2 hours"
           }
+        }
+      ],
+      "components": [
+        {
+          "type": 1,
+          "components": [
+            {
+              "type": 2,
+              "custom_id": "pepper:squad:create:customs",
+              "label": "Create squad",
+              "style": 1,
+              "disabled": false
+            },
+            {
+              "type": 2,
+              "custom_id": "pepper:squad:mine:customs",
+              "label": "My squad",
+              "style": 2,
+              "disabled": false
+            }
+          ]
         }
       ]
     },

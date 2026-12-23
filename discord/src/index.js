@@ -1,4 +1,4 @@
-import { runShadowPepper, handleShadowPepperInteraction, PEPPER_GUILD_ID } from "./shadow-pepper.mjs";
+import { runShadowPepper, handleShadowPepperInteraction, maintainPepperSquads, PEPPER_GUILD_ID } from "./shadow-pepper.mjs";
 import { maintainItemIndexFeature, handleItemIndexInteraction, handleItemIndexPublicRequest } from "./item-index.mjs";
 // Keep the catalogue in its own scheduled invocation and external-request budget.
 export const ITEM_INDEX_CRON = "0-59 * * * *";
@@ -5084,7 +5084,8 @@ export default {
 async scheduled(event,env,ctx){
   if(!env.DISCORD_BOT_TOKEN)return;
   if(event.cron==="*/1 * * * *"){
-   await runShadowPepper(env,{discordApi,applicationId:APPLICATION_ID,maxJobs:20}).catch(e=>console.error("Shadow Pepper setup",String(e)));
+   const setup=await runShadowPepper(env,{discordApi,applicationId:APPLICATION_ID,maxJobs:20}).catch(e=>console.error("Shadow Pepper setup",String(e)));
+   if(setup?.disabled)await maintainPepperSquads(env,{discordApi,applicationId:APPLICATION_ID}).catch(e=>console.error("Shadow Peppers squads",String(e)));
    return;
   }
   if(event.cron===ITEM_INDEX_CRON){
@@ -5169,7 +5170,7 @@ async scheduled(event,env,ctx){
   if(!await validSignature(req,raw))return new Response("Invalid Discord signature",{status:401});
   let i;try{i=JSON.parse(raw)}catch{return new Response("Invalid JSON",{status:400})}
   if(i.type===1)return new Response(JSON.stringify({type:1}),{headers:{"content-type":"application/json"}});
-  if(i.guild_id===PEPPER_GUILD_ID)return (await handleShadowPepperInteraction(i,env,ctx,{discordApi,applicationId:APPLICATION_ID}))||reply("Use the platform and playstyle menus in Shadow Pepper’s roles channel. For stats, choose Stat Tracker’s /r6 command.");
+  if(i.guild_id===PEPPER_GUILD_ID)return (await handleShadowPepperInteraction(i,env,ctx,{discordApi,applicationId:APPLICATION_ID}))||reply("Use the controls in Shadow Peppers’ roles, squad, or R6 stats channels.");
   if(![2,3,4,5].includes(i.type)||i.guild_id!==GUILD_ID)return reply("This bot is only available in the Syndicate Hub server.");
   if(i.type===3&&String(i.data?.custom_id||"").startsWith("item_index:"))return handleItemIndexInteraction(i,env,ctx,{applicationId:APPLICATION_ID});
   const staffTicketAction=String(i.data?.custom_id||"");

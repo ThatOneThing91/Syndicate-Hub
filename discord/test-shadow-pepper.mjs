@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {PEPPER_GUILD_ID as G,ensurePepperTables,resolvePepperRefs,validatePepperRequest,executePepperJob,makePepperApi,runShadowPepper,handleShadowPepperInteraction} from './src/shadow-pepper.mjs';
 
+const BOT_ROLE='99999999999999999';
 const APP='1563150574805983252', MEMBER='11111111111111111', FOREIGN='22222222222222222';
 function database() {
   const db=new DatabaseSync(':memory:');
@@ -14,14 +15,14 @@ function database() {
 }
 function fake() {
   let next=80000000000000000n;
-  const state={channels:[],roles:[],messages:[],calls:[],memberRoles:[],pins:[]};
+  const state={channels:[],roles:[{id:BOT_ROLE,name:'Bot',permissions:'8',position:100,managed:true}],messages:[],calls:[],memberRoles:[],pins:[]};
   const api=async(env,path,method='GET',body)=>{
     state.calls.push({path,method,body});
     const p=path.split('?')[0];let data;
     if(p===`/guilds/${G}`&&method==='GET') data={id:G,name:'Shadow Peppers'};
     else if(p===`/guilds/${G}/channels`&&method==='GET')data=state.channels;
     else if(p===`/guilds/${G}/roles`&&method==='GET')data=state.roles;
-    else if(p===`/guilds/${G}/members/${APP}`)data={user:{id:APP},roles:[]};
+    else if(p===`/guilds/${G}/members/${APP}`)data={user:{id:APP},roles:[BOT_ROLE]};
     else if(p===`/guilds/${G}/members/${MEMBER}`&&method==='GET')data={user:{id:MEMBER},roles:state.memberRoles};
     else if(p.startsWith(`/guilds/${G}/members/${MEMBER}/roles/`)) {
       const id=p.split('/').at(-1);
@@ -107,7 +108,7 @@ await assert.rejects(executePepperJob(env,makePepperApi(env,f.api),{method:'PATC
 
 // Self-service replaces only the selected group; unrelated member roles survive.
 const pc='66666666666666666',xbox='77777777777777777',unrelated='88888888888888888';
-f.state.roles.push({id:pc,name:'PC',permissions:'0',managed:false},{id:xbox,name:'Xbox',permissions:'0',managed:false});
+f.state.roles.push({id:pc,name:'PC',permissions:'0',position:1,managed:false},{id:xbox,name:'Xbox',permissions:'0',position:2,managed:false});
 f.state.memberRoles=[xbox,unrelated];
 await env.DB.prepare('UPDATE shadow_pepper_config SET role_config=?').bind(JSON.stringify({channel_id:channel.id,groups:{platform:{mode:'multi',roles:{pc,xbox}}}})).run();
 const tasks=[];

@@ -1,4 +1,8 @@
 // Shadow Pepper's isolated, opt-in server migration. No public administration endpoint.
+import {handlePepperRoleInteraction, ensurePepperRoleTables} from './shadow-pepper-roles.mjs';
+import {handlePepperStatsInteraction, ensurePepperStatsTables} from './shadow-pepper-stats.mjs';
+import {handlePepperSquadInteraction, ensurePepperSquadTables} from './shadow-pepper-squads.mjs';
+export {maintainPepperSquads} from './shadow-pepper-squads.mjs';
 export const PEPPER_GUILD_ID = "1481877784413606041";
 const BASE = `/guilds/${PEPPER_GUILD_ID}`;
 const ID = /^\d{16,22}$/;
@@ -13,6 +17,9 @@ export async function ensurePepperTables(env) {
     env.DB.prepare("CREATE TABLE IF NOT EXISTS shadow_pepper_refs(key TEXT PRIMARY KEY,id TEXT NOT NULL,kind TEXT NOT NULL)"),
     env.DB.prepare("CREATE TABLE IF NOT EXISTS shadow_pepper_jobs(id INTEGER PRIMARY KEY,spec TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',attempts INTEGER NOT NULL DEFAULT 0,lease_until INTEGER NOT NULL DEFAULT 0,lease_token TEXT,result TEXT,last_error TEXT,updated_at TEXT)")
   ]);
+  await ensurePepperRoleTables(env);
+  await ensurePepperStatsTables(env);
+  await ensurePepperSquadTables(env);
 }
 
 export function resolvePepperRefs(value, refs) {
@@ -189,37 +196,11 @@ export async function runShadowPepper(env,{discordApi,applicationId,maxJobs=10})
   return {completed};
 }
 
-export async function handleShadowPepperInteraction(i,env,ctx,{discordApi,applicationId}) {
+export async function handleShadowPepperInteraction(i,env,ctx,services) {
   if (String(i.guild_id)!==PEPPER_GUILD_ID) return null;
   const custom=String(i.data?.custom_id||'');
-  if (i.type!==3 || !custom.startsWith('pepper:roles:')) return reply('Use the Shadow Pepper role panel or Stat Tracker’s /r6 command.');
-  const groupKey=custom.slice('pepper:roles:'.length);
-  const row=await env.DB.prepare('SELECT role_config FROM shadow_pepper_config WHERE id=1').first();
-  const config=JSON.parse(row?.role_config||'{}');
-  const group=config.groups?.[groupKey];
-  const entries=Object.entries(group?.roles||{});
-  const choices=i.data?.values||[];
-  if (!group || String(i.channel_id)!==String(config.channel_id) || !ID.test(String(i.member?.user?.id||'')) || !entries.length || entries.length>8 || !Array.isArray(choices) || choices.some(x=>!Object.hasOwn(group.roles,x)) || (group.mode==='single'&&choices.length>1)) return reply('This role selection is no longer available. Reopen the current roles panel.');
-  const task=async()=>{
-    const api=makePepperApi(env,discordApi,20);
-    const catalog=await api(BASE+'/roles');
-    const ids=entries.map(([,id])=>String(id));
-    if (new Set(ids).size!==ids.length || ids.some(id=>!ID.test(id)||id===PEPPER_GUILD_ID||!catalog.some(r=>r.id===id&&!r.managed&&String(r.permissions)==='0'))) throw Error('Role panel configuration needs a staff review.');
-    const member=await api(BASE+'/members/'+i.member.user.id);
-    const wanted=new Set(choices.map(x=>String(group.roles[x])));
-    const held=new Set(member.roles||[]);
-    let changed=0;
-    for(const id of ids) {
-      if(wanted.has(id)===held.has(id))continue;
-      // This is the sole DELETE operation: only the invoking member's explicit, nonprivileged panel role.
-      await api(BASE+'/members/'+i.member.user.id+'/roles/'+id,wanted.has(id)?'PUT':'DELETE');changed++;
-    }
-    return changed?'Your roles have been updated.':'Your roles already match that selection.';
-  };
-  ctx.waitUntil((async()=>{
-    let content;
-    try{content=await task();}catch(e){content='Could not update roles. '+String(e.message||e).slice(0,200);}
-    await discordApi(env,'/webhooks/'+applicationId+'/'+i.token+'/messages/@original','PATCH',{content,allowed_mentions:{parse:[]}});
-  })());
-  return new Response(JSON.stringify({type:5,data:{flags:64}}),{headers:{'content-type':'application/json'}});
+  if (/^pepper:roles?:/.test(custom)) return handlePepperRoleInteraction(i,env,ctx,services);
+  if (custom.startsWith('pepper:stats:')) return handlePepperStatsInteraction(i,env,ctx,services);
+  if (custom.startsWith('pepper:squad:')) return handlePepperSquadInteraction(i,env,ctx,services);
+  return reply('Use the controls in Shadow Peppers’ roles, squad, or R6 stats channels.');
 }
