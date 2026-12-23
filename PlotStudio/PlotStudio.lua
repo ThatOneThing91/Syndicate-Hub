@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.23 | Storage Hunters
+  PLOT COPIER V4.24 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.23"
+local VERSION="4.24"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -1004,6 +1004,42 @@ function repair.windowFit(cf,length,height,box,size)
         math.abs(point.X)+width*.5<=length*.5+.02 and
         math.abs(point.Y)+size.Y*.5<=height*.5+.02
 end
+-- Evaluate the physical panel, not its assigned storey. Custom panels
+-- can begin on the level below the window they support.
+function repair.panelFits(frame,dims,box,size)
+    if not frame or not dims or not box or not size or math.abs(box.UpVector.Y)<.999 then return false end
+    local normal=box.LookVector
+    local across=box.RightVector
+    if size.Z>size.X then normal,across=across,normal end
+    local function extent(axis)
+        local v=frame:VectorToObjectSpace(axis):Abs()
+        if math.max(v.X,v.Y,v.Z)<.9999 then return nil end
+        return v:Dot(dims)*.5
+    end
+    local w,h,d=extent(across),extent(box.UpVector),extent(normal)
+    if not w or not h or not d or d<.02 or d>1.01 or h<2 then return false end
+    local delta=box.Position-frame.Position
+    return math.abs(delta:Dot(normal))<=d+.06 and
+        math.abs(delta:Dot(across))+math.max(size.X,size.Z)*.5<=w+.05 and
+        math.abs(delta:Dot(box.UpVector))+size.Y*.5<=h+.05
+end
+function repair.panelMount(bp,mount,ref)
+    local n,choice,linked=0
+    for j,q in ipairs(bp.parts) do
+        if q.category~="Shapes" or q.kind~="Item" or q.deck or q.grouped or not validSize(q.size) then continue end
+        local cf,offset=unpackCf(q.cf),unpackCf(q.boundsOffset)
+        if cf and offset and repair.panelFits(cf*offset,Vector3.new(tonumber(q.size[1]),
+            tonumber(q.size[2]),tonumber(q.size[3])),mount.box,mount.size) then
+            n+=1;choice=j
+            if ref and q.finishGuid and tostring(q.finishGuid)==ref then linked=j end
+        end
+    end
+    if linked or (not ref and n==1) then
+        mount.index,mount.panel,mount.reason=linked or choice,true,nil
+    else
+        mount.reason=mount.reason.." | "..n.." fitting shape panels"
+    end
+end
 local function supportPlan(bp,items,tick)
     local plan={openings={},supports={}}
     local walls,floors={},{}
@@ -1127,6 +1163,12 @@ local function supportPlan(bp,items,tick)
                     mount.index,mount.reason,mount.recovered=found,nil,true
                 else
                     mount.reason=mount.reason.." | "..n.." fitting walls | "..same.." saved on level, "..#walls.." total"
+                end
+            end
+            if mount.reason and mount.reason:find("unmatched source wall link",1,true) and #walls==0 then
+                if source and ref then p.panelRef=ref end
+                if not source and not p.wallIndex and unpackCf(p.boundsOffset) then
+                    repair.panelMount(bp,mount,p.panelRef)
                 end
             end
             plan.openings[i]=mount
@@ -1778,6 +1820,17 @@ local function checkSupport(bp,plan,origin,physical,byGuid,matched,links,issues)
         local host=index and objects[links[index]]
         local obj=links[i]
         if index and not host then return "waiting for wall #"..index end
+        if mount.panel then
+            if not host or host.category~="Shapes" or host.grouped or not host.guid or not byGuid[host.guid] or
+                not repair.panelFits(host.boundsCf,host.size,box,mount.size) then return "shape panel changed" end
+            for _,other in ipairs(physical) do
+                if other~=host and other.category=="Shapes" and repair.panelFits(other.boundsCf,other.size,box,mount.size) then
+                    return "multiple live shape panels fit"
+                end
+            end
+            if obj and wallReference(obj)~=host.guid then return "shape attachment not verified" end
+            if not obj and issues[i] and issues[i].kind=="missing" then issues[i].panel=index end
+        end
         if mount.checkWalls then
             local h=tonumber(bp.storeyHeight) or 15
             if not host.guid or not byGuid[host.guid] then return "wall ID missing or duplicated" end
@@ -1844,7 +1897,7 @@ local function checkSupport(bp,plan,origin,physical,byGuid,matched,links,issues)
         if obj then
             local ref=wallReference(obj)
             if ref and (not host or ref~=host.guid) then return "attached to a different wall" end
-            if host and solidAtOpening(host,box.Position) then
+            if host and solidAtOpening(mount.panel and {object=host.object,cf=host.boundsCf} or host,box.Position) then
                 return "solid wall behind existing "..p.category.." #"..i..". Clear that opening before repair"
             end
         elseif issues[i] and issues[i].kind=="missing" then
@@ -4052,11 +4105,27 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         if not active() then return false end
         local key=tostring(i)
         local wall=state.issues[i] and state.issues[i].wall
+        local panel=state.issues[i] and state.issues[i].panel
+        if panel then
+            if repair.guest or not wall or not wall.object:IsDescendantOf(own) then return false end
+            local ok,box,size=pcall(function()
+                local obj=wall.object
+                if obj:IsA("BasePart") then return obj.CFrame,obj.Size end
+                local children=obj:GetChildren()
+                if #children==1 and children[1]:IsA("BasePart") then
+                    return children[1].CFrame,children[1].Size
+                end
+                return obj:GetBoundingBox()
+            end)
+            if not ok or (box.Position-wall.boundsCf.Position).Magnitude>.01 or
+                rotationError(box,wall.boundsCf)>.1 or (size-wall.size).Magnitude>.01 then return false end
+            log("Trying opening #"..i.." on verified shape #"..panel)
+        end
         if wall and (not wall.object:IsDescendantOf(own) or
             wall.object:GetAttribute("GUID")==nil or
             tostring(wall.object:GetAttribute("GUID"))~=wall.guid or
-            wall.object:GetAttribute("WallCFrame")~=wall.cf or
-            wall.object:GetAttribute("WallLength")~=wall.length) then
+            (not panel and (wall.object:GetAttribute("WallCFrame")~=wall.cf or
+            wall.object:GetAttribute("WallLength")~=wall.length))) then
             log("Held opening #"..i..". The destination wall changed.")
             return false
         end
@@ -4277,6 +4346,17 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             if not active() then return end
             task.wait(pass==1 and .4 or .7)
             if not scan() then return end
+            if before.issues[index] and before.issues[index].panel and attempted[index] and not state.matched[index] then
+                for _,delay in ipairs({.5,1,1.5}) do
+                    task.wait(delay)
+                    if not scan() then return end
+                    if state.matched[index] then break end
+                end
+                if not state.matched[index] then
+                    stopped="Panel attachment #"..index.." unconfirmed. Check this opening in Build."
+                    return
+                end
+            end
             if style and not state.matched[index] then
                 for _,delay in ipairs({.5,1,1.5}) do
                     if not active() or state.matched[index] then break end
@@ -4956,6 +5036,12 @@ local function paste(onlyLevel,request)
         if ceilingPreview then detail.Text=ceilingPreview.." Moves: "..n end
         local summary=state.plan.deferred and ("No pieces detected | "..#bp.parts.." saved") or
             (state.count.."/"..#bp.parts.." correct")
+        local panels=0
+        for _,issue in pairs(state.issues) do if issue.panel and issue.kind=="missing" then panels+=1 end end
+        if panels>0 and not repair.guest then
+            detail.Text=panels.." panel openings. May cost currency. Stops on first unverified attachment."
+            log(detail.Text)
+        end
         if profile and profile.furnitureOnly then
             pasteButton.Text="TRY MOVES ("..n..")"
             detail.Text="Own plot only. No purchases. Stops on an unverified move."
