@@ -1,11 +1,11 @@
 --[[
-  PLOT COPIER V4.20 | Storage Hunters
+  PLOT COPIER V4.21 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
   DELETE BASE removes only a selected local or session blueprint after confirmation.
   Paste is experimental, verifies each supported category, and never deletes items.
-  CHECK SPOTS is read-only. PASTE / REPAIR always targets your own plot.
+  CHECK SPOTS is read-only. BUILD FOR selects an authorized destination separately from COPY PLOT.
 ]]
 local Players=game:GetService("Players")
 local RS=game:GetService("ReplicatedStorage")
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.20"
+local VERSION="4.21"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -322,6 +322,93 @@ local function ownPlot()
         if plotOwner(p) then return p end
     end
 end
+-- The native build menu selects the server target. Never send a guessed
+-- SetBuildTarget argument or use a copied plot's ID as authorization.
+do
+    local pg=player:WaitForChild("PlayerGui")
+    local labels={}
+    local function track(obj)
+        if obj:IsA("TextLabel") or obj:IsA("TextButton") then labels[obj]=true end
+    end
+    if pg.DescendantAdded then
+        connect(pg.DescendantAdded,track)
+        connect(pg.DescendantRemoving,function(obj) labels[obj]=nil end)
+        for _,obj in ipairs(pg:GetDescendants()) do track(obj) end
+    end
+    local function visible(obj)
+        while obj and obj~=pg do
+            if obj==GUI or (obj:IsA("ScreenGui") and obj.Enabled==false) or
+                (obj:IsA("GuiObject") and not obj.Visible) or
+                obj.Name=="ExperienceChat" or obj.Name=="Chat" then return false end
+            obj=obj.Parent
+        end
+        return obj==pg
+    end
+    function repair.banner()
+        if not pg.DescendantAdded then
+            table.clear(labels)
+            for _,obj in ipairs(pg:GetDescendants()) do track(obj) end
+        end
+        local name,money
+        for obj in pairs(labels) do
+            local raw=obj.Text
+            if not raw or not raw:find("Building on",1,true) or not visible(obj) then continue end
+            local t=raw:gsub("<[^>]*>",""):gsub("’","'"):gsub("%s+"," "):lower()
+            if not t:match("^%s*building on ") then continue end
+            local who=t:match("^%s*building on @?([%w_]+)'s plot")
+            if not who or name then return "?",false end
+            name=who
+            money=t:match("%$%s*([%d,%.]+)%s*[kmbt]?%s+left")
+        end
+        return name,money and money:find("[1-9]")~=nil
+    end
+    function repair.destination()
+        local g=repair.guest
+        local name,funds=repair.banner()
+        if not g then
+            if name and name~=player.Name:lower() then return nil,"Exit guest build mode or select BUILD FOR." end
+            return ownPlot()
+        end
+        if not g.plot.Parent or g.plot.Parent~=workspace:FindFirstChild("_Plots") or
+            g.owner.Parent~=Players or ownerInfo(g.plot)~=g.owner then
+            return nil,"Player or plot changed. Select BUILD FOR again."
+        end
+        if name~=g.owner.Name:lower() then return nil,"Open Build on @"..g.owner.Name.."'s plot with access." end
+        for _,p in ipairs(Players:GetPlayers()) do
+            if p~=g.owner and p.DisplayName:lower()==name then return nil,"Ambiguous build banner." end
+        end
+        if not funds then return g.plot,"No positive build allowance shown for @"..g.owner.Name end
+        return g.plot
+    end
+    function repair.allowed(plot)
+        local dst,why=repair.destination()
+        return dst==plot and not why,why
+    end
+    function repair.visit(plot)
+        local char=player.Character
+        local cf=plotFrame(plot)
+        if not char or not cf or not char:FindFirstChild("HumanoidRootPart") then return false end
+        local base=plot:FindFirstChild("Base")
+        local floor=base and base:FindFirstChild("Floor")
+        if not floor or not floor:IsA("BasePart") then return false end
+        local params=RaycastParams.new()
+        params.FilterDescendantsInstances={char}
+        params.RespectCanCollide=true
+        local size=floor.Size
+        for _,z in ipairs({-.42,.42,0}) do
+            for _,x in ipairs({0,-.4,.4}) do
+                local at=floor.CFrame*Vector3.new(size.X*x,size.Y/2+7,size.Z*z)
+                local hit=workspace:Raycast(at,Vector3.new(0,-9,0),params)
+                if hit and hit.Instance:IsDescendantOf(plot) and hit.Normal.Y>.98 and
+                    math.abs(hit.Position.Y-cf.Y)<1 then
+                    char:PivotTo(CFrame.new(hit.Position+Vector3.new(0,4,0))*CFrame.Angles(0,math.rad(plot:GetAttribute("RotationY") or 0),0))
+                    return true
+                end
+            end
+        end
+        return false
+    end
+end
 local function getSelectedPlot()
     for _,p in ipairs(plots()) do
         if p.Name==selectedPlot then return p end
@@ -357,7 +444,9 @@ local function levelChecks(plot,issues,bp)
     local result={}
     if not next(needs) then return result end
     local cfg,pending=plotConfig()
+    local subject=repair.guest and repair.guest.owner or player
     local jobs=accessJobs[plot] or {}
+    if jobs.subject~=subject then jobs={subject=subject} end
     accessJobs[plot]=jobs
     for lv in pairs(needs) do
         if pending then
@@ -368,7 +457,7 @@ local function levelChecks(plot,issues,bp)
                 job={}
                 jobs[lv]=job
                 task.spawn(function()
-                    local ok,allowed=pcall(cfg.IsStoreyUnlocked,player,lv)
+                    local ok,allowed=pcall(cfg.IsStoreyUnlocked,subject,lv)
                     if not ok then job.reason="access unavailable"
                     elseif allowed==false then job.reason="locked" end
                     job.done=true
@@ -1259,7 +1348,13 @@ local left=round(make("Frame",{Position=UDim2.fromOffset(14,panelY),
 local right=round(make("Frame",{Position=UDim2.fromOffset(30+panelW,panelY),
     Size=UDim2.fromOffset(panelW,panelH),BackgroundColor3=COLORS.side,
     BorderSizePixel=0},win),9)
-txt(left,"VISIBLE PLOTS",10,8,panelW-20,22,12,COLORS.ink,true)
+repair.selector=btn(left,"BUILD FOR ▾  ME",6,4,panelW-12,25,function()
+    if busy then return end
+    disarm()
+    repair.picking=not repair.picking
+    repair.redraw(true)
+end,true)
+repair.selector.TextSize=11
 txt(right,"SAVED BASES",10,8,panelW-20,22,12,COLORS.ink,true)
 local function scroll(parent)
     local f=make("ScrollingFrame",{Position=UDim2.fromOffset(6,33),
@@ -1313,8 +1408,21 @@ local plotListSignature=nil
 local updatePlotRows
 updatePlotRows=function(force)
     local rows={}
-    local identity={}
+    local identity={repair.picking and "pick" or "source"}
+    repair.selector.Text=repair.picking and "CANCEL  •  PICK PLAYER" or
+        ("BUILD FOR ▾  "..(repair.guest and "@"..repair.guest.owner.Name or "ME"))
+    repair.selector.TextTruncate=Enum.TextTruncate.AtEnd
+    if repair.picking then table.insert(rows,{id=false,label="My plot"}) end
     for _,p in ipairs(plots()) do
+        if repair.picking then
+            local owner=ownerInfo(p)
+            if owner and owner~=player then
+                local label="@"..owner.Name.."  •  "..p.Name
+                table.insert(rows,{id={owner=owner,plot=p},label=label})
+                table.insert(identity,label)
+            end
+            continue
+        end
         local label=p.Name.."  •  "..plotOwnerLabel(p)
         rows[#rows+1]={id=p.Name,label=label}
         identity[#identity+1]=label
@@ -1325,6 +1433,20 @@ updatePlotRows=function(force)
     fillScroll(leftScroll,rows,selectedPlot,function(value)
         if busy then return end
         disarm()
+        if repair.picking then
+            repair.picking=false
+            if value and (value.owner.Parent~=Players or ownerInfo(value.plot)~=value.owner) then
+                updatePlotRows(true);inform("Plot changed. Select again.",true);return
+            end
+            repair.guest=value or nil
+            updatePlotRows(true)
+            if not value then inform("My plot selected. Exit guest Build before pasting.");return end
+            local dst,why=repair.destination()
+            if dst then inform(why or ("Building for @"..value.owner.Name),why~=nil);return end
+            local ok,arrived=pcall(repair.visit,value.plot)
+            inform((ok and arrived and "Open Build on " or "Go to and open Build on ").."@"..value.owner.Name.."'s plot.")
+            return
+        end
         selectedPlot=value
         local plot=getSelectedPlot()
         if plot then
@@ -1333,6 +1455,7 @@ updatePlotRows=function(force)
         updatePlotRows(true)
     end)
 end
+repair.redraw=updatePlotRows
 refresh=function()
     updatePlotRows(true)
     fillScroll(rightScroll,sortedLibrary(),selectedBase,function(value)
@@ -2308,7 +2431,7 @@ local function finishRemotes()
 end
 local function sameDestination(plot,origin)
     if not alive or not plot or not plot.Parent or plot.Parent~=workspace:FindFirstChild("_Plots")
-        or not plotOwner(plot) then return false end
+        or repair.destination()~=plot then return false end
     local cf=plotFrame(plot)
     return cf and (cf.Position-origin.Position).Magnitude<.01 and rotationError(cf,origin)<.1
 end
@@ -2325,7 +2448,8 @@ local function syncFinishes()
         inform("This save has no color data. Copy the original plot again.",true)
         return
     end
-    local plot=ownPlot()
+    local plot,why=repair.destination()
+    if why then inform(why,true);return end
     local origin=plot and plotFrame(plot)
     if not origin then inform("Your owned plot is unavailable",true);return end
     local physical=scene(plot)
@@ -2376,7 +2500,7 @@ local function syncFinishes()
         local runOk,problem=pcall(function()
             local confirmedChanges=0
             local function active()
-                return not cancel and sameDestination(plot,origin)
+                return not cancel and sameDestination(plot,origin) and repair.allowed(plot)
             end
             local function present(job)
                 return job.object:IsDescendantOf(plot) and
@@ -2448,7 +2572,7 @@ end
 local function progressPath(bp,plot)
     local identity=safeName(bp.name or "SavedBase")
     return folder.."/_progress_"..identity.."_"..
-        tostring(bp.created or 0).."_"..safeName(plot.Name)..".json"
+        tostring(bp.created or 0).."_"..safeName(plot.Name)..(repair.guest and "_guest_"..repair.guest.owner.UserId or "")..".json"
 end
 -- Only free-standing items use this path. Structural, wall-mounted, stock
 -- and grouped objects have different placement rules.
@@ -3004,6 +3128,7 @@ local function moveProfile()
     return profile
 end
 local function getProfile()
+    if repair.guest then return nil,"Guest builds use direct placement only." end
     local ok,profile,reason=pcall(moveProfile)
     if not ok then return nil,"Invalid local movement diagnostic" end
     return profile,reason
@@ -3546,7 +3671,8 @@ local function checkSpots()
     disarm()
     local bp=chooseBase()
     if not bp then inform("Select a saved base",true);return end
-    local own=ownPlot()
+    local own,why=repair.destination()
+    if not own and why then disarm();inform(why,true);return end
     local origin=plotFrame(own)
     if not origin then inform("Your owned plot is unavailable",true);return end
     local progress=readProgress(bp,own)
@@ -3720,6 +3846,10 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     local stopped
     local function active()
         if not alive or cancel or stopped then return false end
+        if repair.guest then
+            local ok,reason=repair.allowed(own)
+            if not ok then stopped=reason or "Build target changed";return false end
+        end
         if not sameDestination(own,origin) then
             stopped="Destination or ownership changed"
             return false
@@ -4535,7 +4665,8 @@ local function paste(onlyLevel,request)
     if busy then inform("Already transferring. Use STOP if needed.",true);return end
     local bp=chooseBase()
     if not bp then disarm();inform("Select a saved base on the right or use COPY PLOT.",true);return end
-    local own=ownPlot()
+    local own,why=repair.destination()
+    if not own and why then disarm();inform(why,true);return end
     local origin=plotFrame(own)
     if not origin then disarm();inform("Your owned plot is unavailable",true);return end
     previewStatus(request,1,own.Name.." | Reading saved progress")
@@ -4568,6 +4699,10 @@ local function paste(onlyLevel,request)
         return
     end
     local floorRows=showFloors(bp,state)
+    if repair.guest then
+        local ok,reason=repair.allowed(own)
+        if not ok then disarm();inform(reason or "Build target changed",true);return end
+    end
     if onlyLevel=="roof" then
         local i
         for index,p in ipairs(bp.parts) do
@@ -4778,7 +4913,7 @@ local function paste(onlyLevel,request)
             inform(own.Name.." | "..summary..". Tap again to move.")
             return
         end
-        inform(warning..own.Name.." | "..summary..". Tap again to build.",overlap)
+        inform(warning..(repair.guest and "@"..repair.guest.owner.Name.." " or "")..own.Name.." | "..summary..". Tap again to build.",overlap)
         return
     end
     disarm()
@@ -4801,7 +4936,7 @@ local function requestPaste(level)
     if deletion or (armed and armed.onlyLevel~=level) then disarm() end
     local request={paste=true,level=level,seconds=0,idle=0}
     checking=request
-    previewStatus(request,1,"Checking "..(level=="roof" and "roofs" or level and "F"..(level+1) or "your plot").." | Finding destination")
+    previewStatus(request,1,"Checking "..(level=="roof" and "roofs" or level and "F"..(level+1) or (repair.guest and "@"..repair.guest.owner.Name or "your plot")).." | Finding destination")
     if task.delay then task.delay(1,previewClock,request) end
     if level==nil then pasteButton.Text="CHECKING..." end
     task.wait()
@@ -5182,6 +5317,7 @@ do
         end
 
         function stack.start()
+            if repair.guest or repair.banner() then inform("Stack on your own plot only.",true);return false end
             if busy then inform("Stop the active build before stacking squares.",true);return false end
             if not alive then return false end
             local own=ownPlot()
