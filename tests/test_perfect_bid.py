@@ -3,8 +3,9 @@
 Usage: python tests/test_perfect_bid.py /path/to/luau /path/to/plain-source.lua
 
 An explicit editable source is required. This test never opens the packaged
-StorageHunters build. Only game state, time, positioning and submission are
-mocked; the controller is extracted unchanged from the candidate source.
+StorageHunters build. Game state, time, positioning and the remote are mocked;
+the driver, reader, visibility gates and submission callback are extracted
+unchanged from the candidate source.
 """
 from pathlib import Path
 import subprocess
@@ -23,6 +24,30 @@ controller = source[start:end]
 reader_start = source.index("local function createPerfectAuctionBidReader(deps)")
 reader_end = source.index("-- End live perfect-bid reader.", reader_start)
 reader = source[reader_start:reader_end]
+binding_start = source.index(
+    "-- Bind the shared driver to the current auction and the game's own hit reader."
+)
+
+
+def binding_callback(name):
+    prefix = f"{name} = "
+    callback_start = source.index(prefix + "function(", binding_start) + len(prefix)
+    callback_end = source.index("\n        end,", callback_start) + len("\n        end")
+    return source[callback_start:callback_end]
+
+
+target_prefix = "targetReady = "
+target_start = source.index(target_prefix, binding_start) + len(target_prefix)
+target_end = source.index(",\n", target_start)
+bindings = (
+    "local function makeProductionSubmit(BidEvent)\nreturn "
+    + binding_callback("submit")
+    + "\nend\nlocal function makeProductionVisibility(ThisHubInstance)\nreturn "
+    + binding_callback("visible")
+    + "\nend\nlocal productionTargetReady = "
+    + source[target_start:target_end]
+    + "\n"
+)
 
 tests = r'''
 local total=0
@@ -174,7 +199,7 @@ test('game frame gaps over 0.1 seconds do not invent a crossing hit',function()
  assert(not f.client.press() and not f.try() and f.prepares==0 and #f.submissions==0)
 end)
 
-test('stopped game timing never falls back to an ordinary bid',function()
+test('stopped timing with a visible perfect zone never falls back to an ordinary bid',function()
  local f=fixture();f.client=client({start=100,speed=1,phase=.5,center=.5,width=.2,pixels=400})
  f.client.sample(100);assert(f.client.press())
  f.client.stop();assert(not f.try() and #f.submissions==0)
@@ -381,7 +406,7 @@ test('reset during dispatch prevents its receipt being reused by a later generat
 end)
 
 local function readerFixture()
- local f={unlocked=true,visible=true,enabled=true,clock=100,pressCalls=0,moduleReads=0,
+ local f={unlocked=true,visible=true,targetReady=true,clock=100,pressCalls=0,moduleReads=0,
   proof=table.freeze({start=99,stamp=100,origin='game'}),context={}}
  local gameClient={}
  function gameClient.press()
@@ -393,7 +418,7 @@ local function readerFixture()
  f.read=createPerfectAuctionBidReader({
   unlocked=function() return f.unlocked end,
   visible=function(context) assert(context==f.context);return f.visible end,
-  enabled=function(context) assert(context==f.context);return f.enabled end,
+  targetReady=function(context) assert(context==f.context);return f.targetReady end,
   client=function() f.moduleReads+=1;return f.gameClient end,
   serverTime=function() return f.clock end,
  })
@@ -401,22 +426,154 @@ local function readerFixture()
  return f
 end
 
-test('locked or disabled perfect bidding retains normal mode without loading the client',function()
+local function wiredReaderFixture()
+ local f=fixture();local r=readerFixture();local calls={}
+ local remote={FireServer=function(_,...) calls[#calls+1]=table.pack(...) end}
+ local submit=makeProductionSubmit(remote)
+ f.onRead=function(context)
+  r.context=context;r.clock=f.clock
+  return r.read(context)
+ end
+ f.onSubmit=submit
+ return f,r,calls
+end
+
+test('locked perfect bidding retains normal mode without loading the client',function()
  for _,unlock in ipairs({false,'true',1}) do
   local f=readerFixture();f.unlocked=unlock
   assert(f.sample()=='normal' and f.moduleReads==0 and f.pressCalls==0)
  end
  local f=readerFixture();f.unlocked=nil
  assert(f.sample()=='normal' and f.moduleReads==0)
- f=readerFixture();f.enabled=false;f.visible=false
- assert(f.sample()=='normal' and f.moduleReads==0 and f.pressCalls==0)
 end)
 
-test('enabled but unmounted perfect UI waits; live visible UI overrides delayed metadata',function()
- local f=readerFixture();f.visible=false
- assert(f.sample()=='waiting' and f.moduleReads==0 and f.pressCalls==0)
- f=readerFixture();f.enabled=false
+test('missing or hidden perfect UI uses normal mode and visible UI resumes its live proof',function()
+ local f=readerFixture();f.visible=nil
+ assert(f.sample()=='normal' and f.moduleReads==0 and f.pressCalls==0)
+ f.visible=false
+ assert(f.sample()=='normal' and f.moduleReads==0 and f.pressCalls==0)
+ f.visible=true
  local mode,proof=f.sample();assert(mode=='perfect' and proof==f.proof and f.pressCalls==1)
+end)
+
+test('physical zone availability is independent of target readiness and requires both dimensions',function()
+ local context={container={}}
+ local moduleReads=0
+ local proof={start=99,stamp=100}
+ local visible=makeProductionVisibility({AuctionGuiVisible=function(zone,container)
+  assert(container==context.container)
+  return not zone.hidden
+ end})
+ local read=createPerfectAuctionBidReader({
+  unlocked=function() return true end,
+  visible=visible,
+  targetReady=productionTargetReady,
+  serverTime=function() return 100 end,
+  client=function() moduleReads+=1;return {press=function() return proof end} end,
+ })
+ local function zone(width,height,hidden)
+  return {AbsoluteSize={X=width,Y=height},hidden=hidden,
+   IsA=function(_,class) return class=='GuiObject' end}
+ end
+ for _,knownTarget in ipairs({false,true}) do
+  context.garage=knownTarget and {PerfectBidEnabled=true} or nil
+  context.zone=nil
+  assert(read(context)=='normal','absent zone blocked ordinary bidding')
+  for _,unavailable in ipairs({zone(15,8,true),zone(0,8,false),zone(15,0,false)}) do
+   context.zone=unavailable
+   assert(read(context)=='normal','hidden or zero-size zone blocked ordinary bidding')
+  end
+ end
+ assert(moduleReads==0,'unavailable zone loaded the perfect client')
+ context.garage=nil;context.zone=zone(15,8,false)
+ assert(read(context)=='waiting' and moduleReads==0,'visible zone with no target sent an ordinary bid')
+ context.garage={PerfectBidEnabled=true}
+ local mode,actual=read(context)
+ assert(mode=='perfect' and actual==proof and moduleReads==1)
+end)
+
+test('missing and hidden zones dispatch ordinary bids with exactly zero remote arguments',function()
+ for _,case in ipairs({{name='missing'},{name='hidden',visible=false}}) do
+  local f,r,calls=wiredReaderFixture()
+  f.garage.PerfectBidEnabled=true;r.visible=case.visible
+  local receipt,why=f.try()
+  assert(receipt and receipt.mode=='normal' and why=='sent',case.name)
+  assert(#f.submissions==1 and f.submissions[1].proof==nil)
+  assert(#calls==1 and calls[1].n==0,'ordinary fallback sent timing arguments')
+  assert(r.moduleReads==0 and r.pressCalls==0,'unavailable zone read the cached perfect sample')
+ end
+end)
+
+test('ordinary fallback shares its cooldown and recent receipt with Pause and later perfect bids',function()
+ local f,r,calls=wiredReaderFixture();r.visible=false
+ local ordinary=f.try();assert(ordinary and ordinary.mode=='normal')
+ assert(f.driver.Recent()==ordinary and f.try(true)==ordinary)
+ assert(#calls==1 and calls[1].n==0 and f.prepares==1)
+ f.advance(.29);r.visible=true;r.proof={start=99,stamp=f.clock}
+ local early,why=f.try()
+ assert(not early and why=='cooldown' and #calls==1,'zone appeared and bypassed shared cooldown')
+ f.advance(.02);r.proof=table.freeze({start=99,stamp=f.clock})
+ local perfect=f.try()
+ assert(perfect and perfect~=ordinary and perfect.mode=='perfect')
+ assert(#calls==2 and calls[2].n==3 and calls[2][1]=='PerfectBid')
+ assert(calls[2][2]==f.garage and calls[2][3]==r.proof)
+ assert(f.driver.Recent()==perfect and f.try(true)==perfect and #calls==2)
+end)
+
+test('visible perfect zones wait between valid hits without ordinary fallback',function()
+ local f,r,calls=wiredReaderFixture();r.proof=nil
+ local receipt,why=f.try()
+ assert(not receipt and why=='timing' and f.prepares==0 and #calls==0)
+ r.proof=table.freeze({start=99,stamp=f.clock})
+ assert(f.try() and #calls==1 and calls[1].n==3 and calls[1][3]==r.proof)
+ f.advance(.31);r.proof=nil
+ receipt,why=f.try()
+ assert(not receipt and why=='timing' and #calls==1 and f.prepares==1)
+end)
+
+test('zone visibility changes during positioning cancel both modes before stable retry',function()
+ for _,initiallyVisible in ipairs({false,true}) do
+  local f,r,calls=wiredReaderFixture();r.visible=initiallyVisible
+  f.onPrepare=function() r.visible=not initiallyVisible end
+  local receipt,why=f.try()
+  assert(not receipt and why=='timing' and #calls==0 and #f.submissions==0)
+  f.onPrepare=nil
+  receipt,why=f.try()
+  assert(receipt and why=='sent' and #calls==1,'cancelled mode change consumed the next opportunity')
+  if r.visible then
+   assert(receipt.mode=='perfect' and calls[1].n==3 and calls[1][3]==r.proof)
+  else
+   assert(receipt.mode=='normal' and calls[1].n==0)
+  end
+ end
+end)
+
+test('perfect timing resumes from fresh game samples after ordinary fallback',function()
+ local f,r,calls=wiredReaderFixture()
+ local window={start=100,speed=8,phase=0,center=.5,width=.2,pixels=400}
+ local gameClient=client(window);r.gameClient=gameClient
+ f.clock=100.05;gameClient.sample(f.clock)
+ assert(not f.try() and #calls==0)
+ f.clock=100.08;gameClient.sample(f.clock)
+ assert(f.try() and #calls==1 and calls[1].n==3)
+ assert(near(calls[1][3].stamp,100.0625))
+ local readsBeforeHide=r.moduleReads
+ f.advance(.31);r.visible=false
+ local ordinary=f.try()
+ assert(ordinary and ordinary.mode=='normal' and #calls==2 and calls[2].n==0)
+ assert(r.moduleReads==readsBeforeHide,'ordinary fallback read the former perfect frame')
+ f.advance(.31);r.visible=true
+ local newStart=f.clock
+ local newWindow={start=newStart,speed=8,phase=0,center=.5,width=.2,pixels=400}
+ gameClient=client(newWindow);r.gameClient=gameClient
+ f.clock=newStart+.05;gameClient.sample(f.clock)
+ assert(not f.try() and #calls==2,'visible zone missed and fell back to ordinary bidding')
+ f.clock=newStart+.08;gameClient.sample(f.clock)
+ local perfect=f.try()
+ assert(perfect and perfect.mode=='perfect' and #calls==3 and calls[3].n==3)
+ assert(calls[3][1]=='PerfectBid' and calls[3][2]==f.garage)
+ assert(calls[3][3].start==newStart and near(calls[3][3].stamp,newStart+.0625))
+ assert(Timing.hit(newWindow,calls[3][3].stamp))
 end)
 
 test('missing client, missing press, misses and client errors keep perfect bidding waiting',function()
@@ -489,7 +646,7 @@ print(string.format('PASS all %d perfect-bid driver and reader checks',total))
 
 with tempfile.TemporaryDirectory(prefix="syndicate-perfect-bid-") as directory:
     path = Path(directory) / "perfect_bid_test.luau"
-    path.write_text(reader + "\n" + controller + "\n" + tests)
+    path.write_text(bindings + "\n" + reader + "\n" + controller + "\n" + tests)
     completed = subprocess.run([luau, str(path)], text=True, capture_output=True)
     print(completed.stdout, end="")
     if completed.returncode:

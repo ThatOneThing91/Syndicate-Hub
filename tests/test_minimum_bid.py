@@ -218,9 +218,11 @@ local function fixture(options)
  local function TeleportToSelectedLostFound() end
  local function GetRoot() return nil end
  local function WasNetWorthRejected() return false end
- local BidEvent={FireServer=function(_,kind,g,proof)
+ local BidEvent={FireServer=function(_,...)
+  local args=table.pack(...)
+  local kind,g,proof=args[1],args[2],args[3]
   assert(kind==nil or kind=='PerfectBid','unexpected auction bid protocol')
-  counts.bids+=1;table.insert(bidRecords,{kind=kind,garage=g,proof=proof,at=now})
+  counts.bids+=1;table.insert(bidRecords,{kind=kind,garage=g,proof=proof,at=now,argumentCount=args.n})
   if options.deactivateAfterBid then bidButton.Active=false end
  end}
  local RequestAuctionPause={FireServer=function() counts.pauses+=1 end}
@@ -426,6 +428,115 @@ if fixture({opening=100}).hub.TryAuctionBid then
   f.stop()
  end
  print('PASS locked and disabled perfect bidding retain the ordinary remote protocol')
+
+ local function zoneMode(f,mode)
+  local zone=f.perfectZone
+  for i=#f.container.children,1,-1 do
+   if f.container.children[i]==zone then table.remove(f.container.children,i) end
+  end
+  zone.Parent=f.container
+  zone.Visible=mode~='hidden'
+  zone.AbsoluteSize={X=mode=='zeroWidth' and 0 or 14.4,Y=mode=='zeroHeight' and 0 or 20}
+  if mode=='missing' then zone.Parent=nil else table.insert(f.container.children,zone) end
+ end
+ local function ordinary(record,reason)
+  assert(record and record.argumentCount==0 and record.kind==nil and record.garage==nil and record.proof==nil,
+   reason..' did not use the zero-argument ordinary bid protocol')
+ end
+
+ for _,mode in ipairs({'hidden','missing','zeroWidth','zeroHeight'}) do
+  for _,first in ipairs({'bid','pause'}) do
+   local f=fixture({opening=100,perfect=true,deactivateAfterBid=true})
+   zoneMode(f,mode)
+   f.setPerfectProof(table.freeze({start=99,stamp=100}))
+   f[first]();f[first=='bid' and 'pause' or 'bid']();f.advance(.19)
+   assert(f.player.attributes.PerfectBidUnlocked and f.garage.attributes.PerfectBidEnabled,
+    'unusable-zone fixture must retain both perfect-bid flags')
+   assert(f.counts.bids==1 and f.counts.pauses==1 and not f.button.Active,
+    mode..' zone stalled or duplicated the ordinary bid/pause receipt: '..first)
+   ordinary(f.bidRecords[1],mode..' zone')
+   assert(f.hub.GetRecentAuctionBid()==nil,'completed ordinary pause kept a reusable receipt')
+   f.stop()
+  end
+ end
+ print('PASS hidden, missing and zero-sized perfect zones use one ordinary bid and one pause in both worker orders')
+
+ for _,mode in ipairs({'hidden','missing','zeroWidth','zeroHeight'}) do
+  local f=fixture({opening=100,perfect=true,pauseEnabled=false})
+  zoneMode(f,mode);f.bid();f.advance(.05)
+  assert(f.counts.bids==1,mode..' zone did not begin ordinary bidding')
+  ordinary(f.bidRecords[1],mode..' initial fallback')
+  zoneMode(f,'visible');f.advance(.3)
+  assert(f.counts.bids==1,'returning '..mode..' zone sent an ordinary bid while waiting for perfect timing')
+  local proof=table.freeze({start=99,stamp=100+f.now()})
+  f.setPerfectProof(proof);f.advance(.05)
+  local sent=f.bidRecords[2]
+  assert(f.counts.bids==2 and sent.argumentCount==3 and sent.kind=='PerfectBid'
+   and sent.garage==f.garage and sent.proof==proof,
+   'returning '..mode..' zone did not resume the exact perfect-bid request')
+  zoneMode(f,mode);f.advance(.31)
+  assert(f.counts.bids==3,'disappearing '..mode..' zone did not resume ordinary bidding')
+  ordinary(f.bidRecords[3],mode..' repeated fallback')
+  f.stop()
+ end
+ print('PASS each unusable-zone state switches to perfect timing on return and back to ordinary bidding without retoggling')
+
+ for _,guard in ipairs({'minimum','index','pickup','indexOverride'}) do
+  local index=guard=='index' or guard=='indexOverride'
+  local f=fixture({opening=guard=='pickup' and 100 or 99,perfect=true,index=index})
+  zoneMode(f,'missing')
+  if guard=='indexOverride' then
+   f.hub.IndexApprovedGarage=f.garage
+   f.hub.IndexApprovedSerial=f.hub.IndexAuctionSerial
+   f.hub.IndexApprovedRunId=f.runIds.Farming
+  elseif guard=='pickup' then
+   f.hub.PickupPauseBidAllowed=function() return false end
+  end
+  f.bid();f.pause();f.advance(.19)
+  local expected=guard=='indexOverride' and 1 or 0
+  assert(f.counts.bids==expected and f.counts.pauses==expected,
+   'ordinary fallback changed '..guard..' eligibility or pause ordering')
+  if expected==1 then ordinary(f.bidRecords[1],'index-approved fallback') end
+  if guard=='pickup' then
+   f.hub.PickupPauseBidAllowed=function() return true end
+   f.advance(.19)
+   assert(f.counts.bids==1 and f.counts.pauses==1,'ordinary fallback failed to resume after the pickup gate cleared')
+   ordinary(f.bidRecords[1],'pickup-gated fallback')
+  end
+  f.stop()
+ end
+ do
+  local f=fixture({opening=100,perfect=true,onPosition=function(state) state.MinimumStartingBid=101 end})
+  zoneMode(f,'hidden');f.bid();f.pause();f.advance(.19)
+  assert(f.counts.position>0 and f.counts.bids==0 and f.counts.pauses==0,
+   'ordinary fallback bypassed a minimum-price change during positioning')
+  f.stop()
+ end
+ print('PASS ordinary fallback preserves minimum/index OR approval, pickup gating and final eligibility rechecks')
+
+ for _,mode in ipairs({'hidden','missing'}) do
+  local f=fixture({opening=100,perfect=true,enabled=false,farming=false})
+  f.hub.ActiveAuctionAreaGarage=nil
+  zoneMode(f,mode);f.bid();f.advance(.1)
+  assert(f.counts.bids==1,'unknown garage stalled ordinary bidding with a '..mode..' perfect zone')
+  ordinary(f.bidRecords[1],'unknown-garage '..mode..' fallback')
+  f.stop()
+ end
+ do
+  local f=fixture({opening=100,perfect=true,enabled=false,farming=false})
+  f.hub.ActiveAuctionAreaGarage=nil
+  f.bid();f.advance(.03)
+  f.setPerfectProof(table.freeze({start=99,stamp=100+f.now()}));f.advance(.1)
+  assert(f.counts.bids==0,'visible perfect zone with unknown garage fell through to an ordinary/wrong-target bid')
+  f.toggle(true,f.garage);f.advance(.02)
+  local proof=table.freeze({start=99,stamp=100+f.now()})
+  f.setPerfectProof(proof);f.advance(.05)
+  assert(f.counts.bids==1 and f.bidRecords[1].kind=='PerfectBid'
+   and f.bidRecords[1].garage==f.garage and f.bidRecords[1].proof==proof,
+   'visible perfect zone did not resume after the scoped garage event')
+  f.stop()
+ end
+ print('PASS unknown garage permits ordinary bids only when the zone is unusable and waits for scoped perfect submission otherwise')
 
  for _,kind in ipairs({'instance','name','id'}) do
   local f=fixture({opening=100,perfect=true})
