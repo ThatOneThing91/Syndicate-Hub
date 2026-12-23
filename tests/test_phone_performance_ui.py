@@ -44,8 +44,8 @@ preview_due = block(" local reading=false\n local inventoryReadAt, inventoryRead
 grading = block("  local lastGradingDisplayAt=", "\n end\n\n if isQuickSell then\n  section(target,'QUICK SELL HELPERS')")
 navigation = block("local function choose(name)", "\nlocal function section(p,text)")
 reflow = block("local function measure(text,size,width)", "\nconnect(root:GetPropertyChangedSignal('Size'),reflow)")
-page_calls = re.findall(r"^\s*local \w+=page\('[^']*','[^']*'\)", source, re.M)
-page_calls = "\n".join(re.sub(r"^\s*local \w+=", "", call) for call in page_calls)
+page_calls = re.findall(r"^[ \t]*(?:local\s+\w+\s*=\s*)?(page\('[^']*','[^']*'\))", source, re.M)
+page_calls = "\n".join(page_calls)
 
 signal_mock = r'''
 local function signal()
@@ -339,11 +339,11 @@ local function drawNavIcon() return {} end
 local function paintTab(tab,selected) tab.selected=selected end
 local function revealTab(tab) tab.revealed=true end
 ''' + navigation + "\n" + page_calls + r'''
-local expected={'Account','Farming','Shop','Plot','Quick Sell','Grading','Misc.','Carnival','Testing','Appearance','Settings'}
-assert(not tabs.Event and #expected==tabOrder,'retired page must not leave a navigation entry')
+local expected={'Account','Farming','Shop','Plot','Quick Sell','Grading','Event','Misc.','Carnival','Testing','Appearance','Settings'}
+assert(#expected==tabOrder,'every expected page must have one navigation entry')
 for index,name in ipairs(expected) do
  local tab=tabs[name]
- assert(tab and tab.button.LayoutOrder==index,'remaining page order: '..name)
+ assert(tab and tab.button.LayoutOrder==index,'page order: '..name)
  if index>1 then assert(tab.button.NextSelectionUp==tabs[expected[index-1]].button,'previous-page link: '..name) end
  if index<#expected then assert(tab.button.NextSelectionDown==tabs[expected[index+1]].button,'next-page link: '..name) end
  tab.button.Activated:Fire()
@@ -354,8 +354,8 @@ for index,name in ipairs(expected) do
  tab.button.SelectionGained:Fire()
  assert(tab.revealed,'controller focus must reveal '..name)
 end
-assert(tabs['Misc.'].button.NextSelectionDown==tabs.Carnival.button,'controller navigation must cross the removed page')
-print('PASS remaining page activation and controller navigation across the retired Event page')
+assert(tabs.Event.button.NextSelectionDown==tabs['Misc.'].button,'Event must precede Misc. in controller navigation')
+print('PASS page activation and controller navigation including the Event page')
 '''
 
 harnesses["startup-reflow"] = dimension_mock + r'''

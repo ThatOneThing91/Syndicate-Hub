@@ -244,12 +244,16 @@ local function fixture(options)
  function Backend.PrepareSharedTravel(_,current) f.prepares+=1;return current() end
  local MimeQuests={Busy=function() return false end}
  local QuestTravelBlockers={}
- local misc={};local rowSpecs={}
- local function section() end
- local function row(_,title,description)
+ local misc={};local tabs={Event={page={}}};local rowSpecs={}
+ local function section(target)
+  assert(target==tabs.Event.page,'Seasonal section must use the Event tab')
+ end
+ local function row(target,title,description)
+  assert(target==tabs.Event.page,'Seasonal status must use the Event tab: '..title)
   local card={};rowSpecs[card]={description={Text=description}};return card
  end
- local function toggle(_,title,description,initial,callback)
+ local function toggle(target,title,description,initial,callback)
+  assert(target==tabs.Event.page,'Seasonal toggle must use the Event tab: '..title)
   f.toggles[title]=callback
   if options.initialCallback then callback(initial) end
  end
