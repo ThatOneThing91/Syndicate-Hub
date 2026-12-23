@@ -126,6 +126,33 @@ check('late replicated items join the active settling window',function()
  assert(#f.calls==5 and f.leases==1 and f.restores==1)
  assert(f.summaries[1].success==5)
 end)
+check('a future drop wake during the final gift survives the completed batch limit',function()
+ local f=fixture(5)
+ f.collectCallback=function(item)
+  f.wait(.05)
+  if item.id==5 then
+   f.add(6);f.controller:Wake();f.wait(.1)
+  end
+  return 'success'
+ end
+ f.controller:SetEnabled(true);f.advance(3)
+ assert(#f.calls==6 and f.calls[6].item.id==6,'future drop wake was lost at the batch handoff')
+ assert(f.leases==2 and f.releases==2 and f.restores==2 and f.maxCallbacks==1)
+ assert(f.rootObject.position==10 and not f.controller:Busy())
+ f.controller:Wake();f.advance(30)
+ assert(#f.calls==6 and f.leases==2,'completed presents were restarted by a later wake')
+end)
+check('separate future drops reuse an enabled collector without resetting successful items',function()
+ local f=fixture(0);f.controller:SetEnabled(true);f.advance(60)
+ for drop=1,3 do
+  for n=1,5 do f.add((drop-1)*5+n) end
+  f.controller:Wake();f.advance(2)
+  assert(#f.calls==drop*5 and f.leases==drop and f.restores==drop)
+  f.advance(60)
+  assert(#f.calls==drop*5 and f.rootObject.position==10 and not f.controller:Busy())
+ end
+ f.controller:Destroy()
+end)
 check('no candidates produces no movement or recurring polling',function()
  local f=fixture(0);f.controller:SetEnabled(true);f.advance(1)
  assert(f.leases==0 and f.pending()==0 and #f.calls==0)

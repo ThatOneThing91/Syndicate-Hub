@@ -40,6 +40,7 @@ local function fixture(options)
   clock=finish
  end
  f.delay=task.delay
+ f.pending=function() return #queue end
  local os={clock=function() return clock end}
  local function signal(owner,name)
   local self={owner=owner,name=name,connections={}};f.allSignals[#f.allSignals+1]=self
@@ -214,6 +215,10 @@ local function fixture(options)
     active=true
     local opened,reason=activate(current)
     if not opened then active=false;return 'retry',reason end
+    if f.unwrapUnavailable then
+     task.wait(.05);active=false
+     return current() and 'retry' or 'cancelled','Present response is temporarily unavailable.'
+    end
     deps.press();task.wait(.05);active=false
     return current() and 'success' or 'cancelled'
    end,
@@ -253,7 +258,7 @@ local function fixture(options)
  function f.gift(parentOverride)
   local item=node('Model','Present',parentOverride or f.gifts)
   local part=node('Part','GiftBody',item,{CFrame=frame(vec(1,2,3))})
-  node('ProximityPrompt','Open',part,{ActionText='Unwrap'});return item
+  local prompt=node('ProximityPrompt','Open',part,{ActionText='Unwrap'});return item,part,prompt
  end
  function f.snowball(model)
   if not model then return node('Part','Snowball',f.snow,{CFrame=frame(vec(5,2,3))}) end
@@ -263,6 +268,7 @@ local function fixture(options)
   item.PrimaryPart=trigger;return item,body,trigger
  end
  f.node=node;f.workspace=workspace;f.player=player;f.gui=gui;f.input=Input;f.guiService=GuiService
+ f.modules=modules;f.screens=screens
  f.backend=Backend;f.blockers=QuestTravelBlockers
  function f.respawn()
   player.CharacterRemoving:Fire(player.Character)
@@ -287,6 +293,130 @@ check('Santa visits direct Present children and uses the scoped native button',f
  assert(f.promptCalls==1 and f.taps==1 and #f.touchCalls==0 and f.driverCreates==1)
  assert(f.root.CFrame==f.origin and f.status.santaPresents.Text:find('Opened 1',1,true))
  f.collectors.santaPresents:Wake();f.advance(1);assert(f.promptCalls==1)
+end)
+check('Santa stays enabled through long idle gaps and future drops without reopening completed gifts',function()
+ local f=fixture();f.set('Auto Santa Presents',true);f.advance(120)
+ assert(f.promptCalls==0 and f.acquireCalls==0 and f.root.CFrame==f.origin)
+ for drop=1,3 do
+  for n=1,5 do f.gift() end
+  f.advance(10)
+  assert(f.promptCalls==drop*5 and f.taps==drop*5,'a future drop was not collected exactly once')
+  assert(f.root.CFrame==f.origin and not f.collectors.santaPresents:Busy())
+  local calls,moves,acquires=f.promptCalls,#f.moves,f.acquireCalls
+  -- Leave every finished model and prompt in place while the toggle remains ON.
+  f.advance(180)
+  assert(f.promptCalls==calls and #f.moves==moves and f.acquireCalls==acquires,
+   'idle waiting reopened a completed gift or started another trip')
+ end
+end)
+check('completed Santa gifts stay skipped through existing prompt and body readiness changes',function()
+ local f=fixture();local item,body,prompt=f.gift()
+ f.set('Auto Santa Presents',true);f.advance(5);assert(f.promptCalls==1 and f.taps==1)
+ local moves,acquires=#f.moves,f.acquireCalls
+ prompt.Enabled=false;f.advance(5);prompt.Enabled=true;f.advance(15)
+ assert(f.promptCalls==1 and f.taps==1,'prompt readiness reopened a completed gift')
+ body.Parent=nil;f.advance(5);body.Parent=item;f.advance(15)
+ assert(f.promptCalls==1 and f.taps==1,'body replication reopened the same completed gift')
+ assert(#f.moves==moves and f.acquireCalls==acquires and f.root.CFrame==f.origin)
+end)
+check('a transient failed unwrap retries later while completed retries stay skipped',function()
+ local f=fixture();f.unwrapUnavailable=true;f.gift()
+ f.set('Auto Santa Presents',true);f.advance(3)
+ local failedCalls=f.promptCalls
+ assert(failedCalls>=1 and failedCalls<=3 and f.taps==0,'failed unwrap retried without a bounded pause')
+ assert(not f.collectors.santaPresents:Busy() and f.root.CFrame==f.origin and not f.held)
+ f.unwrapUnavailable=false;f.advance(15)
+ assert(f.promptCalls==failedCalls+1 and f.taps==1,'a transient failed gift never recovered')
+ assert(f.root.CFrame==f.origin and not f.held and not f.requested)
+ local calls,moves,acquires=f.promptCalls,#f.moves,f.acquireCalls
+ f.advance(120)
+ assert(f.promptCalls==calls and f.taps==1 and #f.moves==moves and f.acquireCalls==acquires,
+  'a successful retry kept reopening the gift')
+end)
+check('a future gift whose prompt replicates late is collected without toggling again',function()
+ local f=fixture();f.set('Auto Santa Presents',true);f.advance(20)
+ local item=f.node('Model','Present',f.gifts)
+ local body=f.node('Part','GiftBody',item)
+ f.advance(5)
+ assert(f.promptCalls==0 and f.root.CFrame==f.origin)
+ f.node('ProximityPrompt','Open',body,{ActionText='Unwrap'})
+ f.advance(10)
+ assert(f.promptCalls==1 and f.taps==1,'late prompt remained permanently skipped')
+ assert(f.root.CFrame==f.origin and not f.collectors.santaPresents:Busy())
+ f.advance(30);assert(f.promptCalls==1,'completed late-ready gift was reopened')
+end)
+check('a future gift whose prompt enables late is collected without toggling again',function()
+ local f=fixture();f.set('Auto Santa Presents',true);f.advance(20)
+ local _,_,prompt=f.gift();prompt.Enabled=false
+ f.advance(5);assert(f.promptCalls==0)
+ prompt.Enabled=true;f.advance(10)
+ assert(f.promptCalls==1 and f.taps==1,'late Enabled change did not recover the gift')
+ assert(f.root.CFrame==f.origin and not f.collectors.santaPresents:Busy())
+end)
+check('a gift assigned its final Present name after the first wake is still discovered',function()
+ local f=fixture();f.set('Auto Santa Presents',true);f.advance(20)
+ local item=f.gift();item.Name='Model'
+ f.advance(5);assert(f.promptCalls==0)
+ item.Name='Present';f.advance(10)
+ assert(f.promptCalls==1 and f.taps==1,'final Present name was not observed')
+ assert(f.root.CFrame==f.origin)
+end)
+check('late gift body readiness wakes collection after the model was initially empty',function()
+ local f=fixture();f.set('Auto Santa Presents',true);f.advance(20)
+ local item=f.node('Model','Present',f.gifts)
+ f.advance(5);assert(f.promptCalls==0)
+ local body=f.node('Part','GiftBody',item)
+ f.node('ProximityPrompt','Open',body,{ActionText='Unwrap'});f.advance(10)
+ assert(f.promptCalls==1 and f.taps==1 and f.root.CFrame==f.origin)
+end)
+check('a folder assigned its final SleighPresents name after replication is discovered',function()
+ local f=fixture();f.gifts.Parent=nil
+ f.set('Auto Santa Presents',true);f.advance(20)
+ f.gifts=f.node('Folder','Folder',f.workspace);f.gift()
+ f.advance(5);assert(f.promptCalls==0)
+ f.gifts.Name='SleighPresents';f.advance(10)
+ assert(f.promptCalls==1 and f.taps==1,'final collection folder name was never discovered')
+ assert(f.root.CFrame==f.origin)
+end)
+check('later Santa drops recover when unwrap controls finish loading after preparation retries',function()
+ local f=fixture();local screen=f.screens:FindFirstChild('UnwrapPresent');screen.Parent=nil
+ f.set('Auto Santa Presents',true);f.advance(20);f.gift();f.advance(5)
+ assert(f.promptCalls==0 and f.driverCreates==0 and f.root.CFrame==f.origin)
+ screen.Parent=f.screens;f.advance(15)
+ assert(f.promptCalls==1 and f.taps==1,'ready controls did not restart the waiting gift')
+ assert(f.driverCreates==1 and f.root.CFrame==f.origin and not f.held and not f.requested)
+end)
+check('Santa folder replacement and reused gift identities continue later drops',function()
+ local f=fixture();local originalGift=f.gift();local originalFolder=f.gifts
+ f.set('Auto Santa Presents',true);f.advance(5);assert(f.promptCalls==1)
+ originalFolder.Parent=nil;assert(f.connections(originalFolder,true)==0)
+ f.gifts=f.node('Folder','SleighPresents',f.workspace);local nextGift=f.gift();f.advance(10)
+ assert(f.promptCalls==2 and f.connections(originalGift,true)==0)
+ nextGift.Parent=nil;f.advance(1);nextGift.Parent=f.gifts;f.advance(10)
+ assert(f.promptCalls==3,'a genuinely removed and reused gift stayed completed')
+ f.gifts.Parent=nil;f.advance(1);f.gifts=originalFolder;originalFolder.Parent=f.workspace;f.advance(10)
+ assert(f.promptCalls==4,'a reused collection folder did not resume')
+ assert(f.root.CFrame==f.origin and not f.held and not f.requested)
+end)
+check('turning Santa off cancels persistent waiting before a future drop becomes ready',function()
+ local f=fixture();f.set('Auto Santa Presents',true);f.advance(60)
+ local item=f.node('Model','Present',f.gifts);local body=f.node('Part','GiftBody',item)
+ f.advance(5);f.set('Auto Santa Presents',false)
+ local calls,moves,acquires=f.promptCalls,#f.moves,f.acquireCalls
+ f.node('ProximityPrompt','Open',body,{ActionText='Unwrap'});f.gift();f.advance(60)
+ assert(f.promptCalls==calls and #f.moves==moves and f.acquireCalls==acquires)
+ assert(f.connections(f.gifts,true)==0 and f.connections(f.workspace)==0 and f.pending()==0)
+ assert(not f.held and not f.requested and f.root.CFrame==f.origin)
+end)
+check('destroying the UI cancels Santa idle waits and future readiness callbacks',function()
+ local f=fixture();f.set('Auto Santa Presents',true);f.advance(60)
+ local item=f.node('Model','Present',f.gifts);local body=f.node('Part','GiftBody',item)
+ f.advance(5);f.gui:Destroy()
+ local calls,moves,acquires=f.promptCalls,#f.moves,f.acquireCalls
+ f.node('ProximityPrompt','Open',body,{ActionText='Unwrap'});f.gift();f.advance(60)
+ assert(f.promptCalls==calls and #f.moves==moves and f.acquireCalls==acquires)
+ assert(f.connections(f.gifts,true)==0 and f.connections(f.workspace)==0 and f.pending()==0)
+ assert(not f.held and not f.requested and f.root.CFrame==f.origin)
 end)
 check('snowball contacts do not claim ten collected and stale wakes do not duplicate a pass',function()
  local f=fixture();for i=1,10 do f.snowball() end
