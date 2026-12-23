@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.16 | Storage Hunters
+  PLOT COPIER V4.17 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.16"
+local VERSION="4.17"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -4669,6 +4669,400 @@ local function requestPaste(level)
         if level==nil then pasteButton.Text="PASTE / REPAIR" end
     end
 end
+-- Stand on a selling platform to copy its exact pose and finish upward.
+-- Insert after the shared scene/capture/placement helpers, before UI wiring.
+repair.stack={pending={}}
+do
+    (function(stack)
+        local POSE_EPS,ANGLE_EPS=.01,.15
+        local FOOT_BELOW,FOOT_ABOVE=-.15,.65
+        local POLL,VERIFY_SECONDS=.25,4
+
+        local function samePose(a,b)
+            return (a.Position-b.Position).Magnitude<=POSE_EPS and rotationError(a,b)<=ANGLE_EPS
+        end
+        local function sameIdentity(p,row)
+            return row.kind=="Item" and row.category==p.category and tostring(row.id or "")==tostring(p.id)
+        end
+        local function topOf(row)
+            return row.boundsCf.Position.Y+halfExtent(row.boundsCf,row.size).Y
+        end
+        local function inside(row,point,padding)
+            local at=row.boundsCf:PointToObjectSpace(point)
+            return math.abs(at.X)<=row.size.X*.5+(padding or 0) and
+                math.abs(at.Z)<=row.size.Z*.5+(padding or 0)
+        end
+        local function idsIn(physical)
+            local ids,objects={},{}
+            for _,row in ipairs(physical) do
+                objects[row.object]=true
+                if row.guid and row.guid~="" then ids[row.guid]=(ids[row.guid] or 0)+1 end
+            end
+            return ids,objects
+        end
+        local function preserveUniformFinish(p,object)
+            local pieces=object:IsA("BasePart") and {object} or object:GetDescendants()
+            local color,material=nil,nil
+            local sameColor,sameMaterial=true,true
+            for _,part in ipairs(pieces) do
+                if not part:IsA("BasePart") or part.Transparency>=.96 then continue end
+                local rgb={part.Color.R,part.Color.G,part.Color.B}
+                if color and finishDistance(color,rgb)>.00001 then sameColor=false end
+                if material and material~=part.Material.Name then sameMaterial=false end
+                color=color or rgb
+                material=material or part.Material.Name
+            end
+            -- Confirm uniformity across every visible part, not only capture's
+            -- bounded sample. Mixed catalog finishes must keep their own detail.
+            if sameColor and color and finishDistance(color,p.color)<=.00001 then p.customColor=true end
+            if sameMaterial and material and material==p.material then p.customMaterial=true end
+        end
+
+        -- Eligibility is deliberately centralized. Measured selling attachments
+        -- identify other flat Shelves styles without guessing their catalog IDs.
+        function stack.eligible(row)
+            if row.kind~="Item" or row.category~="Shelves" or not row.id or row.deck or row.grouped or
+                not row.object or not row.boundsCf or not row.cf or not row.size then return false end
+            local size=row.size
+            local thickness=halfExtent(row.boundsCf,size).Y*2
+            if size.X<=.5 or size.Z<=.5 or thickness<=.01 or thickness~=thickness or
+                thickness>math.min(size.X,size.Z)*.35 or row.boundsCf.UpVector.Y<.9995 then return false end
+            local points=repair.salePoints(row)
+            if row.slotError then return false end
+            return tostring(row.id)=="114" or (type(points)=="table" and #points>0)
+        end
+
+        function stack.feet()
+            local character=player.Character
+            local root=character and character:FindFirstChild("HumanoidRootPart")
+            if not character or not root or not root:IsA("BasePart") then
+                return nil,"Wait for your character, then stand on the selling platform."
+            end
+            local humanoid=character:FindFirstChild("Humanoid")
+            if humanoid and tonumber(humanoid.Health) and humanoid.Health<=0 then
+                return nil,"Wait until your character respawns."
+            end
+            if humanoid and humanoid.FloorMaterial==Enum.Material.Air then
+                return nil,"Stand still on the selling platform before stacking."
+            end
+            local bottom,count=nil,0
+            for _,name in ipairs({"LeftFoot","RightFoot","Left Leg","Right Leg"}) do
+                local part=character:FindFirstChild(name)
+                if part and part:IsA("BasePart") then
+                    local y=part.Position.Y-halfExtent(part.CFrame,part.Size).Y
+                    bottom=bottom and math.min(bottom,y) or y
+                    count+=1
+                end
+            end
+            if count==0 then return nil,"Your feet are still loading. Stand on the selling platform and retry." end
+            return Vector3.new(root.Position.X,bottom,root.Position.Z),nil,character,root,humanoid
+        end
+
+        -- The optional point is a pure geometry test seam. start() always reads
+        -- the actual character. No distant-nearest-object fallback is used.
+        function stack.selectSeed(physical,own,origin,feet)
+            if not sameDestination(own,origin) then return nil,"Your owned plot changed." end
+            local why
+            if not feet then feet,why=stack.feet() end
+            if not feet then return nil,why end
+            local highest,nearby=nil,{}
+            for _,row in ipairs(physical) do
+                if not row.object:IsDescendantOf(own) or not row.boundsCf or not row.size then continue end
+                if row.boundsCf.UpVector.Y<.9995 or not inside(row,feet,-.02) then continue end
+                local top=topOf(row)
+                local gap=feet.Y-top
+                if gap<FOOT_BELOW or gap>FOOT_ABOVE then continue end
+                highest=highest and math.max(highest,top) or top
+                nearby[#nearby+1]={row=row,top=top}
+            end
+            local candidates={}
+            for _,entry in ipairs(nearby) do
+                if math.abs(entry.top-highest)<=.02 then candidates[#candidates+1]=entry.row end
+            end
+            if #candidates~=1 then
+                return nil,#candidates>1 and "Two platforms are under your feet. Stand clearly on one selling square." or
+                    "Stand on the selling square you want to copy, then tap STACK SQUARES."
+            end
+            local row=candidates[1]
+            if not stack.eligible(row) then return nil,"Stand on a flat selling platform in your own plot." end
+            local ids=idsIn(physical)
+            if not row.guid or row.guid=="" or ids[row.guid]~=1 then
+                return nil,"This platform has no unique loaded ID yet. Let the plot finish loading."
+            end
+            local bp,problem=capture(own,{row})
+            local p=bp and bp.parts[1]
+            if not p or not canPlace(p) then return nil,problem or "This platform cannot be copied safely." end
+            p.salePoints=repair.salePoints(row)
+            if not p.color or not p.material or type(p.finishParts)~="table" or #p.finishParts==0 then
+                return nil,"The platform's visible finish is still loading. Wait, then retry."
+            end
+            preserveUniformFinish(p,row.object)
+            return {row=row,part=p,world=row.cf,origin=origin,plot=own,
+                step=halfExtent(row.boundsCf,row.size).Y*2,storeyHeight=bp.storeyHeight}
+        end
+
+        local function finishMatches(p,object)
+            local color,material,samples=extractFinish(object)
+            if finishDistance(p.color,color)>.015 then return false,"color" end
+            if material~=p.material then return false,"material" end
+            local wanted=p.finishParts or {}
+            if #wanted~=#samples then return false,"visible finish parts" end
+            local used={}
+            for _,part in ipairs(wanted) do
+                local found
+                for i,other in ipairs(samples) do
+                    if not used[i] and part.name==other.name and part.material==other.material and
+                        finishDistance(part.color,other.color)<=.015 and
+                        math.abs((part.transparency or 0)-(other.transparency or 0))<=.01 then
+                        found=i;break
+                    end
+                end
+                if not found then return false,"part finish" end
+                used[found]=true
+            end
+            return true
+        end
+        local function pointsMatch(p,row)
+            if not p.salePoints then return true end
+            local points=repair.salePoints(row)
+            if not points or #points~=#p.salePoints then return false end
+            for i,wanted in ipairs(p.salePoints) do
+                local actual=points[i]
+                local a,b=unpackCf(wanted.cf),actual and unpackCf(actual.cf)
+                if not actual or wanted.name~=actual.name or not a or not b or not samePose(a,b) then return false end
+                if wanted.width and (not actual.width or not actual.depth or
+                    math.abs(wanted.width-actual.width)>.01 or math.abs(wanted.depth-actual.depth)>.01) then return false end
+            end
+            return true
+        end
+        local function matches(p,target,row,ids)
+            if not sameIdentity(p,row) then return false,"type" end
+            if not row.guid or row.guid=="" or ids[row.guid]~=1 then return false,"unique item ID" end
+            if not samePose(target,row.cf) then return false,"position or facing" end
+            local size=row.size
+            if math.abs(p.size[1]-size.X)>.02 or math.abs(p.size[2]-size.Y)>.02 or
+                math.abs(p.size[3]-size.Z)>.02 then return false,"dimensions" end
+            local offset=unpackCf(p.boundsOffset)
+            if not offset or not samePose(target*offset,row.boundsCf) then return false,"model offset" end
+            local finish,reason=finishMatches(p,row.object)
+            if not finish then return false,reason end
+            if not pointsMatch(p,row) then return false,"selling points" end
+            return true
+        end
+
+        local function boxesOverlap(a,as,b,bs)
+            local delta=b.Position-a.Position
+            local aa={a.RightVector,a.UpVector,a.LookVector}
+            local ba={b.RightVector,b.UpVector,b.LookVector}
+            local axes={aa[1],aa[2],aa[3],ba[1],ba[2],ba[3]}
+            for _,x in ipairs(aa) do for _,y in ipairs(ba) do axes[#axes+1]=x:Cross(y) end end
+            for _,axis in ipairs(axes) do
+                local length=axis.Magnitude
+                if length<.00001 then continue end
+                local ar=(math.abs(axis:Dot(aa[1]))*as.X+math.abs(axis:Dot(aa[2]))*as.Y+
+                    math.abs(axis:Dot(aa[3]))*as.Z)*.5
+                local br=(math.abs(axis:Dot(ba[1]))*bs.X+math.abs(axis:Dot(ba[2]))*bs.Y+
+                    math.abs(axis:Dot(ba[3]))*bs.Z)*.5
+                if math.abs(delta:Dot(axis))>=ar+br-.02*length then return false end
+            end
+            return true
+        end
+        local function nearTarget(p,target,row)
+            local offset=unpackCf(p.boundsOffset)
+            if not offset then return true end
+            local box=target*offset
+            local size=Vector3.new(p.size[1],p.size[2],p.size[3])
+            if not boxesOverlap(box,size,row.boundsCf,row.size) then return false end
+            if row.category=="Shelves" then
+                -- Adjacent selling squares may have overlapping decorative trim.
+                -- A shelf whose center is outside this column is not an arrival.
+                local pos=box:PointToObjectSpace(row.boundsCf.Position)
+                return math.abs(pos.X)<size.X*.5-.02 and math.abs(pos.Z)<size.Z*.5-.02
+            end
+            return true
+        end
+        local function inspect(p,target,physical,ids,record)
+            local found,reason,near=nil,nil,0
+            for _,row in ipairs(physical) do
+                local close=(row.cf.Position-target.Position).Magnitude<=POSE_EPS or nearTarget(p,target,row)
+                if not close then continue end
+                near+=1
+                local ok,why=matches(p,target,row,ids)
+                if ok and record and (record.beforeObjects[row.object] or record.beforeIds[row.guid]) then
+                    ok=false;why="an existing item was moved here"
+                end
+                if not ok then reason=why or "another object occupies this layer"
+                elseif found then reason="more than one matching platform"
+                else found=row end
+            end
+            if near>1 then return nil,"ambiguous or overlapping items at this layer" end
+            if found and not reason then return found end
+            return nil,reason
+        end
+        local function pendingAt(own,p,target,origin)
+            for _,record in ipairs(stack.pending[own] or {}) do
+                local wanted=unpackCf(record.part.cf)
+                if wanted then
+                    local world=origin*wanted
+                    if samePose(world,target) or nearTarget(p,target,{boundsCf=world*unpackCf(record.part.boundsOffset),
+                        size=Vector3.new(table.unpack(record.part.size)),category=record.part.category}) then
+                        return record
+                    end
+                end
+            end
+        end
+        local function removePending(own,record)
+            local rows=stack.pending[own]
+            if rows then
+                local i=table.find(rows,record)
+                if i then table.remove(rows,i) end
+                if #rows==0 then stack.pending[own]=nil end
+            end
+        end
+        local function stillHere(run)
+            if cancel or not alive then return false,"Stopped." end
+            if stack.active~=run or not sameDestination(run.plot,run.origin) or ownPlot()~=run.plot then
+                return false,"Your plot or its ownership changed."
+            end
+            if player.Character~=run.character or not run.root:IsDescendantOf(run.character) or
+                (run.humanoid and tonumber(run.humanoid.Health) and run.humanoid.Health<=0) then
+                return false,"Your character changed. Stand on a platform to resume."
+            end
+            return true
+        end
+        local function scan(run)
+            local active,reason=stillHere(run)
+            if not active then return nil,reason end
+            local physical=scene(run.plot)
+            local ids,objects=idsIn(physical)
+            local byObject={}
+            for _,row in ipairs(physical) do byObject[row.object]=row end
+            for _,known in ipairs(run.confirmed) do
+                local row=byObject[known.object]
+                if not row or row.guid~=known.guid or not matches(known.part,known.target,row,ids) then
+                    return nil,"A verified platform changed or stopped loading. Check the column before resuming."
+                end
+            end
+            return {physical=physical,ids=ids,objects=objects}
+        end
+        local function verify(run,record)
+            local reason
+            for _=1,math.ceil(VERIFY_SECONDS/POLL) do
+                local active,why=stillHere(run)
+                if not active then return nil,why end
+                task.wait(POLL)
+                local state,problem=scan(run)
+                if not state then return nil,problem end
+                local target=run.origin*unpackCf(record.part.cf)
+                local row,mismatchReason=inspect(record.part,target,state.physical,state.ids,record)
+                reason=mismatchReason or reason
+                -- A different new item of this type may be a displaced arrival.
+                -- Its GUID must not become a reason to buy another copy.
+                local displaced=false
+                for _,other in ipairs(state.physical) do
+                    if sameIdentity(record.part,other) and not record.beforeObjects[other.object] and
+                        (not other.guid or not record.beforeIds[other.guid]) and
+                        not samePose(target,other.cf) then
+                        displaced=true
+                        reason="a new platform appeared away from the requested spot"
+                    end
+                end
+                if row and not displaced then return row end
+            end
+            return nil,reason and ("Placement unconfirmed: "..reason..". Check the item before continuing.") or
+                "Placement unconfirmed. The game may have rejected it, reached a limit, or still be loading. No repeat was sent."
+        end
+        local function addConfirmed(run,p,target,row)
+            run.confirmed[#run.confirmed+1]={object=row.object,guid=row.guid,part=p,target=target}
+        end
+        local function execute(run)
+            local seed=run.seed
+            local index=1
+            while true do
+                local state,problem=scan(run)
+                if not state then return problem end
+                local target=seed.world+Vector3.new(0,seed.step*index,0)
+                local p=table.clone(seed.part)
+                p.cf=packCf(run.origin:ToObjectSpace(target))
+                -- Keep the original storey argument. Height is not permission to
+                -- silently switch floors or invent the game's placement limit.
+                if not unpackCf(p.cf) then return "The next layer is outside the supported coordinate range." end
+                local pending=pendingAt(run.plot,p,target,run.origin)
+                local row,reason=inspect(p,target,state.physical,state.ids,pending)
+                if pending then
+                    local pendingWorld=run.origin*unpackCf(pending.part.cf)
+                    if not sameIdentity(p,pending.part) or not samePose(pendingWorld,target) then
+                        return "An earlier unconfirmed order overlaps this layer. Review it before stacking here."
+                    end
+                    if not row then row,reason=verify(run,pending) end
+                    if not row then return reason or "An earlier order is still unconfirmed. No repeat was sent." end
+                    local matchesSeed,why=matches(p,target,row,idsIn(scene(run.plot)))
+                    if not matchesSeed then return "Earlier arrival has a different "..tostring(why)..". Review it first." end
+                    removePending(run.plot,pending)
+                    run.reused+=1
+                elseif row then
+                    run.reused+=1
+                elseif reason then
+                    return "Stopped at an occupied layer: "..reason..". No replacement was ordered."
+                else
+                    pending={part=p,beforeIds=state.ids,beforeObjects=state.objects}
+                    stack.pending[run.plot]=stack.pending[run.plot] or {}
+                    table.insert(stack.pending[run.plot],pending)
+                    local active,why=stillHere(run)
+                    if not active then removePending(run.plot,pending);return why end
+                    inform(string.format("STACK | %d placed, %d existing | checking next layer",run.placed,run.reused))
+                    if detail and detail.Parent then detail.Text="Same platform, finish and facing. STOP ends further orders." end
+                    local ok,sent,issue=pcall(placeOne,p,run.origin,seed.storeyHeight,target)
+                    if not ok then return "Placement call failed; the target is held for review: "..tostring(sent) end
+                    if not sent then removePending(run.plot,pending);return issue or "Placement was not sent." end
+                    run.sent+=1
+                    row,reason=verify(run,pending)
+                    if not row then return reason end
+                    removePending(run.plot,pending)
+                    run.placed+=1
+                    log(string.format("Stack verified | %s %s | GUID %s | Y %.4f",p.category,p.id,row.guid,target.Y))
+                end
+                addConfirmed(run,p,target,row)
+                index+=1
+                if index%16==0 then task.wait() end
+            end
+        end
+
+        function stack.start()
+            if busy then inform("Stop the active build before stacking squares.",true);return false end
+            if not alive then return false end
+            local own=ownPlot()
+            local origin=own and plotFrame(own)
+            if not origin then inform("Your owned plot is unavailable.",true);return false end
+            local feet,why,character,root,humanoid=stack.feet()
+            if not feet then inform(why,true);return false end
+            local seed,reason=stack.selectSeed(scene(own),own,origin,feet)
+            if not seed then inform(reason,true);return false end
+            disarm()
+            cancel=false;busy=true
+            local run={seed=seed,plot=own,origin=origin,character=character,root=root,humanoid=humanoid,
+                placed=0,reused=0,sent=0,confirmed={}}
+            stack.active=run
+            addConfirmed(run,seed.part,seed.world,seed.row)
+            inform("STACK | Using "..seed.part.name.." | vertical step "..string.format("%.4f",seed.step))
+            task.spawn(function()
+                local ok,result=pcall(execute,run)
+                run.reason=ok and result or ("Stack error: "..tostring(result))
+                stack.last=run
+                if stack.active==run then stack.active=nil;busy=false end
+                if alive then
+                    inform(string.format("STACK STOPPED | %d placed, %d existing | %s",run.placed,run.reused,run.reason or "Stopped."),not cancel)
+                    if detail and detail.Parent then detail.Text="Existing pieces stayed in place. COPY LOG has the result." end
+                end
+            end)
+            return true
+        end
+        function stack.stop()
+            if stack.active then cancel=true end
+        end
+    end)(repair.stack)
+end
+
 local floorWidth=math.floor((W-44)/5)
 for level=0,4 do
     local button=btn(win,"F"..(level+1),14+level*(floorWidth+4),64,floorWidth,36,
@@ -4746,15 +5140,27 @@ action(3,2,"STOP",function()
     end
 end)
 local extraY=buttonY+81
-btn(win,"SYNC FINISHES",14,extraY+1,bw,25,syncFinishes,true)
-btn(win,"CHECK SPOTS",14+bw+9,extraY+1,bw,25,checkSpots,true)
-btn(win,"COPY LOG",14+2*(bw+9),extraY+1,bw,25,function()
-    local payload=table.concat(logs,"\n")
-    local clip=setclipboard or toclipboard
-    if type(clip)=="function" then pcall(clip,payload) end
-    print(payload)
-    inform("Diagnostic log copied or printed")
-end)
+do
+  (function()
+    local width=math.floor((W-46)/4)
+    local function tool(slot,label,callback,primary)
+        local button=btn(win,label,14+(slot-1)*(width+6),extraY+1,width,31,callback,primary)
+        button.TextSize=W<460 and 9 or 11
+        button.TextWrapped=true
+        return button
+    end
+    tool(1,"SYNC FINISHES",syncFinishes,true)
+    tool(2,"CHECK SPOTS",checkSpots,true)
+    tool(3,"STACK SQUARES",function() repair.stack.start() end,true)
+    tool(4,"COPY LOG",function()
+        local payload=table.concat(logs,"\n")
+        local clip=setclipboard or toclipboard
+        if type(clip)=="function" then pcall(clip,payload) end
+        print(payload)
+        inform("Diagnostic log copied or printed")
+    end)
+  end)()
+end
 loadLocal()
 refresh()
 -- Refresh plot-owner display while the GUI is open, without rebuilding

@@ -10,11 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class PlotStudioTests(unittest.TestCase):
     def run_luau(self, *files, checks=""):
-        paths = ["tests/plotstudio_mock.luau", *files]
+        paths = ["tests/plotstudio_mock.luau", files[0]]
         source = "\n".join((ROOT / name).read_text(encoding="utf-8") for name in paths)
+        scenario = "\n".join((ROOT / name).read_text(encoding="utf-8") for name in files[1:])
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / "studio.luau"
-            script.write_text(source + "\n" + checks, encoding="utf-8")
+            # Keep production intact and visible through lexical scope. Test
+            # locals need their own frame instead of consuming its 200 registers.
+            script.write_text(source + "\n;(function()\n" + scenario + "\n" + checks + "\nend)()\n",
+                              encoding="utf-8")
             result = subprocess.run([os.environ.get("LUAU", "luau"), str(script)],
                                     capture_output=True, timeout=30, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -136,6 +140,23 @@ class PlotStudioTests(unittest.TestCase):
     def test_selling413(self):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_selling413.luau")
         self.assertIn("Selling frame checks passed", log)
+
+    def test_stacking(self):
+        # A fresh runtime isolates independent cases, while each case retains
+        # unresolved orders across its own Stop, late arrival, and re-clicks.
+        cases = (
+            "success", "generic", "sampled-finish", "mixed-finish", "delayed", "timeout-reclick",
+            "wrong-position", "wrong-rotation", "wrong-type", "wrong-size",
+            "wrong-offset", "wrong-color", "wrong-material", "wrong-selling-point",
+            "ambiguous-arrivals", "moved-existing", "stop", "ownership",
+            "ambiguous-seed", "off-plot", "other-owner-seed", "unsupported-seed",
+        )
+        for case in cases:
+            with self.subTest(case=case):
+                log = self.run_luau(
+                    "PlotStudio/PlotStudio.lua", "tests/plotstudio_stacking.luau",
+                    checks=f'runStackScenario("{case}")')
+                self.assertIn("Plot Studio stacking checks passed: " + case, log)
 
     def test_plot3_413(self):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_plot3_413.luau")

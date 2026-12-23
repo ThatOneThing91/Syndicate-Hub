@@ -1,4 +1,14 @@
-# Plot Studio 4.16
+# Plot Studio 4.17
+
+## Stack selling squares
+
+Place one selling platform/podium with the type, material, color and direction you want. Stand on that square on your own plot and press **Stack Squares**. No saved base is needed.
+
+Plot Studio uses the placed square as its template and builds straight upward, keeping its horizontal position and rotation. Each layer sits above the previous layer using the template's measured height. The stack continues one verified placement at a time until the game stops accepting another square or you press **Stop**. Placements use the game's normal costs and limits.
+
+The status shows how many new layers were verified. An unconfirmed placement stops the stack; the script cannot distinguish a selling-space limit, insufficient funds or another server rejection from silence alone. It checks an outstanding request before allowing another order at that height. Existing matching layers are recognized when continuing a stack.
+
+## Copy and repair saved bases
 
 Select a saved base or copy a visible plot. **Check Spots** compares that blueprint with your own plot and makes no edits. Let your plot finish loading first. **Copy Log** lists sample differences in plot-local coordinates. A standard match requires a distinct object within 0.10 studs and 1° of the saved pose, with the expected dimensions and storey when available. Walls can swap ends, but both ends must line up.
 
