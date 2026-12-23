@@ -40,6 +40,8 @@ won_notification = source[notify_start:source.index('ThisHubInstance.IndexSkipUn
 gate = block('ThisHubInstance.IndexBidAllowed = function()', 'local AutoBidLoopRunning')
 rotation = block('ThisHubInstance.IsFarmRotationAuction = function(', 'ThisHubInstance.IndexBidAllowed = function()') if 'ThisHubInstance.IsFarmRotationAuction = function(' in source else ''
 bid = block('local AutoBidLoopRunning', 'ThisHubInstance.SetAutoBid = function')
+auto_control = block('ThisHubInstance.SetAutoBid = function(value)',
+                     'ThisHubInstance.ToggleAutoBid = function()')
 pause = block('ThisHubInstance.IsAuctionPauseSupported = function()', '\nStartPauseAuctionWatcher()')
 leave = block('ThisHubInstance.IndexSkipUntil = setmetatable', 'local function FarmGarage(')
 wait = block('local function WaitForAuctionFinished(', 'local NetWorthRejectedGarages =')
@@ -74,7 +76,12 @@ local function object(class,name,attributes,children)
   local function visit(node) for _,child in ipairs(node.children) do table.insert(result,child);visit(child) end end
   visit(self);return result
  end
- function value:FindFirstChild(name) for _,child in ipairs(self.children) do if child.Name==name then return child end end end
+ function value:FindFirstChild(name,recursive)
+  for _,child in ipairs(self.children) do if child.Name==name then return child end end
+  if recursive then for _,child in ipairs(self.children) do
+   local found=child:FindFirstChild(name,true);if found then return found end
+  end end
+ end
  return value
 end
 
@@ -123,11 +130,16 @@ local function fixture(options)
  local HubDestroyed=false
  local garage=object('Model',options.garageName or 'Preferred',options.attributes or {})
  if options.opening~=nil then garage.attributes.StartingBid=options.opening end
+ if options.perfect then garage.attributes.PerfectBidEnabled=true end
  local outline=object('Highlight','SpotOutline');outline.Enabled=options.outline==true
  garage.children={object('Folder','Floorspace',nil,{object('Model','Item',nil,{outline})})}
  local container=object('Frame','Auction')
  local bidButton=object('TextButton','BidButton')
  container.children={bidButton};bidButton.Parent=container
+ local perfectZone=object('Frame','PerfectBidZone')
+ perfectZone.Parent=container;perfectZone.Visible=options.perfect==true
+ perfectZone.AbsolutePosition={X=100,Y=100};perfectZone.AbsoluteSize={X=14.4,Y=20}
+ table.insert(container.children,perfectZone)
  local uiOpen=true
  local buttonReady=true
  local ThisHubInstance={ActiveAuctionAreaOpen=true,ActiveAuctionAreaGarage=garage,IndexAuctionSerial=1,
@@ -151,6 +163,8 @@ local function fixture(options)
  local function StartFarmingVehicleFullMonitor() end
  local PauseWatcherStarted=false
  local counts={bids=0,pauses=0,leaves=0,entries=0,position=0,teleports=0,pickupCancels=0,pendingPickupCancels=0}
+ local bidRecords={}
+ local perfectProof
  local notifications={}
  local enterRecords={}
  local pickupPending
@@ -199,11 +213,16 @@ local function fixture(options)
 '''+auction_ui+r'''
  local function GetGaragePrompt(g) return g.prompt end
  local function Notify(title,message) table.insert(notifications,{title=title,message=message}) end
+ local function UpdateAutoBidStatus() end
  local function TeleportToBidEntrySquare() end
  local function TeleportToSelectedLostFound() end
  local function GetRoot() return nil end
  local function WasNetWorthRejected() return false end
- local BidEvent={FireServer=function() counts.bids+=1 end}
+ local BidEvent={FireServer=function(_,kind,g,proof)
+  assert(kind==nil or kind=='PerfectBid','unexpected auction bid protocol')
+  counts.bids+=1;table.insert(bidRecords,{kind=kind,garage=g,proof=proof,at=now})
+  if options.deactivateAfterBid then bidButton.Active=false end
+ end}
  local RequestAuctionPause={FireServer=function() counts.pauses+=1 end}
  function ThisHubInstance.EnsureBidPosition()
   counts.position+=1
@@ -229,7 +248,14 @@ local function fixture(options)
  local soldEvent={IsA=function(_,kind) return kind=='RemoteEvent' end,OnClientEvent=signal()}
  local pickupEvent={IsA=function(_,kind) return kind=='RemoteEvent' end,OnClientEvent=signal()}
  local wonEvent={IsA=function(_,kind) return kind=='RemoteEvent' end,OnClientEvent=signal()}
- local LocalPlayer={Name='TestPlayer'}
+ local LocalPlayer={Name='TestPlayer',UserId=123,attributes={PerfectBidUnlocked=options.perfect==true}}
+ function LocalPlayer:GetAttribute(name) return self.attributes[name] end
+ local otherPlayer=object('Player','OtherPlayer');otherPlayer.UserId=456
+ local Players={FindFirstChild=function(_,name)
+  if name==LocalPlayer.Name then return LocalPlayer elseif name==otherPlayer.Name then return otherPlayer end
+ end,GetPlayerByUserId=function(_,id)
+  if id==LocalPlayer.UserId then return LocalPlayer elseif id==otherPlayer.UserId then return otherPlayer end
+ end}
  local function TrackConnection(connection) return connection end
  function leaveRemote:InvokeServer()
   counts.leaves+=1
@@ -251,11 +277,28 @@ local function fixture(options)
   if name=='NPCChat' and not options.noChat then return soldEvent end
   if name=='Notify' then return wonEvent end
  end}
+ local perfectClient={press=function() return perfectProof end}
+ local perfectModule=object('ModuleScript','PerfectBidClient')
+ local utils=object('Folder','Utils',nil,{perfectModule});perfectModule.Parent=utils
+ local modules=object('Folder','Modules',nil,{utils});utils.Parent=modules
  local ReplicatedStorage={FindFirstChild=function(_,name)
+  if name=='Modules' then return modules end
   if name=='Events' then return {FindFirstChild=function(_,child)
    if child=='Auction' then return AuctionEvents end
    if child=='UI' then return UIEvents end
   end} end
+ end}
+ local function require(module)
+  assert(module==perfectModule,'unexpected module dependency')
+  return perfectClient
+ end
+ local workspace={GetServerTimeNow=function() return 100+now end}
+ local frameStep={Wait=function() return task.wait(1/60) end}
+ local RunService={Heartbeat=frameStep,RenderStepped=frameStep,PreRender=frameStep}
+ local game={GetService=function(_,name)
+  if name=='ReplicatedStorage' then return ReplicatedStorage end
+  if name=='RunService' then return RunService end
+  error('unexpected game service '..tostring(name))
  end}
  local ActualFarmGarage
  local function FarmGarage(name,area,runId,g)
@@ -274,7 +317,7 @@ local function fixture(options)
   elseif key=='RotateUnavailableAuctions' then rotationToggle=callback
   else error('unexpected lifecycle toggle '..key) end
  end
-'''+core+completion+events+rotation+gate+bid+pause+sold_pickup+won_notification+leave+wait+route+actual_farm_garage+farm+stop_workers+pickup_toggle+farming_toggle+rotation_toggle+r'''
+'''+core+completion+events+rotation+gate+bid+auto_control+pause+sold_pickup+won_notification+leave+wait+route+actual_farm_garage+farm+stop_workers+pickup_toggle+farming_toggle+rotation_toggle+r'''
  -- Pause visibility is an independent UI observation; exercise the real
  -- transition gate without recreating the pause-label GUI in this harness.
  ThisHubInstance.IsPickupAuctionPaused=function() return pausedUI end
@@ -283,6 +326,8 @@ local function fixture(options)
   updateEvent.OnClientEvent:Fire(options.opening,'Starting',nil,options.opening+10,garage)
  end
  return {state=State,hub=ThisHubInstance,garage=garage,outline=outline,container=container,button=bidButton,
+  player=LocalPlayer,otherPlayer=otherPlayer,perfectZone=perfectZone,bidRecords=bidRecords,
+  setPerfectProof=function(value) perfectProof=value end,
   counts=counts,notifications=notifications,records=enterRecords,advance=advance,run=run,task=task,
   bid=StartAutoBidLoop,pause=StartPauseAuctionWatcher,farm=function() StartFarming(1) end,
   actualEntry=function(g,name) return ActualFarmGarage(name or State.SelectedAuction,State.SelectedArea,1,g) end,
@@ -317,6 +362,98 @@ local function fixture(options)
   farmTargets=function() return FarmingCurrentGarage,FarmingBidGarage,FarmingWaitingGarage end,
   stop=function() HubDestroyed=true end,
   now=function() return now end}
+end
+
+if fixture({opening=100}).hub.TryAuctionBid then
+ for _,worker in ipairs({'bid','pause'}) do
+  local f=fixture({opening=100,perfect=true,farming=false})
+  f[worker]();f.advance(.1)
+  assert(f.counts.bids==0 and f.counts.pauses==0 and f.counts.position==0,
+   worker..' submitted or moved while waiting for the perfect zone')
+  local proof=table.freeze({start=99,stamp=100+f.now()})
+  f.setPerfectProof(proof);f.advance(.19)
+  assert(f.counts.bids==1,worker..' did not submit one ready perfect bid')
+  local sent=f.bidRecords[1]
+  assert(sent.kind=='PerfectBid' and sent.garage==f.garage and sent.proof==proof,
+   worker..' changed the live timing proof or used the wrong garage/protocol')
+  assert(f.counts.pauses==(worker=='pause' and 1 or 0),worker..' pause ordering changed')
+  f.stop()
+ end
+ print('PASS both actual workers wait for the perfect zone and forward the exact game payload')
+
+ for _,first in ipairs({'bid','pause'}) do
+  local f=fixture({opening=100,perfect=true})
+  f[first]();f[first=='bid' and 'pause' or 'bid']();f.advance(.1)
+  assert(f.counts.bids==0 and f.counts.pauses==0)
+  f.setPerfectProof(table.freeze({start=99,stamp=100+f.now()}));f.advance(.3)
+  assert(f.counts.bids==1 and f.counts.pauses==1,'workers raced or starved the pause receipt: '..first)
+  f.stop()
+ end
+ print('PASS both worker start orders share one perfect bid and one pause')
+
+ for _,first in ipairs({'bid','pause'}) do
+  local f=fixture({opening=100,perfect=true,deactivateAfterBid=true})
+  f[first]();f[first=='bid' and 'pause' or 'bid']();f.advance(.1)
+  f.setPerfectProof(table.freeze({start=99,stamp=100+f.now()}));f.advance(.3)
+  assert(not f.button.Active and f.counts.bids==1 and f.counts.pauses==1,
+   'successful bid disabling its button lost the pause receipt: '..first)
+  f.stop()
+ end
+ print('PASS both worker orders pause after the accepted bid disables its button')
+
+ for _,approved in ipairs({false,true}) do
+  local f=fixture({opening=99,perfect=true,index=true})
+  if approved then
+   f.hub.IndexApprovedGarage=f.garage
+   f.hub.IndexApprovedSerial=f.hub.IndexAuctionSerial
+   f.hub.IndexApprovedRunId=f.runIds.Farming
+  end
+  f.bid();f.pause();f.advance(.03)
+  f.setPerfectProof(table.freeze({start=99,stamp=100+f.now()}));f.advance(.15)
+  assert(f.counts.bids==(approved and 1 or 0),'perfect readiness bypassed minimum/index OR eligibility')
+  assert(f.counts.pauses==(approved and 1 or 0),'rejected perfect bid paused the auction')
+  f.stop()
+ end
+ print('PASS perfect bids preserve the real minimum-price and current-index approval gate')
+
+ for _,disabled in ipairs({'locked','garage'}) do
+  local f=fixture({opening=100,perfect=true})
+  if disabled=='locked' then f.player.attributes.PerfectBidUnlocked=false
+  else f.garage.attributes.PerfectBidEnabled=false;f.perfectZone.Visible=false end
+  f.bid();f.advance(.1)
+  assert(f.counts.bids==1 and f.bidRecords[1].kind==nil and f.bidRecords[1].proof==nil,
+   disabled..' ordinary auction no longer bids normally')
+  f.stop()
+ end
+ print('PASS locked and disabled perfect bidding retain the ordinary remote protocol')
+
+ for _,kind in ipairs({'instance','name','id'}) do
+  local f=fixture({opening=100,perfect=true})
+  f.toggle(true,f.garage);f.pause();f.advance(.02)
+  f.setPerfectProof(table.freeze({start=99,stamp=100+f.now()}));f.advance(.03)
+  assert(f.counts.bids==1 and f.counts.pauses==0,'first perfect bid did not precede pause delay')
+  local winner=kind=='instance' and f.otherPlayer or kind=='name' and f.otherPlayer.Name or f.otherPlayer.UserId
+  f.update(110,'Bidding',winner,120,f.garage);f.setPerfectProof(nil);f.advance(.25)
+  assert(f.counts.bids==1 and f.counts.pauses==0,'rival update reused the earlier winning-bid receipt: '..kind)
+  f.setPerfectProof(table.freeze({start=99,stamp=100+f.now()}));f.advance(.17)
+  assert(f.counts.bids==2 and f.counts.pauses==1,'fresh post-rival sample did not bid and pause: '..kind)
+  f.stop()
+ end
+ print('PASS rival updates during the pause delay retire the old receipt until a fresh perfect bid')
+
+ do
+  local f=fixture({opening=100,perfect=true})
+  f.toggle(true,f.garage);f.bid();f.pause();f.advance(.02)
+  f.setPerfectProof(table.freeze({start=99,stamp=100+f.now()}));f.advance(.03)
+  assert(f.counts.bids==1 and f.counts.pauses==0,'toggle regression did not reach the pause delay')
+  assert(f.hub.SetAutoBid(false) and f.hub.SetAutoBid(true),'actual Auto Bid setter did not toggle')
+  f.setPerfectProof(nil);f.advance(.25)
+  assert(f.counts.bids==1 and f.counts.pauses==0,'rapid off/on resurrected the cancelled pause receipt')
+  f.setPerfectProof(table.freeze({start=99,stamp=100+f.now()}));f.advance(.17)
+  assert(f.counts.bids==2 and f.counts.pauses==1,'restart did not wait for and pause a fresh sent perfect bid')
+  f.stop()
+ end
+ print('PASS actual Auto Bid off/on during the pause delay retires the cancelled receipt')
 end
 
 do

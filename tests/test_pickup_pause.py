@@ -53,6 +53,11 @@ if 'local function StartPauseAuctionWatcher()\n' in source:
     support = source.find('ThisHubInstance.IsAuctionPauseSupported = function()')
     if support >= 0:
         watcher = source[support:source.index('local function FireAuctionPause()', support)] + watcher
+shared_bid = ''
+if '-- Shared perfect-zone auction bidding.' in source:
+    start = source.index('-- Shared perfect-zone auction bidding.')
+    end = source.index('-- End shared perfect-zone auction bidding.', start)
+    shared_bid = source[start:end]
 
 # Register the real backend callbacks so late enables exercise their worker
 # lifecycle wiring, rather than merely changing a mock state field.
@@ -147,7 +152,7 @@ local function fixture(options)
   else rawset(self,key,value) end
  end}
  local function node(name,class,parent)
-  local result=setmetatable({Name=name,ClassName=class,Parent=parent,children={},propertySignals={},
+  local result=setmetatable({Name=name,ClassName=class,Parent=parent,children={},attributes={},propertySignals={},
    DescendantAdded=signal(),DescendantRemoving=signal()},nodeMeta)
   nodes[#nodes+1]=result
   if parent and parent.children then table.insert(parent.children,result) end
@@ -190,9 +195,11 @@ local function fixture(options)
  end
  function methods:IsA(class)
   return self.ClassName==class or class=='BasePart' and self.ClassName=='Part'
+   or class=='GuiButton' and (self.ClassName=='TextButton' or self.ClassName=='ImageButton')
    or class=='GuiObject' and (self.ClassName=='Frame' or self.ClassName=='TextLabel'
-    or self.ClassName=='TextButton' or self.ClassName=='TextBox')
+    or self.ClassName=='TextButton' or self.ClassName=='ImageButton' or self.ClassName=='TextBox')
  end
+ function methods:GetAttribute(name) return self.attributes[name] end
  function methods:FindFirstChild(name,recursive)
   if (self.ClassName=='Player' and name=='PlayerGui')
    or (self.ClassName=='PlayerGui' and name=='UIControllerGui') then uiLookups+=1 end
@@ -221,6 +228,7 @@ local function fixture(options)
  end
  local world=node('Workspace','Workspace')
  local garage=node(options.garageName or 'Active auction',options.garageClass or 'Model',world)
+ garage.attributes.PerfectBidEnabled=options.perfect==true
  local otherGarage=node('Different auction','Model',world)
  local yaw=options.yaw or 0
  local center=options.center or vector(30,0,50)
@@ -255,6 +263,7 @@ local function fixture(options)
  root.Size=vector(2,2,1);root.CFrame=frame(entry.Position+vector(0,3,0));root.trackMoves=true
  local currentRoot=root
  local LocalPlayer=node('LocalUser','Player',world);LocalPlayer.UserId=123
+ LocalPlayer.attributes.PerfectBidUnlocked=options.perfect==true
  local other=node('OtherUser','Player',world);other.UserId=456
  local playerGui=node('PlayerGui','PlayerGui',LocalPlayer)
  local controller=node('UIControllerGui','ScreenGui',playerGui);controller.Enabled=true
@@ -275,7 +284,9 @@ local function fixture(options)
  local FarmingCurrentGarage=garage
  local open=true
  local completed=false
- local button={Visible=true,Active=true,IsA=function(_,class) return class=='GuiButton' end}
+ local button=node('BidButton','ImageButton',bidding);button.Visible=true;button.Active=true
+ local perfectZone=node('PerfectBidZone','Frame',bidding);perfectZone.Visible=options.perfect==true
+ perfectZone.AbsolutePosition=vector(100,100);perfectZone.AbsoluteSize=vector(14.4,20)
  local teleports={}
  local now,jobs=0,{}
  local spawned,resumes,maxQueued,auctionReads=0,0,0,0
@@ -303,7 +314,30 @@ local function fixture(options)
  end
  local PauseWatcherStarted=false
  local bidCount,pauseCount,lostFoundCount=0,0,0
- local BidEvent={FireServer=function() bidCount+=1 end}
+ local bidRecords={}
+ local perfectProof
+ local BidEvent={FireServer=function(_,kind,g,proof)
+  assert(kind==nil or kind=='PerfectBid','unexpected auction bid protocol')
+  bidCount+=1;table.insert(bidRecords,{kind=kind,garage=g,proof=proof,at=now})
+ end}
+ local ReplicatedStorage=node('ReplicatedStorage','ReplicatedStorage')
+ local modules=node('Modules','Folder',ReplicatedStorage)
+ local utils=node('Utils','Folder',modules)
+ local perfectModule=node('PerfectBidClient','ModuleScript',utils)
+ local perfectClient={press=function() return perfectProof end}
+ local function require(module)
+  assert(module==perfectModule,'unexpected module dependency')
+  return perfectClient
+ end
+ local workspace=world
+ function workspace:GetServerTimeNow() return 100+now end
+ local frameStep={Wait=function() return task.wait(1/60) end}
+ local RunService={Heartbeat=frameStep,RenderStepped=frameStep,PreRender=frameStep}
+ local game={GetService=function(_,name)
+  if name=='ReplicatedStorage' then return ReplicatedStorage end
+  if name=='RunService' then return RunService end
+  error('unexpected game service '..tostring(name))
+ end}
  local function FireAuctionPause() pauseCount+=1;return true end
  local function TeleportToSelectedLostFound()
   if not State.LostFoundUnloader or options.noLostFound then return false end
@@ -322,6 +356,7 @@ local function fixture(options)
   return g:FindFirstChild('EntrySquare',true)
  end
  local function AuctionIsOpen() auctionReads+=1;return open end
+ local function GetAuctionContainer() return open and bidding.Visible and bidding or nil end
  local function GetBidButton() return open and button.Visible and button.Active and button or nil end
  local function TeleportToGarage(g)
   if options.returnFailure then return false end
@@ -347,9 +382,10 @@ local function fixture(options)
   pickupCancels+=1
   if ThisHubInstance.ClearPickupPauseStage then ThisHubInstance.ClearPickupPauseStage() end
  end
-'''+visibility+helpers+'\n'+ensure+'\n'+watcher+'\n'+toggle_registrations+r'''
+'''+visibility+helpers+'\n'+ensure+'\n'+shared_bid+'\n'+watcher+'\n'+toggle_registrations+r'''
  return {hub=ThisHubInstance,state=State,runIds=RunIds,garage=garage,otherGarage=otherGarage,
   root=root,entry=entry,entryContainer=entryContainer,auctionZone=auctionZone,prompt=prompt,button=button,moves=moves,teleports=teleports,other=other,player=LocalPlayer,options=options,
+  perfectZone=perfectZone,bidRecords=bidRecords,setPerfectProof=function(value) perfectProof=value end,
   stage=function(g,serial) return ThisHubInstance.StagePickupPauseOutside(g or garage,serial or 1) end,
   ensure=function(forBid) return ThisHubInstance.EnsureBidPosition(forBid) end,
   allowed=function() return ThisHubInstance.PickupPauseBidAllowed(GetBidButton()) end,
@@ -444,6 +480,24 @@ local function assertOutsideActualAuctionZone(f)
  local inside,distance=projectedBoundaryDistance(f.auctionZone,point)
  assert(not inside and distance>=2.49,'destination did not clear the actual AuctionZone boundary')
  assert(close(point.Y,3),'actual zone changed standing height')
+end
+
+if fixture().hub.TryAuctionBid then
+ test('perfect first bid waits before manual-auction positioning and then stages the confirmed pause',function()
+  local f=fixture({perfect=true,activeZone=true,entryRemoved=true,farming=false})
+  f.state.AutoBid=true;f.startWatcher();f.advance(.1)
+  local bids,pauses=f.counts()
+  assert(bids==0 and pauses==0 and #f.moves==0 and #f.teleports==0,
+   'waiting for perfect timing moved or submitted early')
+  local proof=table.freeze({start=99,stamp=100.1})
+  f.setPerfectProof(proof);f.advance(.2)
+  bids,pauses=f.counts();assert(bids==1 and pauses==1)
+  assert(f.bidRecords[1].kind=='PerfectBid' and f.bidRecords[1].garage==f.garage
+   and f.bidRecords[1].proof==proof,'pause watcher did not forward the exact perfect-bid protocol')
+  assertOutsideActualAuctionZone(f);assert(f.hub.IsPickupPauseStaged())
+  f.advance(.6);bids,pauses=f.counts()
+  assert(bids==1 and pauses==1,'held pause emitted repeated perfect bids or pause requests')
+ end)
 end
 
 test('actual AuctionZone stages the paused player after EntrySquare is removed',function()
