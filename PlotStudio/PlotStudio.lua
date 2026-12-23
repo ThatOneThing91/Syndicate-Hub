@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.22 | Storage Hunters
+  PLOT COPIER V4.23 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.22"
+local VERSION="4.23"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -1111,20 +1111,22 @@ local function supportPlan(bp,items,tick)
             if source then
                 if mount.reason then p.wallUnresolved=true;p.wallReason=mount.reason else p.wallIndex=mount.index end
             end
-            if not source and p.category=="Windows" and not p.wallIndex and
+            if not source and openingCategory(p.category) and not p.wallIndex and
                 mount.reason=="unmatched source wall link" and unpackCf(p.boundsOffset) then
-                local found,n=nil,0
+                local found,n,same=nil,0,0
+                local fit=p.category=="Doors" and flushDoor or repair.windowFit
                 for _,wall in ipairs(walls) do
                     local w=wall.p
-                    if tonumber(w.lv)==tonumber(p.lv) and repair.windowFit(wall.cf,tonumber(w.length),
-                        tonumber(w.height) or h,box,size) then
+                    if tonumber(w.lv)~=tonumber(p.lv) then continue end
+                    same+=1
+                    if fit(wall.cf,tonumber(w.length),tonumber(w.height) or h,box,size,pivot) then
                         found,n=wall.i,n+1
                     end
                 end
                 if n==1 then
                     mount.index,mount.reason,mount.recovered=found,nil,true
                 else
-                    mount.reason=mount.reason.." | "..n.." fitting walls"
+                    mount.reason=mount.reason.." | "..n.." fitting walls | "..same.." saved on level, "..#walls.." total"
                 end
             end
             plan.openings[i]=mount
@@ -1797,9 +1799,10 @@ local function checkSupport(bp,plan,origin,physical,byGuid,matched,links,issues)
             if wall.lv and wall.lv~=tonumber(p.lv) then continue end
             local fits,close,separate=wallFit(wall.cf,wall.length,wall.height or tonumber(bp.storeyHeight) or 15,
                 box,mount.size,target,host and wall~=host and wall)
-            if mount.recovered and repair.windowFit(wall.cf,wall.length,wall.height or
-                tonumber(bp.storeyHeight) or 15,box,mount.size) then
-                if wall~=host then return "multiple live walls fit this window" end
+            local fit=p.category=="Doors" and flushDoor or repair.windowFit
+            if mount.recovered and fit(wall.cf,wall.length,wall.height or
+                tonumber(bp.storeyHeight) or 15,box,mount.size,target) then
+                if wall~=host then return "multiple live walls fit this opening" end
                 fits=true
             elseif mount.recovered and wall==host then
                 return "recovered wall no longer fits"
@@ -2578,6 +2581,10 @@ end
 -- and grouped objects have different placement rules.
 local freeStanding={Furniture=true,Shelves=true,Decorations=true,Decor=true,
     Outdoor=true,Shapes=true}
+function repair.looseFurniture(p)
+    return p.kind=="Item" and (p.category=="Chairs" or p.category=="Tables") and
+        not p.grouped and not p.deck and not p.wallIndex and not p.wallUnresolved
+end
 local function movable(p)
     return p.kind=="Item" and freeStanding[p.category] and not p.grouped and not p.deck
 end
@@ -3115,7 +3122,7 @@ local function moveProfile()
     end
     local sample
     for _,row in ipairs(target.objects) do
-        if row.attributes and row.attributes.GUID==guid and movable(row) then
+        if row.attributes and row.attributes.GUID==guid and (movable(row) or repair.looseFurniture(row)) then
             local actual=row.cframe and unpackCf(row.cframe.components)
             if not actual or (cf.Position-actual.Position).Magnitude>POSITION_EPS or
                 rotationError(cf,actual)>ANGLE_EPS or sample then return nil,unknown end
@@ -3317,7 +3324,7 @@ local function issueSummary(bp,issues,origin,separated)
                     description..=" | "..(plan and roofDescription(plan) or "invalid roof")..
                         " | ridge "..tostring(desired and desired.RightVector).." | settings "..(#fields>0 and table.concat(fields,", ") or "none")
                 end
-                if (isDeck(p) or issue.kind=="missing" or p.kind=="Roof" or p.category=="Windows") and validSize(p.size) then
+                if (isDeck(p) or issue.kind=="missing" or p.kind=="Roof" or openingCategory(p.category)) and validSize(p.size) then
                     description=description.." | size "..table.concat(p.size," x ")
                     if issue.gaps then description=description.." | "..#issue.gaps.." uncovered rectangles" end
                 end
@@ -3563,6 +3570,18 @@ local function showTargets(own,origin,bp,state,only)
         end
     end
 end
+-- A previously observed direct move can be tried only on already
+-- identified loose furniture. Never stage, buy, or move unrelated items.
+function repair.furnitureProfile(bp,state,reason)
+    if repair.guest or not reason or not reason:find("No report.",1,true) or
+        not remote("MoveItem") or next(state.extras) then return end
+    local found=false
+    for i,issue in pairs(state.issues) do
+        if issue.kind=="missing" or issue.kind=="partial" then return end
+        if issue.kind=="off" and repair.looseFurniture(bp.parts[i]) then found=true end
+    end
+    if found then return {n=7,guid=1,frame=2,level=7,paired=true,furnitureOnly=true} end
+end
 local function moveNote(profile,bp,state,reason)
     local snapped,coarse=0,0
     for i,issue in pairs(state.issues) do
@@ -3574,6 +3593,7 @@ local function moveNote(profile,bp,state,reason)
         end
     end
     if snapped==0 then return end
+    if profile and profile.furnitureOnly then return "Chair/table trial only. Verify results after repair." end
     if not profile then
         if repair.guest then return "Moves off. Guest builds use direct placement only." end
         if reason and reason:find("No report",1,true) then return "Moves off. Run PlotStudio_Diagnostic and finish the report." end
@@ -3699,10 +3719,12 @@ local function checkSpots()
     repair.podiumReport(bp,state)
     repair.podiumGroups(bp,state,origin)
     local profile,reason=getProfile()
+    profile=profile or repair.furnitureProfile(bp,state,reason)
     local held=c.ambiguous+c.pending+c.unsupported+c.blocked+c.partial
     detail.Text=profile and "Move sample verified. See COPY LOG for details." or
         "Moves off. See COPY LOG for setup and spot details."
-    if not profile then log("Moves off: "..reason) end
+    if profile and profile.furnitureOnly then detail.Text="Direct furniture trial available. Preview with PASTE / REPAIR."
+    elseif not profile then log("Moves off: "..reason) end
     if c.blocked>0 then detail.Text=c.blocked.." blocked. See COPY LOG for walls, slabs and levels." end
     if c.floorNote then detail.Text=c.floorNote
     elseif state.count==#bp.parts and c.floorInfo then detail.Text=c.floorInfo end
@@ -3760,7 +3782,12 @@ end
 local function canMove(p,issue,profile)
     if not issue or issue.kind~="off" or not issue.uniqueGuid then return false end
     local row=issue.row
-    if not movable(p) then
+    if profile and profile.furnitureOnly and not repair.looseFurniture(p) then return false end
+    if repair.looseFurniture(p) then
+        if p.legacyBounds or not sameGeometry(p,row) or row.lv~=tonumber(p.lv) or
+            not issue.distance or issue.distance>.51 or issue.reason~="position" or
+            issue.angle>ANGLE_EPS or wallReference(row.object) then return false end
+    elseif not movable(p) then
         -- A ground light can be nudged horizontally. Do not stage lights,
         -- move suspended fixtures, or infer attachment from the pivot alone.
         if p.kind~="Item" or p.category~="Lights" or p.grouped or p.deck or
@@ -3845,7 +3872,7 @@ local function deckTile(p,issue)
 end
 local function transfer(bp,own,origin,state,progress,path,profile,approved,tileBudget,onlyLevel)
     local baseline=state
-    local moveOnly=onlyLevel==nil and repair.outdoors(bp,state)
+    local moveOnly=(profile and profile.furnitureOnly) or (onlyLevel==nil and repair.outdoors(bp,state))
     local order,phases=orderedTargets(bp,onlyLevel)
     local roofIndex=onlyLevel=="roof" and approved.roofIndex
     if roofIndex then
@@ -4560,7 +4587,9 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             end
             return true
         end
-        if moveExisting(false) and active() then
+        if profile.furnitureOnly then
+            if moveExisting(true) and active() then moveExisting(false) end
+        elseif moveExisting(false) and active() then
             local allowOffsets=true
             for _,i in ipairs(order) do
                 if not active() then break end
@@ -4820,6 +4849,7 @@ local function paste(onlyLevel,request)
     if onlyLevel==nil then
         previewStatus(request,5,own.Name.." | Checking move settings")
         profile,reason=getProfile()
+        profile=profile or repair.furnitureProfile(bp,state,reason)
     end
     if request and checking~=request then return end
     previewStatus(request,5,own.Name.." | Preparing confirmation")
@@ -4848,6 +4878,7 @@ local function paste(onlyLevel,request)
             n=n+1
         end
     end
+    if profile and profile.furnitureOnly and n==0 then profile=nil;reason="No eligible chair/table corrections" end
     local vertical=onlyLevel==nil and repair.outdoors(bp,state)
     if vertical and n==0 then
         disarm()
@@ -4877,10 +4908,11 @@ local function paste(onlyLevel,request)
             end
         end
     end
+    if valid and (armed.trial or false)~=(profile and profile.furnitureOnly or false) then valid=false end
     if not valid then
         disarm()
         showFloors(bp,state)
-        armed={bp=bp,plot=own,origin=origin,overlap=overlap,approved=approved,podiumJobs=podiumJobs,
+        armed={trial=profile and profile.furnitureOnly,bp=bp,plot=own,origin=origin,overlap=overlap,approved=approved,podiumJobs=podiumJobs,
             matched=state.matched,moves=profile~=nil,tiles=tileBudget,onlyLevel=onlyLevel,ceilingJobs=ceilingJobs}
         local warning=(repeatPreview and "Plot changed. " or "")..(overlap and "Overlap risk. " or "")
         local ceilingPreview
@@ -4924,6 +4956,12 @@ local function paste(onlyLevel,request)
         if ceilingPreview then detail.Text=ceilingPreview.." Moves: "..n end
         local summary=state.plan.deferred and ("No pieces detected | "..#bp.parts.." saved") or
             (state.count.."/"..#bp.parts.." correct")
+        if profile and profile.furnitureOnly then
+            pasteButton.Text="TRY MOVES ("..n..")"
+            detail.Text="Own plot only. No purchases. Stops on an unverified move."
+            inform(own.Name.." | "..summary.." | Try "..n.." chair/table moves?")
+            return
+        end
         if vertical then
             detail.Text=string.format("Move %d of %d outdoor items | No new placements",n,#vertical)
             inform(own.Name.." | "..summary..". Tap again to move.")
