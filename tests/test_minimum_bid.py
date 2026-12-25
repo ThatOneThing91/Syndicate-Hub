@@ -444,17 +444,125 @@ if fixture({opening=100}).hub.TryAuctionBid then
    reason..' did not use the zero-argument ordinary bid protocol')
  end
 
+ -- BID can activate several frames before the zone is mounted and laid out.
+ -- A premature ordinary bid disables BID, so this must be the very first send.
+ for _,first in ipairs({'bid','pause','solo'}) do
+  local f=fixture({opening=100,perfect=true,deactivateAfterBid=true,pauseEnabled=first~='solo'})
+  f.toggle(true,f.garage)
+  zoneMode(f,'missing')
+  if first=='solo' then f.bid() else f[first]();f[first=='bid' and 'pause' or 'bid']() end
+  f.advance(.14);zoneMode(f,'hidden');f.advance(.08);zoneMode(f,'zeroWidth');f.advance(.12)
+  assert(f.counts.bids==0 and f.counts.pauses==0 and f.counts.position==0,
+   'regular bid beat the first perfect window during farming: '..first)
+  zoneMode(f,'visible');f.advance(.35)
+  assert(f.counts.bids==0,'a visible zone did not get time to reach the target')
+  local proof=table.freeze({start=100.33,stamp=100+f.now()})
+  f.setPerfectProof(proof);f.advance(.18)
+  local sent=f.bidRecords[1]
+  assert(f.counts.bids==1 and sent.kind=='PerfectBid' and sent.garage==f.garage and sent.proof==proof)
+  assert(f.counts.pauses==(first=='solo' and 0 or 1))
+  f.stop()
+ end
+ print('PASS delayed perfect zone wins the first farming bid with or without Pause')
+
+ for _,enabled in ipairs({true,false}) do
+  local f=fixture({perfect=true,opening=100,deactivateAfterBid=true})
+  f.toggle(true,f.garage)
+  zoneMode(f,'missing')
+  local controller=object('ScreenGui','UIControllerGui',nil,{f.container,f.perfectZone})
+  controller.Enabled=true;f.container.Parent=controller;f.perfectZone.Parent=controller
+  local template=object('Frame','PerfectBidZone')
+  template.Parent=f.container;template.Visible=false;template.AbsoluteSize={X=0,Y=0}
+  table.insert(f.container.children,template)
+  if not enabled then f.garage.attributes.PerfectBidEnabled=nil end
+  f.pause();f.bid();f.advance(.89)
+  assert(f.counts.bids==0 and f.counts.pauses==0,'sibling mount masked by hidden template')
+  local proof=table.freeze({start=100.05,stamp=100+f.now()})
+  f.setPerfectProof(proof);f.advance(.18)
+  assert(f.counts.bids==1 and f.bidRecords[1].proof==proof and f.counts.pauses==1,
+   'live sibling zone did not take priority')
+  f.stop()
+ end
+ print('PASS button grandparent mount works outside the bidding panel even with a hidden template')
+
+ for _,mode in ipairs({'missing','hidden','zeroWidth','zeroHeight'}) do
+  local f=fixture({opening=100,perfect=true,deactivateAfterBid=true})
+  f.toggle(true,f.garage);zoneMode(f,mode);f.bid();f.pause()
+  f.advance(.11)
+  local proof=table.freeze({start=100.01,stamp=100+f.now()})
+  f.setPerfectProof(proof);f.advance(.17)
+  assert(f.counts.bids==1 and f.bidRecords[1].proof==proof and f.bidRecords[1].garage==f.garage
+   and f.counts.pauses==1,'missed current client hit during '..mode..' layout')
+  f.stop()
+ end
+ print('PASS confirmed garage accepts a fresh client hit during layout without waiting for dimensions')
+
+ do
+  local f=fixture({opening=100,perfect=true,deactivateAfterBid=true})
+  f.toggle(true,f.garage);zoneMode(f,'missing');f.bid();f.pause();f.advance(.28)
+  zoneMode(f,'visible')
+  local proof=table.freeze({start=100.08,stamp=100+f.now()})
+  f.setPerfectProof(proof);f.advance(.03);f.setPerfectProof(nil);f.advance(.12)
+  assert(f.counts.bids==1 and f.bidRecords[1].proof==proof and f.counts.pauses==1,
+   'first rendered hit after a late mount was discarded')
+  f.stop()
+ end
+ print('PASS first frame of a late mounted zone counts even for a one-frame hit')
+
+ do
+  local f=fixture({opening=100,perfect=true,deactivateAfterBid=true})
+  f.toggle(true,f.garage)
+  f.bid();f.pause();f.advance(1.65)
+  assert(f.counts.bids==0,'visible bar fell back before the hit window')
+  f.advance(.27)
+  assert(f.counts.bids==1 and f.counts.pauses==1,'stalled visible client never recovered')
+  ordinary(f.bidRecords[1],'stalled client')
+  f.stop()
+ end
+ print('PASS visible bar with no hits has a bounded wait and one shared ordinary bid')
+
+ do
+  local f=fixture({opening=100,perfect=true,deactivateAfterBid=true})
+  f.toggle(true,f.garage);zoneMode(f,'missing')
+  f.pause();f.bid();f.advance(.43)
+  f.update(110,'Bidding',f.otherPlayer,120,f.garage)
+  f.setPerfectProof(table.freeze({start=100.05,stamp=100.42}));f.advance(.15)
+  assert(f.counts.bids==0,'opponent update reused the previous timer or sample')
+  local proof=table.freeze({start=100.50,stamp=100+f.now()})
+  f.setPerfectProof(proof);f.advance(.13)
+  assert(f.counts.bids==1 and f.bidRecords[1].proof==proof and f.counts.pauses==1)
+  f.stop()
+ end
+ print('PASS rival resets a pending ordinary fallback and invalidates earlier samples')
+
+ do
+  local f=fixture({perfect=true,enabled=false,pauseEnabled=false})
+  f.toggle(true,f.garage);f.bid();f.advance(.06)
+  f.setPerfectProof({start=100.02,stamp=100+f.now()});f.advance(.35)
+  assert(f.counts.bids==1 and f.bidRecords[1].kind=='PerfectBid')
+  local other=object('Model','Other garage',{PerfectBidEnabled=true})
+  f.toggle(false,f.garage);zoneMode(f,'missing');f.toggle(true,other)
+  f.setPerfectProof({start=100.02,stamp=100+f.now()+.01});f.advance(.29)
+  assert(f.counts.bids==1,'old window leaked across garage transition')
+  local proof={start=100.45,stamp=100+f.now()}
+  f.setPerfectProof(proof);f.advance(.05)
+  assert(f.counts.bids==2 and f.bidRecords[2].garage==other and f.bidRecords[2].proof==proof)
+  f.stop()
+ end
+ print('PASS sequential farming ignores a recent previous-garage hit and reacquires the new one')
+
  for _,mode in ipairs({'hidden','missing','zeroWidth','zeroHeight'}) do
   for _,first in ipairs({'bid','pause'}) do
    local f=fixture({opening=100,perfect=true,deactivateAfterBid=true})
    zoneMode(f,mode)
    f.setPerfectProof(table.freeze({start=99,stamp=100}))
-   f[first]();f[first=='bid' and 'pause' or 'bid']();f.advance(.19)
+   f[first]();f[first=='bid' and 'pause' or 'bid']();f.advance(.69)
    assert(f.player.attributes.PerfectBidUnlocked and f.garage.attributes.PerfectBidEnabled,
     'unusable-zone fixture must retain both perfect-bid flags')
    assert(f.counts.bids==1 and f.counts.pauses==1 and not f.button.Active,
     mode..' zone stalled or duplicated the ordinary bid/pause receipt: '..first)
    ordinary(f.bidRecords[1],mode..' zone')
+   assert(f.bidRecords[1].at>=.5 and f.bidRecords[1].at<.55,'wrong missing-zone grace')
    assert(f.hub.GetRecentAuctionBid()==nil,'completed ordinary pause kept a reusable receipt')
    f.stop()
   end
@@ -463,7 +571,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
 
  for _,mode in ipairs({'hidden','missing','zeroWidth','zeroHeight'}) do
   local f=fixture({opening=100,perfect=true,pauseEnabled=false})
-  zoneMode(f,mode);f.bid();f.advance(.05)
+  zoneMode(f,mode);f.bid();f.advance(.55)
   assert(f.counts.bids==1,mode..' zone did not begin ordinary bidding')
   ordinary(f.bidRecords[1],mode..' initial fallback')
   zoneMode(f,'visible');f.advance(.3)
@@ -474,7 +582,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
   assert(f.counts.bids==2 and sent.argumentCount==3 and sent.kind=='PerfectBid'
    and sent.garage==f.garage and sent.proof==proof,
    'returning '..mode..' zone did not resume the exact perfect-bid request')
-  zoneMode(f,mode);f.advance(.31)
+  zoneMode(f,mode);f.advance(.55)
   assert(f.counts.bids==3,'disappearing '..mode..' zone did not resume ordinary bidding')
   ordinary(f.bidRecords[3],mode..' repeated fallback')
   f.stop()
@@ -492,14 +600,14 @@ if fixture({opening=100}).hub.TryAuctionBid then
   elseif guard=='pickup' then
    f.hub.PickupPauseBidAllowed=function() return false end
   end
-  f.bid();f.pause();f.advance(.19)
+  f.bid();f.pause();f.advance(.69)
   local expected=guard=='indexOverride' and 1 or 0
   assert(f.counts.bids==expected and f.counts.pauses==expected,
    'ordinary fallback changed '..guard..' eligibility or pause ordering')
   if expected==1 then ordinary(f.bidRecords[1],'index-approved fallback') end
   if guard=='pickup' then
    f.hub.PickupPauseBidAllowed=function() return true end
-   f.advance(.19)
+   f.advance(.69)
    assert(f.counts.bids==1 and f.counts.pauses==1,'ordinary fallback failed to resume after the pickup gate cleared')
    ordinary(f.bidRecords[1],'pickup-gated fallback')
   end
@@ -507,7 +615,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
  end
  do
   local f=fixture({opening=100,perfect=true,onPosition=function(state) state.MinimumStartingBid=101 end})
-  zoneMode(f,'hidden');f.bid();f.pause();f.advance(.19)
+  zoneMode(f,'hidden');f.bid();f.pause();f.advance(.69)
   assert(f.counts.position>0 and f.counts.bids==0 and f.counts.pauses==0,
    'ordinary fallback bypassed a minimum-price change during positioning')
   f.stop()
@@ -517,7 +625,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
  for _,mode in ipairs({'hidden','missing'}) do
   local f=fixture({opening=100,perfect=true,enabled=false,farming=false})
   f.hub.ActiveAuctionAreaGarage=nil
-  zoneMode(f,mode);f.bid();f.advance(.1)
+  zoneMode(f,mode);f.bid();f.advance(.55)
   assert(f.counts.bids==1,'unknown garage stalled ordinary bidding with a '..mode..' perfect zone')
   ordinary(f.bidRecords[1],'unknown-garage '..mode..' fallback')
   f.stop()
@@ -536,7 +644,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
    'visible perfect zone did not resume after the scoped garage event')
   f.stop()
  end
- print('PASS unknown garage permits ordinary bids only when the zone is unusable and waits for scoped perfect submission otherwise')
+ print('PASS unknown garage allows time for a scoped perfect bid before ordinary fallback')
 
  for _,kind in ipairs({'instance','name','id'}) do
   local f=fixture({opening=100,perfect=true})
