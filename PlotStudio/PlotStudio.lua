@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.39 | Storage Hunters
+  PLOT COPIER V4.40 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local player=Players.LocalPlayer
 if not player then return end
 local playerGui=player:WaitForChild("PlayerGui")
-local VERSION="4.39"
+local VERSION="4.40"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -50,6 +50,7 @@ local function disarm()
     local oldArm,oldCheck=armed,checking
     armed,deletion,checking=nil,nil,nil
     if repair.guest and repair.stackButton then repair.stackButton.Text="MOVE PODIUMS" end
+    if repair.guideButton then repair.guideButton.Text="GUIDE SHAPE" end
     clearMarks()
     repair.focus=nil
     repair.guide=nil
@@ -1593,6 +1594,7 @@ updatePlotRows=function(force)
         repair.stackButton.Text=repair.guest and
             (armed and armed.podiumButton and ("CONFIRM "..#armed.guestJobs) or "MOVE PODIUMS") or "STACK SQUARES"
     end
+    if repair.layoutTools then repair.layoutTools() end
     if repair.picking then table.insert(rows,{id=false,label="My plot"}) end
     for _,p in ipairs(plots()) do
         if repair.picking then
@@ -3191,11 +3193,16 @@ do
         return removed
     end
 
+    local function sameSurface(a,b)
+        if not a or not b then return a==b end
+        return a.guid==b.guid and a.object==b.object and a.lv==b.lv and
+            (a.size-b.size).Magnitude<=.01 and sameFrame(a.boundsCf,b.boundsCf)
+    end
     -- Only the highlighted sources from a confirmed preview can move. Never
     -- use a blueprint's original GUID or infer a podium from its size alone.
     function repair.sameGuestJob(a,b)
         return a and b and a.i==b.i and a.offset==b.offset and a.heightOnly==b.heightOnly and
-            a.step==b.step and a.row.object==b.row.object and
+            a.step==b.step and a.row.object==b.row.object and sameSurface(a.guide,b.guide) and sameSurface(a.anchor,b.anchor) and
             a.row.guid==b.row.guid and sameFrame(a.row.cf,b.row.cf) and sameFrame(a.pivot,b.pivot)
     end
     -- A slightly irregular layer can land exactly on the editor grid over
@@ -3223,13 +3230,97 @@ do
         end
         return false
     end
-    -- Storey alone is not a placement height. A floor podium on F1 cannot
-    -- supply every elevated layer saved on F1. Keep the small measured
-    -- floor/pivot variation, never flatten the blueprint or raise a spare.
+    -- Group by saved footprint, never by height. Use the measured selling
+    -- center to line up one upright guide with the whole column.
+    local function columnKey(p)
+        local cf=repair.podiumPose(p)
+        return p.id.."/"..levelOf(p).."/"..math.round(cf.X*4).."/"..math.round(cf.Z*4)
+    end
+    local function guideBox(row)
+        local cf,size=platformBounds(row.boundsCf,row.size)
+        if math.abs(cf.UpVector.Y)>.99999 and math.min(size.X,size.Z)>=.049 and
+            size.Y>math.max(size.X,size.Z) and math.max(size.X,size.Z)<=3.25 then
+            return cf,size
+        end
+    end
+    local function atGuide(pt,size)
+        local x,z=math.abs(pt.X),math.abs(pt.Z)
+        -- An existing post may be centered. A new guide aligns one face.
+        return x*x+z*z<=.10^2 or (x<=size.X*.5+.10 and z<=size.Z*.5+.10 and
+            (math.abs(x-size.X*.5)<=.10 or math.abs(z-size.Z*.5)<=.10))
+    end
+    function repair.guideColumns(bp,state)
+        if state.columns then return state.columns end
+        local columns={}
+        state.columns=columns
+        for i,goal in pairs(state.goals) do
+            local key=columnKey(bp.parts[i])
+            local c=columns[key] or {key=key,lv=goal.lv}
+            columns[key]=c
+            c[#c+1]=goal
+        end
+        if not next(columns) then return columns end
+        local guides={}
+        for _,row in ipairs(state.physical) do
+            if row.kind~="Item" or row.category~="Shapes" or row.id~="258" then continue end
+            local cf,size=guideBox(row)
+            if cf then guides[#guides+1]={row=row,cf=cf,size=size} end
+        end
+        for _,c in pairs(columns) do
+            if #c<2 then continue end
+            table.sort(c,function(a,b) return a.pivot.Y<b.pivot.Y end)
+            local base=c[1]
+            local row=base.row
+            if not state.matched[base.i] or not row or not row.guid or state.ids[row.guid]~=1
+                or row.boundsCf.UpVector.Y<.99999 or not base.slots or #base.slots~=1 then
+                c.reason="verify the bottom square first"
+                continue
+            end
+            c.anchor=row
+            c.center=base.slots[1].cf
+            c.bottom=row.boundsCf.Y-row.size.Y*.5
+            c.top=row.boundsCf.Y+row.size.Y*.5+c[#c].pivot.Y-base.pivot.Y
+            c.reason="no tall center guide"
+            for _,s in ipairs(guides) do
+                local pt=s.cf:PointToObjectSpace(c.center.Position)
+                if math.abs(pt.X)>s.size.X*.5+.10 or math.abs(pt.Z)>s.size.Z*.5+.10 or
+                    s.cf.Y+s.size.Y*.5<=c.bottom or s.cf.Y-s.size.Y*.5>=c.top then continue end
+                local g=s.row
+                if c.present then
+                    c.guide,c.reason=nil,"multiple center guides"
+                    break
+                end
+                c.present=true
+                if not atGuide(pt,s.size) then
+                    c.reason="guide misses the selling center"
+                elseif g.lv~=c.lv or not g.guid or state.ids[g.guid]~=1 or wallReference(g.object)
+                    or s.cf.Y-s.size.Y*.5>base.pivot.Y+.01 then
+                    c.reason="check guide floor, base and identity"
+                else
+                    c.guide,c.post,c.reason=g,s,nil
+                end
+            end
+        end
+        return columns
+    end
+    local function reaches(c,goal)
+        if not c or not c.guide or not goal.slots or #goal.slots~=1 then return false end
+        local cf,size=c.post.cf,c.post.size
+        local pt=cf:PointToObjectSpace(goal.slots[1].cf.Position)
+        return atGuide(pt,size) and cf.Y+size.Y*.5>=goal.pivot.Y-.01
+    end
+    function repair.stillGuided(bp,state,job)
+        if not job.guide then return true end
+        local c=repair.guideColumns(bp,state)[job.column]
+        return c and sameSurface(c.anchor,job.anchor) and sameSurface(c.guide,job.guide)
+            and reaches(c,state.goals[job.i])
+    end
+    -- Keep the ordinary floor tolerance unless that column has a verified
+    -- guide spanning the proposed side snap. The editor decides acceptance.
     function repair.samePodiumHeight(a,b)
         return math.abs(a.Y-b.Y)<=POSITION_EPS
     end
-    function repair.guestPodiums(bp,state)
+    function repair.guestPodiums(bp,state,previewGuides)
         local jobs,remaining={visible=0,available=0,targets=0,vehicles=0,reasons={},heightHeld=0,firstLayers={}},0
         local guest=repair.guest
         if not guest then return jobs,remaining end
@@ -3238,6 +3329,7 @@ do
             jobs.reasons[reason]=(jobs.reasons[reason] or 0)+1
             return false
         end
+        local columns=repair.guideColumns(bp,state)
         local targets,claimed,pools={},{},{}
         for i,issue in pairs(state.issues) do
             if repair.ownerSupplies(bp.parts[i]) then remaining+=1 end
@@ -3257,11 +3349,9 @@ do
             pools[key]=pool
             local issue=state.issues[i]
             local free=issue and (issue.kind=="missing" or issue.unassigned)
-            local cf=repair.podiumPose(p)
-            -- Small offsets can be intentional. Group by footprint only
-            -- for dependency checks and keep the exact saved pivot.
-            local column=key.."/"..math.round(cf.X*4).."/"..math.round(cf.Z*4)
-            targets[#targets+1]={i=i,goal=goal,pool=pool,column=column,free=free}
+            local column=columnKey(p)
+            targets[#targets+1]={i=i,goal=goal,pool=pool,column=column,free=free,
+                guided=not p.legacyBounds and reaches(columns[column],goal)}
         end
         local function sourceLevel(row)
             if row.lv~=nil then return row.lv end
@@ -3289,6 +3379,11 @@ do
             if offset and not sameFrame(offset,row.cf:ToObjectSpace(row.boundsCf)) then return false end
             if goal.slots and difference(goal.slots,project(goal.pivot,row.salePoints)) then return false end
             if not repair.samePodiumHeight(goal.pivot,row.cf) then
+                local c=columns[t.column]
+                if goal.pivot.Y>row.cf.Y and t.guided then
+                    return true,nil,c.guide
+                end
+                t.why=c.reason or (c.guide and "guide does not reach this layer")
                 t.heightMismatch=true
                 return false,"height"
             end
@@ -3302,14 +3397,22 @@ do
             -- A nearby ambiguous piece can be claimed by several saved
             -- layers. Never recycle it as a spare for a different layer.
             local near,usable,wrongHeight=false,false,false
+            local potential=previewGuides and {}
             for _,t in ipairs(targets) do
                 if t.pool~=pool then continue end
                 if (row.cf.Position-t.goal.pivot.Position).Magnitude<=2 then near=true;break end
                 if t.free then
                     local ok,reason=fits(t,row)
                     if ok then usable=true
-                    elseif reason=="height" then wrongHeight=true end
+                    elseif reason=="height" then
+                        wrongHeight=true
+                        if potential and t.goal.pivot.Y>row.cf.Y then potential[t.i]=true end
+                    end
                 end
+            end
+            if potential and not near then
+                jobs.guideSpares=jobs.guideSpares or {}
+                for i in pairs(potential) do jobs.guideSpares[i]=true end
             end
             if near then exclude("too close to a target")
             elseif not usable then exclude(wrongHeight and "different height" or "no compatible open target")
@@ -3342,15 +3445,22 @@ do
                 if held[t.column]=="height" then jobs.heightHeld+=1 end
                 continue
             end
-            local issue,row=state.issues[t.i],nil
+            local issue,row,guide=state.issues[t.i],nil,nil
             if t.free then
+                local selected
                 for j,candidate in ipairs(t.pool.rows) do
-                    if fits(t,candidate) then row=table.remove(t.pool.rows,j);break end
+                    local ok,_,contact=fits(t,candidate)
+                    if ok and (not selected or not contact) then
+                        selected,guide=j,contact
+                        if not contact then break end
+                    end
                 end
+                if selected then row=table.remove(t.pool.rows,selected) end
             elseif issue and issue.kind=="off" and issue.uniqueGuid and
                 (issue.reason=="position" or issue.reason=="rotation") and
                 eligible(issue.row) and fits(t,issue.row) then
                 row=issue.row
+                guide=not repair.samePodiumHeight(t.goal.pivot,row.cf) and columns[t.column].guide or nil
                 -- Derive support from the current scan even after reselecting
                 -- the plot. A finer editor grid can make a correction possible.
                 if issue.reason=="position" and t.goal.clearLanding then
@@ -3363,7 +3473,9 @@ do
                 end
             end
             if row then
-                jobs[#jobs+1]={i=t.i,row=row,pivot=t.goal.pivot,column=t.column}
+                jobs[#jobs+1]={i=t.i,row=row,pivot=t.goal.pivot,column=t.column,
+                    guide=guide,anchor=guide and columns[t.column].anchor}
+                if guide then jobs.guided=(jobs.guided or 0)+1 end
                 if #jobs>=repair.guestMoveLimit then break end
             else
                 held[t.column]=t.heightMismatch and "height" or true
@@ -3372,7 +3484,7 @@ do
                     table.insert(jobs.firstLayers,t.i)
                 end
                 if not jobs.firstHold then
-                    local why=t.heightMismatch and "floor podiums stay at their current height" or
+                    local why=t.heightMismatch and (t.why or "no verified guide at this height") or
                         not t.free and issue and (issue.reason or issue.kind) or "no compatible loose spare"
                     jobs.firstHold="Held column at #"..t.i.." | "..why
                 end
@@ -3391,9 +3503,10 @@ do
         for reason,count in pairs(jobs.reasons) do log("Podiums excluded | "..reason.." x"..count) end
         if jobs.firstHold then log(jobs.firstHold) end
         if jobs.heightHeld>0 then
-            log("Podium targets held by height | "..jobs.heightHeld.." | No lifting or replacement orders.")
+            log("Podium targets held by height | "..jobs.heightHeld.." | Check the bottom squares and tall guides.")
             for _,i in ipairs(jobs.firstLayers) do log("First held layer #"..i) end
         end
+        if jobs.guided then log("Moves along verified guides | "..jobs.guided) end
         if jobs.onGrid then log("Podiums aligned to grid but off target | "..jobs.onGrid) end
     end
 end
@@ -3753,6 +3866,7 @@ local function readProgress(bp,plot)
     if type(old)=="table" and old.format==p.format and old.name==p.name and
         old.created==p.created and old.plot==p.plot and old.owner==p.owner then
         if type(old.attempts)=="table" then p.attempts=old.attempts end
+        if repair.guest and type(old.guideOrders)=="table" then p.guideOrders=old.guideOrders end
         -- A prior completed scan can flag unexpectedly missing pieces, but
         -- cannot establish whether the owner removed them or they are loading.
         if repair.guest and p.created~=0 and type(old.lastMissing)=="table" and
@@ -4532,7 +4646,7 @@ local function checkSpots()
     end
     local label=c.snapped>0 and c.snapped==c.off and "grid offsets" or "off"
     if state.guestJobs and state.guestJobs.heightHeld>0 then
-        detail.Text=state.guestJobs.heightHeld.." held by height. Floor squares stay down."..
+        detail.Text=state.guestJobs.heightHeld.." held by height. Check GUIDE SHAPE."..
             (repair.focus and " NEXT SPOT for other items." or "")..
             (#targetMarks>0 and " Cyan marks the next layers." or "")
     end
@@ -5538,7 +5652,8 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             end
             local step,miss=repair.guestGrid(origin:ToObjectSpace(job.pivot),steps)
             if not repair.sameGuestJob(job,candidate) or (job.step and step~=job.step)
-                or (job.column and not repair.samePodiumHeight(row.cf,job.pivot))
+                or (job.column and not repair.samePodiumHeight(row.cf,job.pivot) and
+                    not (job.guide and repair.stillGuided(bp,state,job)))
                 or not row.object:IsDescendantOf(own) or tostring(row.object:GetAttribute("GUID"))~=row.guid then
                 if not baseline.podiumOnly then
                     if job.column then heldColumns[job.column]=true end
@@ -5561,6 +5676,12 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                 for _,delay in ipairs({.35,.65,1,1.5}) do
                     task.wait(delay)
                     if not scan() then baseline.plan.guestCheck=nil;return end
+                    if job.guide and not repair.stillGuided(bp,state,job) then
+                        baseline.plan.guestCheck=nil
+                        moveFailure=label.." guide changed. Check the stack before continuing."
+                        log(moveFailure)
+                        return
+                    end
                     -- Replication can replace the model during a move.
                     -- Require a full target match with the same unique ID.
                     local linked=state.links[i]
@@ -5935,6 +6056,168 @@ local function previewClock(request)
     detail.Text=string.format("Step %d/5   |   %ds elapsed   |   STOP cancels",request.stage,request.seconds)
     task.delay(1,previewClock,request)
 end
+-- Optional guest purchase. One yellow guide per confirmation, independent
+-- of the blueprint, Paste / Repair and the purchase-free Move Podiums tool.
+do
+    local function guidePlan(bp,state,c,progress,jobs)
+        local first
+        for _,goal in ipairs(c) do
+            if not state.matched[goal.i] then first=goal;break end
+        end
+        if not first or #c<2 then return end
+        if not c.anchor then return nil,c.reason end
+        if c.present then return nil,c.reason or "guide already present. Use MOVE PODIUMS" end
+        if progress.guideOrders and progress.guideOrders[c.key] then
+            return nil,"prior guide order. Check the column before placing one manually"
+        end
+        if not jobs.guideSpares or not jobs.guideSpares[first.i] then
+            return nil,"check the next target and loose spares first"
+        end
+        local h=tonumber(bp.storeyHeight) or 15
+        local y=c.bottom-state.origin.Y
+        local height=math.ceil((c.top-c.bottom-.001)*20)/20
+        if height<=1 or y<c.lv*h-.15 or y+height>(c.lv+1)*h+.15 then
+            return nil,"guide outside the current storey"
+        end
+        local center=state.origin:ToObjectSpace(c.center)
+        if center.UpVector.Y<.99999 then return nil,"tilted selling surface" end
+        local ignore={}
+        for _,goal in ipairs(c) do
+            local slot=goal.slots and #goal.slots==1 and goal.slots[1]
+            if not slot or not slot.width or not slot.depth or math.min(slot.width,slot.depth)<2 or
+                goal.error or goal.incompatible or bp.parts[goal.i].legacyBounds then
+                return nil,"need measured selling centers and dimensions"
+            end
+            local delta=slot.cf.Position-c.center.Position
+            if delta.X^2+delta.Z^2>.1^2 then return nil,"selling centers do not line up" end
+            if state.matched[goal.i] then ignore[state.links[goal.i]]=true end
+        end
+        -- A side face, rather than the middle of the block, runs through
+        -- the measured selling center. Leave saved podium poses untouched.
+        local pose=CFrame.new(center.X,y+height*.5,center.Z)*center.Rotation*CFrame.new(.5,0,0)
+        if gridError(pose,.25)>.001 then return nil,"guide face is off the quarter grid" end
+        local world=state.origin*pose
+        local function intersects(box,size)
+            local rel=world:ToObjectSpace(box)
+            local half=halfExtent(rel,size)
+            return math.abs(rel.Y)<height*.5+half.Y-.015 and
+                math.abs(rel.X)<.5+half.X-.01 and math.abs(rel.Z)<.5+half.Z-.01
+        end
+        for _,row in ipairs(state.physical) do
+            if not ignore[row.object] and intersects(row.boundsCf,row.size) then
+                return nil,"guide path occupied. Check the column"
+            end
+        end
+        -- Do not order an extra cube where the save already calls for one.
+        for i,p in ipairs(bp.parts) do
+            if p.category~="Shapes" or state.matched[i] or not validSize(p.size) then continue end
+            local cf=unpackCf(p.cf)
+            if cf and intersects(state.origin*cf*(p.legacyBounds and CFrame.identity or unpackCf(p.boundsOffset) or CFrame.identity),
+                Vector3.new(tonumber(p.size[1]),tonumber(p.size[2]),tonumber(p.size[3]))) then
+                return nil,"saved shape #"..i.." crosses the guide. Check PASTE / REPAIR first"
+            end
+        end
+        return {key=c.key,anchor=c.anchor,first=first.i,pose=pose,height=height,
+            part={kind="Item",id="258",category="Shapes",lv=c.lv,cf=packCf(pose),size={1,height,1}}}
+    end
+    local function guideArrived(bp,state,job,oldIds)
+        local c=repair.guideColumns(bp,state)[job.key]
+        local row=c and c.guide
+        if not row or oldIds[row.guid] or not c.anchor or c.anchor.object~=job.anchor.object then return false end
+        local box,size=platformBounds(row.boundsCf,row.size)
+        local goal=state.origin*job.pose
+        return (goal.Position-box.Position).Magnitude<=.015 and
+            (size-Vector3.new(1,job.height,1)).Magnitude<=.015 and rotationError(goal,box)<=.15
+    end
+    function repair.previewGuide(bp,own,origin,state,progress,path,request)
+        local guest=repair.guest
+        if not guest then disarm();inform("Choose a guest plot with BUILD FOR first.");return end
+        local jobs=repair.guestPodiums(bp,state,true)
+        local job,note
+        for _,column in pairs(repair.guideColumns(bp,state)) do
+            local plan,reason=guidePlan(bp,state,column,progress,jobs)
+            if plan and (not job or plan.first<job.first) then job=plan end
+            if reason then
+                log("Guide at #"..column[1].i.." | "..reason)
+                note=note or reason
+            end
+        end
+        if request and checking~=request then return end
+        local previous=armed and armed.onlyLevel=="guide" and armed
+        if not job then
+            disarm()
+            detail.Text=note or "Verify a bottom square and place loose spares first."
+            inform("No new guide available. See COPY LOG.")
+            log(detail.Text)
+            return
+        end
+        local prior=previous and previous.guideJob
+        local confirm=prior and previous.bp==bp and previous.plot==own and previous.guest==guest
+            and sameDestination(own,previous.origin) and os.clock()<marksExpire and #targetMarks==1
+            and prior.key==job.key and prior.first==job.first and prior.anchor.object==job.anchor.object
+            and prior.anchor.guid==job.anchor.guid and math.abs(prior.height-job.height)<.001
+            and (prior.pose.Position-job.pose.Position).Magnitude<.001 and rotationError(prior.pose,job.pose)<.1
+        if confirm then
+            for i in pairs(previous.matched) do if not state.matched[i] then confirm=false;break end end
+            for id in pairs(previous.ids) do if not state.ids[id] and not previous.vehicles[id] then confirm=false;break end end
+        end
+        disarm()
+        if not confirm then
+            local base=own:FindFirstChild("Base")
+            local floor=base and base:FindFirstChild("Floor")
+            if not floor or not floor:IsA("BasePart") then inform("Plot floor unavailable. No guide ordered.",true);return end
+            local marker=make("BoxHandleAdornment",{Name="PlotStudioGuide",Adornee=floor,
+                CFrame=floor.CFrame:ToObjectSpace(origin*job.pose),Size=Vector3.new(1,job.height,1),
+                Color3=Color3.fromRGB(255,196,45),Transparency=.42,AlwaysOnTop=true,ZIndex=2},workspace)
+            table.insert(targetMarks,marker)
+            marksExpire=os.clock()+30
+            armed={onlyLevel="guide",guideJob=job,bp=bp,plot=own,guest=guest,origin=origin,
+                matched=state.matched,ids=state.ids,vehicles=state.vehicles}
+            repair.guideButton.Text="BUY 1 GUIDE?"
+            detail.Text="May cost owner's allowance. One yellow cube stays on plot. STOP cancels."
+            log(detail.Text)
+            log(string.format("Guide preview | #%d | 1 x %.2f x 1 Basic Cube | %s",job.first,job.height,repair.poseText(job.pose)))
+            inform((previous and "Preview changed. " or "").."@"..guest.owner.Name.." | "..own.Name.." | Buy 1 guide for #"..job.first.."?")
+            return
+        end
+        busy=true
+        cancel=false
+        local ok,why=pcall(function()
+            if not alive or repair.guest~=guest or chooseBase()~=bp or not GUI.Enabled or
+                GUI.Parent~=playerGui or not sameDestination(own,origin) or not repair.allowed(own) then
+                inform("Build changed. No guide ordered.",true)
+                return
+            end
+            -- Record the request even if the editor does not answer. Neither
+            -- a later tap nor a delayed arrival should buy another copy.
+            progress.guideOrders=progress.guideOrders or {}
+            progress.guideOrders[job.key]=true
+            local success,sent,problem=pcall(placeOne,job.part,origin,bp.storeyHeight or 15)
+            if success and not sent then progress.guideOrders[job.key]=nil end
+            writeProgress(progress,path,progress.lastMissing)
+            if not success or not sent then
+                inform("Guide unconfirmed. Check Build and COPY LOG.",true)
+                log(tostring(success and problem or sent))
+                return
+            end
+            inform("Checking guide for #"..job.first.."...")
+            for _,delay in ipairs({.35,.65,1,1.5}) do
+                task.wait(delay)
+                if cancel or not alive or guest~=repair.guest or not sameDestination(own,origin) then break end
+                local fresh=snapshot(bp,own,origin,progress,nil,nil,state.scope)
+                if fresh and guideArrived(bp,fresh,job,state.ids) then
+                    detail.Text="Use MOVE PODIUMS to review the stack. The guide stays in place."
+                    inform("Guide verified for #"..job.first..". No podiums moved.")
+                    return
+                end
+            end
+            detail.Text="Check the position in COPY LOG before placing a guide manually."
+            inform("Guide unconfirmed. No repeat order or podium moves.",true)
+        end)
+        busy=false
+        if not ok then inform("Guide check failed. Inspect before retrying.",true);log(tostring(why)) end
+    end
+end
 local function paste(onlyLevel,request)
     if busy then inform("Already transferring. Use STOP if needed.",true);return end
     local podiumButton=request and request.podiumOnly==true or false
@@ -5996,6 +6279,7 @@ local function paste(onlyLevel,request)
         if request and checking~=request then return end
         if not ok then disarm();inform(reason or "Build target changed",true);return end
     end
+    if onlyLevel=="guide" then return repair.previewGuide(bp,own,origin,state,progress,path,request) end
     if onlyLevel=="roof" then
         local i
         for index,p in ipairs(bp.parts) do
@@ -6149,7 +6433,8 @@ local function paste(onlyLevel,request)
             if #guestJobs==0 and (podiumOnly or orderable==0) then
                 disarm()
                 if podiumOnly then
-                    detail.Text="Tap PASTE / REPAIR to check the rest of the build."
+                    detail.Text=guestJobs.heightHeld>0 and "GUIDE SHAPE for stacks. PASTE / REPAIR for other pieces." or
+                        "Tap PASTE / REPAIR to check the rest of the build."
                     local why=guestJobs.heightHeld>0 and ("Podiums held by height | "..guestJobs.heightHeld)
                         or (guestRemaining>0 and ("No eligible podium moves | "..guestRemaining.." left") or "No unresolved podiums")
                     inform(why.." | No orders sent.")
@@ -6316,6 +6601,9 @@ local function paste(onlyLevel,request)
                 end
                 log(string.format("Guest move #%d | %s | %s to %s",job.i,repair.podiumNames[job.row.id] or job.row.category,
                     repair.poseText(origin:ToObjectSpace(job.row.cf)),repair.poseText(origin:ToObjectSpace(job.pivot))))
+                if job.guide then
+                    log(string.format("Podium #%d | center guide | saved Y %.4f",job.i,job.pivot.Y-origin.Y))
+                end
                 if job.heightOnly then
                     log(string.format("%s #%d height only | keep X/Z | %.4f studs horizontal difference%s",
                         tostring(job.row.id)=="280" and "Elevator" or "Palm",job.i,job.residual,
@@ -6326,7 +6614,8 @@ local function paste(onlyLevel,request)
             if podiumOnly then
                 pasteButton.Text=podiumButton and "PASTE / REPAIR" or ("MOVE ONLY "..#guestJobs)
                 if podiumButton then repair.stackButton.Text="CONFIRM "..#guestJobs end
-                detail.Text="Only purple podiums move. No purchases. STOP cancels."
+                detail.Text=(guestJobs.guided and (guestJobs.guided.." along tall guides. ") or
+                    "Only purple podiums move. ").."No purchases. STOP cancels."
                 inform(warning.."@"..repair.guest.owner.Name.." | Move "..#guestJobs.." of "..guestRemaining.." podiums?")
                 return
             end
@@ -6391,7 +6680,7 @@ local function requestPaste(level,podiumOnly)
     if deletion or (armed and (armed.onlyLevel~=level or (armed.podiumButton==true)~=(podiumOnly==true))) then disarm() end
     local request={paste=true,level=level,podiumOnly=podiumOnly,seconds=0,idle=0}
     checking=request
-    previewStatus(request,1,"Checking "..(level=="roof" and "roofs" or level and "F"..(level+1) or (repair.guest and "@"..repair.guest.owner.Name or "your plot")).." | Finding destination")
+    previewStatus(request,1,"Checking "..(level=="guide" and "guide shape" or level=="roof" and "roofs" or level and "F"..(level+1) or (repair.guest and "@"..repair.guest.owner.Name or "your plot")).." | Finding destination")
     if task.delay then task.delay(1,previewClock,request) end
     if level==nil then pasteButton.Text="CHECKING..." end
     task.wait()
@@ -6915,10 +7204,12 @@ local extraY=buttonY+81
 do
   (function()
     local width=math.floor((W-46)/4)
+    local tools={}
     local function tool(slot,label,callback,primary)
         local button=btn(win,label,14+(slot-1)*(width+6),extraY+1,width,31,callback,primary)
         button.TextSize=W<460 and 9 or 11
         button.TextWrapped=true
+        tools[slot]=button
         return button
     end
     tool(1,"SYNC FINISHES",syncFinishes,true)
@@ -6933,6 +7224,19 @@ do
         print(payload)
         inform("Diagnostic log copied or printed")
     end)
+    repair.guideButton=tool(5,"GUIDE SHAPE",function() requestPaste("guide") end,true)
+    function repair.layoutTools()
+        local guest=repair.guest~=nil
+        if guest==repair.toolsForGuest then return end
+        repair.toolsForGuest=guest
+        local w=guest and math.floor((W-52)/5) or width
+        repair.guideButton.Visible=guest
+        for i,button in ipairs(tools) do
+            button.Position=UDim2.fromOffset(14+(i-1)*(w+6),extraY+1)
+            button.Size=UDim2.fromOffset(w,31)
+        end
+    end
+    repair.layoutTools()
   end)()
 end
 loadLocal()

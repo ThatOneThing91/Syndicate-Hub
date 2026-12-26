@@ -1,4 +1,4 @@
-# Plot Studio 4.39
+# Plot Studio 4.40
 
 ## Resume a partially built plot
 
@@ -6,7 +6,7 @@ Select the existing save and use **Check Spots**. Review the destination and the
 
 **Paste / Repair** skips the nine known vehicle types on your own plot and on a friend's plot. Vehicles stay in the save with their original item numbers. They contribute nothing to the build's order list, move list, progress or remaining work, even if some are already parked correctly. **Check Spots** shows the full save and logs the main build count separately. You can review saved vehicle positions there without ordering anything.
 
-- Modern and Wooden Large Floor Podiums keep their saved heights. Guest repairs use loose pieces at the target height. A blocked or unconfirmed layer holds the rest of that column.
+- Modern and Wooden Large Floor Podiums keep their saved heights. Guest repairs can move loose spares up a verified tall guide. A blocked or unconfirmed layer holds the rest of that column.
 - Basic Cylinders use the saved rotation between the model and its child part to determine which dimension is the length. Plot Studio measures a single cylinder directly even if the model also contains metadata. **Copy Log** shows the saved, requested and actual dimensions for size mismatches. A genuine size mismatch stays unresolved.
 - On your own plot, the confirmation can offer chair and table corrections alongside missing placements. Placements may cost in-game currency. Only uniquely identified furniture shown in the preview is eligible for this trial, which stops at the first unverified move.
 - **Check Spots** can identify an outdoor object that landed several studs above or below its target. Outdoor moves on your own plot require a verified move report. An unanswered order cannot establish whether the game rejected an item because of availability, cost or placement rules.
@@ -34,7 +34,17 @@ Guest repairs leave Modern and Wooden Large Floor Podium purchases to the owner.
 3. Check the purple highlights. An existing spare of the same type can look identical to a new one. Confirm only if every highlighted podium is intended to move. **Copy Log** lists the starting and saved positions.
 4. Tap the same button, now labeled **Confirm** with a count, within 30 seconds. **Stop** cancels the preview. Changes to a selected source or target require a fresh preview.
 
-Guest podium moves require the same storey and a source pivot within 0.10 studs of the saved height. This allows small floor offsets. If Build requires a selling square to stay on the floor, adding more floor spares cannot supply the upper layers. Those targets remain unresolved. **Check Spots** marks the next held selling position in each column in cyan. **Paste / Repair** can still repair other pieces. It never flattens the saved stacks or buys replacement podiums.
+Ordinary guest moves require a spare on the same storey within 0.10 studs of the saved height. A verified upright guide can make higher layers eligible on that storey. **Check Spots** marks the next held selling position in each column in cyan. **Paste / Repair** can still repair other pieces. It never flattens the saved stacks or buys replacement podiums.
+
+### Stack guest podiums along a tall guide
+
+1. Select the owner and save, open **Build** and check that the bottom square of each stack matches. Use **Move Podiums** to fill an empty base first. Keep the remaining loose spares away from the target.
+2. Tap **Guide Shape** to preview one tall Basic Cube for a stack that needs one. The yellow preview shows a 1 × 1 stud post with a vertical face through the bottom selling center. Its height comes from the measured housing and the saved layers. Plot Studio also recognizes a suitable upright cube already centered on the stack.
+3. Check the preview and the owner's allowance. **Buy 1 Guide?** can spend in-game currency and leaves the cube on the plot. Confirm within 30 seconds or tap **Stop**. This action buys only the guide. A missing response holds that order for review. Check **Copy Log** for the location before placing anything manually.
+4. Once the guide verifies, tap **Move Podiums**, review the purple spares and confirm. Plot Studio tries the saved positions from the bottom up. It checks the guide and resulting square after each move. If Build keeps a square on the floor, stop and check the first raised layer manually before ordering another guide.
+5. Repeat the guide preview for the next stack if needed. Each stack uses one guide across its layers. Added guides stay separate from the blueprint and its completion count.
+
+The guide gives the editor a side to snap against. Acceptance depends on the game's Build rules. **Guide Shape** is separate from **Move Podiums**, which remains purchase-free, and **Paste / Repair**, which can still order shapes that are part of the original save.
 
 The preview offers up to 30 moves, starting with the lowest eligible positions. Saved positions can come from a grouped stack. Only separate, ungrouped items on the destination are eligible. Plot Studio checks the same unique item at its saved position and rotation before moving the next one. During **Move Podiums**, an unconfirmed move pauses further moves. If the game closes Build or changes the target, the transfer stops. A disappearing vehicle cannot interrupt a podium-only run.
 

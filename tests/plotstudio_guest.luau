@@ -63,6 +63,7 @@ do
         wall.CFrame,wall.Size=cf,Vector3.new(length,15,.5)
     end)
     local function tap() pasteButton.Activated.Fire() end
+    assert(not repair.guideButton.Visible,"A guide purchase is only available on a guest plot")
     repair.selector.Activated.Fire()
     for _,button in ipairs(leftScroll:GetChildren()) do
         if button:IsA("TextButton") and button.Text:find("@BuilderAccount",1,true) then
@@ -71,6 +72,7 @@ do
         end
     end
     assert(repair.guest and repair.guest.plot==target,status.Text)
+    assert(repair.guideButton.Visible and repair.guideButton.Text=="GUIDE SHAPE","Guest guide button missing")
     tap()
     assert(not armed and #order.calls==0)
     menu.Enabled=true
@@ -361,6 +363,8 @@ do
     assert(not repair.allowed(target),"Missing BuildState must block guest orders")
     require=originalRequire
     repair.guest=nil
+    updatePlotRows(true)
+    assert(not repair.guideButton.Visible and repair.stackButton.Text=="STACK SQUARES")
     assert(not repair.destination(),"Guest banner must block own-plot orders")
     menu.Enabled=false
     assert(repair.destination()==mine)

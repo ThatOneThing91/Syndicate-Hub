@@ -60,6 +60,14 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guest435.luau")
         self.assertIn("Guest floor height checks passed", log)
 
+    def test_guest_guide_purchase(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guide440.luau")
+        self.assertIn("Guest guide purchase checks passed", log)
+
+    def test_guest_supported_podiums(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_support440.luau")
+        self.assertIn("Guest supported podium checks passed", log)
+
     def test_guest_chairs(self):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_chairs436.luau")
         self.assertIn("Guest chair height checks passed", log)

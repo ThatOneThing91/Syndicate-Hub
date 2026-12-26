@@ -69,9 +69,10 @@ do
         setPose(obj,origin*pos)
         podiums[guid]=obj
     end
+    local sideSnap=false
     local move=mock.remote("MoveItem",function(guid,cf)
         local obj=assert(podiums[guid])
-        if math.abs(obj:GetPivot().Y-cf.Y)>.1 then return end
+        if not sideSnap and math.abs(obj:GetPivot().Y-cf.Y)>.1 then return end
         setPose(obj,cf)
     end)
     local place=mock.remote("PlaceItem",function(id,cat,cf,_,_,_,size,level)
@@ -142,5 +143,36 @@ do
     tap()
     assert(#place.calls==47 and #move.calls==1 and checkSpots().matched[77],status.Text)
     assert(podiums[picked]:GetPivot()==prior[picked],"A spare was moved without separate review")
+
+    -- Replay both columns with two bottom squares matched and 58 spares.
+    -- Each independent guide gets a separate one-cube confirmation.
+    setPose(podiums[picked],origin*unpackCf(parts[2].cf))
+    local function guide() repair.guideButton.Activated.Fire() end
+    local function stack() repair.stackButton.Activated.Fire() end
+    for column=1,2 do
+        guide()
+        assert(armed and armed.onlyLevel=="guide" and #place.calls==46+column,status.Text)
+        assert(armed.guideJob.first==column+2 and math.abs(armed.guideJob.height-11.1)<.01)
+        guide()
+        assert(not armed and #place.calls==47+column and #move.calls==1,status.Text)
+        assert(checkSpots().guestJobs.guided==14*column,"Guide must cover exactly one column")
+    end
+    -- Mock the editor declining the first guided move. The remaining
+    -- 27 attempts stay unsent, and neither guide is bought again.
+    stack()
+    assert(armed and #armed.guestJobs==28 and #panelMarks==28,status.Text)
+    stack()
+    assert(#move.calls==2 and #place.calls==49 and checkSpots().count==49,status.Text)
+    sideSnap=true
+    stack()
+    assert(armed and #armed.guestJobs==28 and #panelMarks==28,status.Text)
+    stack()
+    assert(#move.calls==30 and #place.calls==49 and checkSpots().count==77,status.Text)
+    assert(parts[3].cf[2]==savedY and #parts==77,"Modified the original save")
+    local untouched=0
+    for guid,obj in pairs(podiums) do
+        if guid~="unit1" and obj:GetPivot()==prior[guid] then untouched+=1 end
+    end
+    assert(untouched==30,"Surplus podiums changed")
     print("Guest floor height checks passed")
 end
