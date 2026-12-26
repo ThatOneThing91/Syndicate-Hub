@@ -1,4 +1,4 @@
-# Plot Studio 4.30
+# Plot Studio 4.31
 
 ## Resume a partially built plot
 
@@ -19,9 +19,22 @@ The banner can show a display name even when **Build For** lists a username. If 
 
 Guest placements use the game's active Build editor. Keep it open throughout the build. Plot Studio checks the editor's owner before sending orders and waits for the first saved piece to appear on the selected plot before continuing. If that piece stays unconfirmed or later orders stop appearing, check the allowance and use **Check Spots** before retrying. No session ID needs to be entered or shared.
 
-Guest previews skip move settings. At step 5, look for **Checking guest editor** and then **Preparing confirmation**. If the editor cannot confirm the owner, reopen Build on the intended plot and start a fresh preview.
+Guest previews skip your personal move report. At step 5, look for **Checking guest editor** and then **Preparing confirmation**. If the editor cannot confirm the owner, reopen Build on the intended plot and start a fresh preview.
 
 On an empty plot, the confirmed transfer indexes the saved decks and supports before sending the first order. **Copy Log** shows when indexing finishes. The progress label uses the player's normal UI and a failed label update does not interrupt indexing. Closing the Build menu, changing owners or losing the allowance still stops guest orders. Keep the game's existing target selected throughout the transfer.
+
+### Move selling squares the owner placed
+
+Guest repairs leave Modern and Wooden Large Floor Podium purchases to the owner. Other pieces can build while podiums are missing. The copier works through the loose shapes on all accessible floors before it tries the remaining loose props.
+
+1. Ask the owner to place the needed podiums in open spots on the saved floor, away from the target stack. Use the saved type and leave each piece ungrouped. One is enough for a test.
+2. Select the owner under **Build For** and open the game's **Build** menu. Tap **Move Podiums Off** to switch it on, then tap **Paste / Repair**.
+3. Check the purple highlights. An existing spare of the same type can look identical to a new one. Confirm only if every highlighted podium is intended to move. **Copy Log** lists the starting and saved positions. If the owner changes anything, preview again.
+4. Tap **Confirm + Move** within 30 seconds. This also confirms the rest of the repair, which can cost in-game currency. **Stop** cancels the preview.
+
+Plot Studio checks each move against the saved height and rotation and verifies the same unique item on the selected plot before moving the next one. Stacks fill from the bottom up. An unconfirmed move pauses further podium moves while the rest of the build can continue. If the game closes Build or changes the target, the transfer stops.
+
+Already matched items stay in place. If there are more matching spares than missing positions for a type and floor, the copier leaves those spares alone. A preview can include up to 24 moves. Preview again to use additional podiums placed later. Selecting another owner resets the toggle.
 
 ## Stack selling squares
 
@@ -77,7 +90,7 @@ Height, overhang and rotation now come from saved attributes when present. A **f
 
 1. Load your existing base and tap **Check Spots**. The cyan guide shows each unresolved selling area for 30 seconds. A short white bar points along the selling point’s forward direction. A small cyan marker shows a center only. Red highlights identify nearby misplaced podiums or overlapping shelves.
 2. Check **Copy Log** for the target source. **Saved** uses the original selling points captured with 4.13. **Original** recovers data from the same visible source owner, object ID and unchanged pose. **Inferred** uses a majority of at least two matching live podiums with the same geometry. **Model only** checks the pivot and available model bounds. It cannot confirm the original selling area. Older saves stay unchanged.
-3. Use **Paste / Repair** to preview the remaining work. Confirm after reviewing the targets and cost. Measured areas may touch edges. An intersection with a live selling area or a competing saved podium holds the affected placement. A podium that is present but facing the wrong direction is never purchased again to fix its angle. Moves still require a verified move sample. Check red items in the editor when moves are off.
+3. Use **Paste / Repair** to preview the remaining work. Confirm after reviewing the targets and cost. Measured areas may touch edges. An intersection with a live selling area or a competing saved podium holds the affected placement. A podium that is present but facing the wrong direction is never purchased again to fix its angle. On your own plot, podium moves still require a verified move sample. Check red items in the editor when moves are off.
 
 Podiums use 0.01 stud and 0.15° pose tolerances. Each new capture stores the model-relative position and rotation of named selling points and any measured width and depth. The target keeps its recorded height and free rotation. Only small rounding errors near a quarter-stud coordinate or cardinal angle are removed. If the model pivot changes, the copier can realign it only when the housing and every selling point agree. The decorative bounding box can extend past the selling area. Its overlap alone does not block a purchase.
 
