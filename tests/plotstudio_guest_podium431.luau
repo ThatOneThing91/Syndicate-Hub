@@ -119,12 +119,11 @@ do
     repair.stackButton.Activated.Fire()
     assert(armed and armed.podiumOnly and #move.calls==0,"Switching modes needs a new confirmation")
     disarm()
-    -- A surplus of identical, unclaimed podiums cannot identify which
-    -- items the owner wishes to keep.
+    -- A surplus requires its own review, with only the proposed subset marked.
     local extra=supply("124","spare",CFrame.new(36,.5,6))
     tap()
-    if armed then tap() end
-    assert(#move.calls==0 and #items.calls==1,"Guessed between surplus podiums")
+    assert(armed and armed.podiumOnly and #panelMarks==14 and #move.calls==0 and #items.calls==1,
+        "Surplus needs a separate review")
     extra:Destroy()
     disarm()
     tap()

@@ -45,7 +45,7 @@ do
     local slot=CFrame.new(0,.3,0)
     local facing=CFrame.Angles(0,-math.pi/2,0)
     local parts={}
-    local bottom
+    local bottom,irregular
     for layer=14,0,-1 do
         for col=1,2 do
             local shift=col==2 and layer==6 and .05 or 0
@@ -54,6 +54,7 @@ do
                 name="Modern Large Floor Podium",grouped=col==1,cf=packCf(cf),
                 size={7.6,.6,10.05},boundsOffset=packCf(box)}
             if col==1 and layer==0 then bottom=#parts end
+            if col==2 and layer==6 then irregular=#parts end
         end
     end
     local staged={}
@@ -70,6 +71,9 @@ do
         local localPose=origin:ToObjectSpace(cf)
         local x=math.round(localPose.X/step)*step
         local z=math.round(localPose.Z/step)*step
+        if mode=="bad-height" and math.abs(localPose.X-53.02777)<.001 then
+            localPose=localPose+Vector3.new(0,.04,0)
+        end
         setPose(staged[guid],origin*CFrame.new(x,localPose.Y,z)*localPose.Rotation)
     end)
     local function run(resume,behavior)
@@ -99,6 +103,28 @@ do
         for _,mark in ipairs(panelMarks) do approved[mark.Adornee:GetAttribute("GUID")]=true end
         if resume then assert(approved.unit60,"Do not order a spare over a snapped first layer") end
         preview()
+        if behavior=="quarter" or behavior=="bad-height" then
+            local after=checkSpots()
+            assert(not armed and not busy and #place.calls==0,status.Text)
+            assert(not after.matched[irregular] and after.issues[irregular].kind=="off",
+                "A snapped square cannot count as an exact match")
+            if behavior=="quarter" then
+                assert(#move.calls==30 and after.count==29,status.Text)
+                assert(table.concat(logs,"\n"):find("aligned with the layer below",1,true))
+                repair.guest={owner=owner,plot=plot}
+                preview()
+                assert(not armed and #move.calls==30,"Do not keep sending the same grid-limited move")
+                mock.gridSteps={1,.5,.25,.01}
+                preview()
+                assert(armed and #armed.guestJobs==1 and armed.guestJobs[1].i==irregular,
+                    "An available finer grid should enable a fresh correction")
+                disarm()
+                mock.gridSteps={1,.5,.25}
+            else
+                assert(#move.calls<30 and after.count==#move.calls-1,"A wrong height must stop the move pass")
+            end
+            return
+        end
         if behavior then
             assert(not busy and not armed and #move.calls==1 and #place.calls==0,status.Text)
             assert(#panelMarks==1 and panelMarks[1].Adornee==staged[move.calls[1][1]])
@@ -136,6 +162,10 @@ do
     run(true)
     run(false,"unchanged")
     run(false,"coarse")
+    mock.gridSteps={1,.5,.25}
+    parts[irregular].cf=packCf(CFrame.new(53.02777,4.9251708984375,67.55270)*facing)
+    run(true,"quarter")
+    run(true,"bad-height")
     local step,miss=repair.guestGrid(CFrame.new(53.02777,4.92517,67.55270),{.1,.05,.01})
     assert(step==.01 and miss<.01)
     print("Guest grid and recovery checks passed")

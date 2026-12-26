@@ -48,7 +48,7 @@ do
     tap()
     assert(#place.calls==2 and place.calls[2][1]=="232" and checkSpots().matched[2],status.Text)
     tap()
-    assert(not armed and #place.calls==2 and status.Text:find("elevator spots held"),status.Text)
+    assert(not armed and #place.calls==2 and status.Text:find("elevator spot held"),status.Text)
 
     -- The owner's arrival at an offset remains eligible for a move.
     local model=mock.new("Model","Elevator",outdoor,{Category="Outdoor",ItemId="280",GUID="lift",Storey=1})
@@ -58,7 +58,28 @@ do
     tap()
     tap()
     assert(#move.calls==1 and #place.calls==2 and checkSpots().count==2,status.Text)
+
+    -- A missing F1 palm with three earlier failures also yields to a fresh
+    -- upstairs bush. Vehicles follow the separate owner-only rule.
+    outdoor:FindFirstChild("Bush"):Destroy()
+    local palm={kind="Item",category="Outdoor",id="205",lv=0,
+        size={8.11,7.55,8.04},cf=packCf(CFrame.new(-18,3,10))}
+    local van={kind="Item",category="Outdoor",id="9040",lv=0,
+        size={14,12,29},cf=packCf(CFrame.new(-30,5,-18))}
+    current={name="GuestPalm",format="plotcopier-1",parts={palm,van,bush}}
+    progress,path=readProgress(current,plot)
+    progress.attempts={["1"]=3,["2"]=4}
+    writeProgress(progress,path,{})
+    assert(not repair.holdGuestOutdoor(van,{kind="missing",attempts=4}))
+    assert(not repair.holdGuestOutdoor(palm,{kind="off",attempts=4}))
+    tap()
+    assert(armed and table.concat(logs,"\n"):find("Outdoor 205 #1 held after 3 attempts",1,true),status.Text)
+    tap()
+    assert(#place.calls==3 and place.calls[3][1]=="232" and checkSpots().matched[3],status.Text)
+    tap()
+    assert(not armed and #place.calls==3 and status.Text:find("1 outdoor spot held"),status.Text)
     repair.guest=nil
-    assert(not repair.holdGuestElevator(elevator,{kind="missing",attempts=3}))
+    assert(not repair.holdGuestOutdoor(elevator,{kind="missing",attempts=3}))
+    assert(not repair.holdGuestOutdoor(palm,{kind="missing",attempts=3}))
     print("Guest elevator checks passed")
 end

@@ -132,8 +132,8 @@ do
     for i=27,30 do assert(state.matched[i],"Missing bottom layer #"..i) end
     for i=5,31 do supply(i) end
     tap()
-    if armed then tap() end
-    assert(#move.calls==4 and #place.calls==1,"Surplus copies must not be guessed")
+    assert(armed and armed.podiumOnly and not armed.podiumButton and #panelMarks==26
+        and #move.calls==4 and #place.calls==1,"Surplus needs a separate review")
 
     -- The dedicated action previews an explicit subset, ignoring unrelated
     -- vehicle streaming. Even a fresh missing bush cannot trigger an order.
@@ -142,7 +142,7 @@ do
     van.Size,van.CFrame=Vector3.new(10,7,20),origin*unpackCf(parts[31].cf)
     local function podiumTap() repair.stackButton.Activated.Fire() end
     podiumTap()
-    assert(armed and armed.podiumOnly and #panelMarks==26 and #move.calls==4,status.Text)
+    assert(armed and armed.podiumOnly and armed.podiumButton and #panelMarks==26 and #move.calls==4,status.Text)
     local allowed={}
     for _,mark in ipairs(panelMarks) do allowed[mark.Adornee:GetAttribute("GUID")]=true end
     mock.onWait=function()
@@ -176,5 +176,64 @@ do
     tap()
     assert(#move.calls==39 and #place.calls==2 and place.calls[2][1]=="232",status.Text)
     assert(checkSpots().count==#parts-9,"Only the nine owner vehicles should remain")
+
+    -- A group flag in the captured blueprint describes the source. Only
+    -- loose, uniquely matched destination items can be corrected as guests.
+    disarm()
+    for _,folder in ipairs({chairs,outdoor}) do
+        for _,obj in ipairs(folder:GetChildren()) do obj:Destroy() end
+    end
+    parts={}
+    current={format="plotcopier-1",name="LooseGuestMembers",storeyHeight=15,parts=parts}
+    displaced("72","Chairs",4,.4625,.8,0)
+    displaced("72","Chairs",8,.4625,.8,0)
+    parts[1].grouped,parts[2].grouped=true,true
+    staged.off1:SetAttribute("GroupId","keep")
+    local size={8.11,7.545,8.044}
+    parts[3]={kind="Item",category="Outdoor",id="205",lv=3,size=size,grouped=true,
+        cf=packCf(CFrame.new(1.5,49.125,67))}
+    parts[4]={kind="Item",category="Outdoor",id="205",lv=0,size=size,
+        cf=packCf(CFrame.new(63.817,5.316,-36.964))}
+    local palm=mock.new("Model","Bottle Palm Tree",outdoor,
+        {Category="Outdoor",ItemId="205",Storey=3,GUID="palm"})
+    palm.Size,palm.CFrame=Vector3.new(table.unpack(size)),origin*CFrame.new(1.5,45.125,67)
+    staged.palm=palm
+    progress,path=readProgress(current,plot)
+    progress.attempts={["4"]=1}
+    writeProgress(progress,path,{})
+    state=checkSpots()
+    assert(state.issues[3].kind=="off" and state.issues[3].row.object==palm and
+        state.issues[4].kind=="missing","F4 palm must not block a different F1 palm")
+    local jobs=repair.guestMoves(current,state,false)
+    assert(#jobs==2 and jobs[1].row.object==staged.off0 and jobs[2].row.object==palm,
+        "Only a loose chair and the same-storey palm should be eligible")
+    local guest=repair.guest
+    repair.guest=nil
+    assert(not canMove(parts[1],state.issues[1],nil) and not canMove(parts[3],state.issues[3],nil),
+        "The source group exception is guest-only")
+    repair.guest=guest
+    palm:SetAttribute("GUID","off0")
+    assert(#repair.guestMoves(current,checkSpots(),false)==0,"Both moves need unique destination IDs")
+    palm:SetAttribute("GUID","palm")
+    palm.Size=Vector3.new(8.11,3,8.044)
+    assert(#repair.guestMoves(current,checkSpots(),false)==1,"Never correct an incompatible palm")
+    palm.Size=Vector3.new(table.unpack(size))
+    palm:SetAttribute("Storey",2)
+    assert(#repair.guestMoves(current,checkSpots(),false)==1,"Never move a palm from another floor")
+    palm:SetAttribute("Storey",3)
+    palm:SetAttribute("GroupGUID","keep")
+    assert(#repair.guestMoves(current,checkSpots(),false)==1,"Never move a grouped palm")
+    palm:SetAttribute("GroupGUID",nil)
+    parts[4]=nil
+    table.clear(move.calls)
+    table.clear(place.calls)
+    tap()
+    assert(armed and #panelMarks==2 and #move.calls==0,status.Text)
+    tap()
+    state=checkSpots()
+    assert(#move.calls==2 and #place.calls==0 and state.links[1]==staged.off0 and state.links[3]==palm,
+        "Repair must use only the two approved loose items")
+    assert(state.issues[2].kind=="off" and parts[1].grouped and parts[3].grouped,
+        "Preserve the destination group and saved group flags")
     print("Guest two-stack checks passed")
 end

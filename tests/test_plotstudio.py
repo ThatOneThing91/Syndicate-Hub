@@ -40,6 +40,10 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guest433.luau")
         self.assertIn("Guest grid and recovery checks passed", log)
 
+    def test_guest_surplus_repair(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guest434.luau")
+        self.assertIn("Guest surplus repair checks passed", log)
+
     def test_guest_elevator(self):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_elevator433.luau")
         self.assertIn("Guest elevator checks passed", log)

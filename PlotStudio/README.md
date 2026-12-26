@@ -1,4 +1,4 @@
-# Plot Studio 4.33
+# Plot Studio 4.34
 
 ## Resume a partially built plot
 
@@ -7,7 +7,7 @@ Select the existing save and use **Check Spots**. Review the destination and the
 - Stacked Modern and Wooden Large Floor Podiums use their saved heights, starting with the lowest missing layer. A blocked or unconfirmed layer holds the rest of that column.
 - Basic Cylinders use the saved rotation between the model and its child part to determine which dimension is the length. Plot Studio measures a single cylinder directly even if the model also contains metadata. **Copy Log** shows the saved, requested and actual dimensions for size mismatches. A genuine size mismatch stays unresolved.
 - On your own plot, the confirmation can offer chair and table corrections alongside missing placements. Placements may cost in-game currency. Only uniquely identified furniture shown in the preview is eligible for this trial, which stops at the first unverified move.
-- **Check Spots** can identify an outdoor object that landed several studs above or below its target. Moving outdoor objects still requires a verified move report. An unanswered order cannot establish whether the game rejected an item because of availability, cost or placement rules.
+- **Check Spots** can identify an outdoor object that landed several studs above or below its target. Outdoor moves on your own plot require a verified move report. An unanswered order cannot establish whether the game rejected an item because of availability, cost or placement rules.
 
 ## Build on a friend's plot
 
@@ -34,9 +34,11 @@ Guest repairs leave Modern and Wooden Large Floor Podium purchases to the owner.
 
 Stacks fill from the bottom up, up to 30 moves per confirmation. The saved positions of a grouped stack can be used with separate, ungrouped podiums. Plot Studio checks the same unique item at the saved height and rotation before moving the next one. An unconfirmed move pauses further moves. If the game closes Build or changes the target, the transfer stops. A disappearing vehicle cannot interrupt a podium-only run.
 
-Already matched items stay in place. If there are more matching spares than missing positions for a type and floor, **Move Podiums** shows a proposed subset. **Paste / Repair** skips that group. Preview again to use additional podiums placed later.
+Already matched items stay in place. When there are extra matching spares, **Paste / Repair** offers a podium-only preview. Review the purple highlights and tap **Move Only** with the expected count. For example, with 29 open spots and 59 loose spares, only the 29 highlighted squares can move. The other 30 stay in place. This pass sends no purchase requests. Use **Paste / Repair** again after the squares are settled to review the rest of the build. Switching buttons starts a new preview.
 
 When a position falls between whole studs, guest moves use the quarter-stud grid or a finer step exposed by the editor. The copier sends the saved position and checks the returned position and rotation. A square near several layers can be reused when only one layer matches its height, orientation and footprint. A tie still requires review.
+
+If the editor rounds a layer horizontally by at most 0.10 studs, Plot Studio can continue when the same square lands on the expected grid point directly over a verified layer. It checks the height, rotation, housing and selling space. **Check Spots** still reports the offset. The saved coordinates and exact match count stay unchanged for that layer.
 
 If a move fails, check **Copy Log** for **Guest result**. It shows the requested position, observed position and difference for the selected item. **Stayed at source** means that item was still at its starting position at the end of verification. It does not identify the server's reason. During **Move Podiums**, red marks the selected square for 30 seconds and cyan shows the intended selling position when available. A fresh preview prioritizes another available column. Check the new selection before confirming.
 
@@ -44,7 +46,9 @@ If a move fails, check **Copy Log** for **Guest result**. It shows the requested
 
 **Paste / Repair** automatically previews eligible podium moves in purple and aligned chair or outdoor height corrections in amber. Review both colors before confirming. The repair can spend the owner's in-game allowance on other missing pieces. It handles loose shapes on accessible floors before loose props. The nine known vehicle entries in this build are left for the owner and remain unresolved until placed correctly. **Check Spots** reports remaining differences.
 
-Guest repairs hold a missing elevator after three unsuccessful placement attempts so other orders can continue. Check the spot with the owner. If an elevator appears later, the next preview checks it against the save.
+Guest repairs hold missing outdoor pieces, including elevators, after three unsuccessful placement attempts. If the owner places one later, the next preview checks it against the save. A failed height correction pauses moves. A fresh preview prioritizes other eligible corrections. **Copy Log** identifies targets whose nearest grid point falls outside the 0.10-stud tolerance.
+
+Saved chair and palm positions can come from a group. The guest repair can move an individually identified loose copy on the correct floor. Items grouped on the destination plot stay in place.
 
 ## Stack selling squares
 
