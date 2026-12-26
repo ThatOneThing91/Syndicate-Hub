@@ -35,7 +35,7 @@ do
         mock.item("101",cf,"verified"..i)
     end
     local target=CFrame.new(-2.5,5.571044921875,17.750015258789062)
-    parts[247]={kind="Item",category="Outdoor",id="9036",lv=0,size={2,2,2},
+    parts[247]={kind="Item",category="Outdoor",id="232",lv=0,size={2,2,2},
         cf=packCf(target),boundsOffset=packCf(CFrame.identity)}
     local staged
     local place=mock.remote("PlaceItem",function(id,cat,cf)
@@ -54,8 +54,8 @@ do
     assert(armed and #place.calls+#begin.calls+#move.calls==0)
     paste()
     assert(not armed and not busy and #place.calls==2,status.Text)
-    assert(place.calls[1][1]=="9036" and place.calls[1][3]==target)
-    assert(place.calls[2][1]=="9036" and place.calls[2][3]~=target)
+    assert(place.calls[1][1]=="232" and place.calls[1][3]==target)
+    assert(place.calls[2][1]=="232" and place.calls[2][3]~=target)
     assert(begin.calls[1][1]=="staged" and move.calls[1][1]=="staged")
     local call=move.calls[1]
     assert(call.n==5 and call[2]==target and call[3]==nil and call[4]==.25 and call[5]==0)
@@ -76,7 +76,7 @@ do
     mock.floor.CFrame=origin*CFrame.new(0,-.5,0)
     local offset=CFrame.new(.36,.7,-.08)
     local target=CFrame.new(17.12,4.93,-12.09)*CFrame.Angles(0,math.pi/2,0)
-    local p={kind="Item",category="Outdoor",id="9036",lv=0,size={2,2,2},
+    local p={kind="Item",category="Outdoor",id="232",lv=0,size={2,2,2},
         cf=packCf(target),boundsOffset=packCf(offset)}
     local world=assert(stageSpot(mock.plot,origin,p,{}))
     local pivot=origin:ToObjectSpace(world)
@@ -95,7 +95,7 @@ do
             mock.item("101",CFrame.new(x,1.075,z),"block"..i,"Furniture",Vector3.new(10,2,10))
         end
     end
-    local p={kind="Item",category="Outdoor",id="9036",lv=0,size={2,2,2},
+    local p={kind="Item",category="Outdoor",id="232",lv=0,size={2,2,2},
         cf=packCf(CFrame.new(-2.5,5.571044921875,17.750015258789062)),boundsOffset=packCf(CFrame.identity)}
     local spot=assert(stageSpot(mock.plot,CFrame.identity,p,scene(mock.plot)),"Skipped the only clear panel")
     assert(math.abs(spot.X-45)<=4 and math.abs(spot.Z-45)<=4 and math.abs(spot.Y-1.075)<1e-6)
@@ -108,7 +108,7 @@ do
     disarm()
     sessionProgress={}
     local target=CFrame.new(-2.5,5.571044921875,17.750015258789062)
-    local p={kind="Item",category="Outdoor",id="9036",lv=0,size={2,2,2},name="Saved prop",
+    local p={kind="Item",category="Outdoor",id="232",lv=0,size={2,2,2},name="Saved prop",
         cf=packCf(target),boundsOffset=packCf(CFrame.identity)}
     current={format="plotcopier-1",name="late",created=1234,parts={p}}
     local placed=mock.remote("PlaceItem")
@@ -116,7 +116,7 @@ do
     paste()
     assert(#placed.calls==1 and checkSpots().issues[1].kind=="missing")
     assert(table.concat(logs,"\n"):find("Saved prop"))
-    local late=mock.item("9036",CFrame.new(14,1,15),"other","Outdoor")
+    local late=mock.item("232",CFrame.new(14,1,15),"other","Outdoor")
     sessionProgress={}
     local issue=checkSpots().issues[1]
     assert(issue.kind=="blocked" and issue.reason:find("unassigned") and #targetMarks==1)

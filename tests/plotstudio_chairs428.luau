@@ -26,7 +26,7 @@ do
     progress.attempts["7"]=3
     writeProgress(progress,path,{})
     local place=mock.remote("PlaceItem",function(id,cat,cf)
-        assert(id=="9037" or id=="102","Unexpected purchase")
+        assert(id=="102","Unexpected purchase")
         if id=="102" then mock.item(id,cf,"new",cat) end
     end)
     local accept=false
@@ -38,13 +38,13 @@ do
     assert(armed and armed.mixed and status.Text:find("5 chair/table") and detail.Text:find("cost currency"),status.Text)
     assert(#place.calls==0 and #move.calls==0)
     paste()
-    assert(#move.calls==1 and #place.calls==2,"Should stop after one unconfirmed move and skip repeated car orders")
+    assert(#move.calls==1 and #place.calls==1,"Should stop after one unconfirmed move and skip car orders")
     assert(checkSpots().count==2)
     accept=true
     paste()
-    assert(armed and armed.mixed)
+    assert(armed and not armed.mixed,"The only missing item is a vehicle. No further purchases.")
     paste()
-    assert(#move.calls==6 and #place.calls==3 and checkSpots().count==7,status.Text)
+    assert(#move.calls==6 and #place.calls==1 and checkSpots().count==7,status.Text)
     -- A different horizontal position cannot use the taller vertical limit.
     seats.chair1:PivotTo(seats.chair1.CFrame+Vector3.new(.2,.8,0))
     local issue=checkSpots().issues[1]

@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.37 | Storage Hunters
+  PLOT COPIER V4.38 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local player=Players.LocalPlayer
 if not player then return end
 local playerGui=player:WaitForChild("PlayerGui")
-local VERSION="4.37"
+local VERSION="4.38"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -1309,17 +1309,27 @@ local function roofSettings(object)
     return settings
 end
 repair.podiumNames={["114"]="Wooden Large Floor Podium",["124"]="Modern Large Floor Podium"}
--- These Outdoor entries are vehicles in the saved catalog. Never infer
--- that a visitor can order an owner's inventory from a building allowance.
+-- Only known Outdoor vehicles are outside the main build. Keep the full
+-- save and its indices for wall links, progress records and CHECK SPOTS.
 repair.vehicleIds={[9007]=true,[9009]=true,[9010]=true,[9036]=true,[9037]=true,
     [9040]=true,[9053]=true,[9062]=true,[9065]=true}
-function repair.ownerVehicle(p)
-    return repair.guest and p.kind=="Item" and p.category=="Outdoor" and repair.vehicleIds[tonumber(p.id)]
+function repair.isVehicle(p)
+    return p.kind=="Item" and p.category=="Outdoor" and repair.vehicleIds[tonumber(p.id)]
+end
+function repair.buildScope(bp)
+    local scope={total=#bp.parts,ignored={}}
+    for i,p in ipairs(bp.parts) do
+        if repair.isVehicle(p) then
+            scope.ignored[i]=true
+            scope.total-=1
+        end
+    end
+    return scope
 end
 -- A repeatedly unanswered outdoor order must not become the first
 -- guest placement probe on every repair. Keep matching and moving live ones.
 function repair.holdGuestOutdoor(p,issue)
-    return repair.guest and p.kind=="Item" and p.category=="Outdoor" and not repair.ownerVehicle(p)
+    return repair.guest and p.kind=="Item" and p.category=="Outdoor" and not repair.isVehicle(p)
         and issue and issue.kind=="missing" and (issue.attempts or 0)>=3
 end
 repair.guestMoveLimit=30
@@ -1471,6 +1481,7 @@ local function showFloors(bp,state,activeLevel)
     local rows={}
     for lv=0,4 do rows[lv]={parts=0,matchedParts=0,saved=0,verified=0,available=0,platforms=0} end
     for i,p in ipairs(bp and bp.parts or {}) do
+        if state and state.scope and state.scope.ignored[i] then continue end
         local row=rows[levelOf(p)]
         row.parts+=1
         if state and state.matched[i] then row.matchedParts+=1 end
@@ -1917,6 +1928,7 @@ local function checkSupport(bp,plan,origin,physical,byGuid,matched,links,issues)
         issues[i]={kind="blocked",reason=reason}
     end
     for i,indices in pairs(plan.supports) do
+        if plan.ignored and plan.ignored[i] then continue end
         local supported=false
         for _,index in ipairs(indices) do
             if matched[index] then supported=true;break end
@@ -2204,6 +2216,7 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
     if #physical==0 then
         for i,p in ipairs(bp.parts) do
             if tick and i%256==0 and not tick("Reading save",i) then return end
+            if plan and plan.ignored and plan.ignored[i] then continue end
             local held=holds and holds[tostring(i)]
             issues[i]={kind=not supported(i,p) and "unsupported" or held and "pending" or "missing"}
         end
@@ -2246,6 +2259,7 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
     local outdoorReach=math.min(7.5,(tonumber(bp.storeyHeight) or 15)*.5)
     for i,p in ipairs(bp.parts) do
         if tick and i%128==0 and not tick("Matching pieces",i) then return end
+        if plan and plan.ignored and plan.ignored[i] then continue end
         if not kinds[p.kind] or (p.kind=="Item" and not itemIds[tostring(p.id)]) then continue end
         local edges,neighbors,seen={},{},{}
         local desired=expectedCf(p,origin)
@@ -2356,6 +2370,7 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
     end
     local layers=repair.guest and repair.guestLayerClaims(bp,origin,physical,matched,assigned,reserved,near,byGuid,holds)
     for i,p in ipairs(bp.parts) do
+        if plan and plan.ignored and plan.ignored[i] then continue end
         if not matched[i] then
             local hold=holds and holds[tostring(i)]
             local issue={kind="missing"}
@@ -3221,7 +3236,7 @@ do
         local targets,claimed,pools={},{},{}
         for i,issue in pairs(state.issues) do
             if repair.ownerSupplies(bp.parts[i]) then remaining+=1 end
-            if repair.ownerVehicle(bp.parts[i]) then jobs.vehicles+=1 end
+            if repair.isVehicle(bp.parts[i]) then jobs.vehicles+=1 end
             if issue.row then claimed[issue.row.object]=true end
             if issue.blocker then claimed[issue.blocker.object]=true end
         end
@@ -3421,7 +3436,7 @@ function repair.podiumGroups(bp,state,origin)
         log(string.format("F%d podium column | %d layers | saved Y %.4f to %.4f | bottom up",
             column.level+1,#column,column[1].y,column[#column].y))
     end
-    if #bp.parts-state.count>64 then return groups,indexed end
+    if state.total-state.count>64 then return groups,indexed end
     for i,p in ipairs(bp.parts) do
         local issue=state.issues[i]
         if indexed[i] or not issue or issue.kind~="missing" or (issue.attempts or 0)<3 or not repair.isPodium(p) then continue end
@@ -3766,11 +3781,12 @@ local function writeProgress(p,path,missing)
         if not ok then log("Progress checkpoint failed: "..tostring(err)) end
     end
 end
-local function floorReport(bp,issues,verbose)
+local function floorReport(bp,issues,verbose,scope)
     local levels={}
     local h=tonumber(bp.storeyHeight) or 15
     if h<6 or h>30 then h=15 end
     for i,p in ipairs(bp.parts) do
+        if scope and scope.ignored[i] then continue end
         local lv=levelOf(p)
         local y=type(p.cf)=="table" and tonumber(p.cf[2])
         local level=levels[lv] or {parts=0,verified=0,total=0,ok=0,items=0,shapes=0,rails=0,platforms=0,ceilings=0,locked=false,categories={}}
@@ -3834,7 +3850,7 @@ local function panelInfo(row,origin,gap)
     return string.format("%s %s at (%.3f, %.3f, %.3f) | size %.3f x %.3f x %.3f | vertical gap %.4f",
         row.category,tostring(row.id),pos.X,pos.Y,pos.Z,s.X,s.Y,s.Z,gap)
 end
-local function issueSummary(bp,issues,origin,separated)
+local function issueSummary(bp,issues,origin,separated,scope)
     local counts={snapped=0,off=0,missing=0,pending=0,ambiguous=0,unsupported=0,blocked=0,partial=0}
     local shown,structural,total=0,0,0
     local missingByType={}
@@ -3941,7 +3957,7 @@ local function issueSummary(bp,issues,origin,separated)
         table.sort(labels)
         log("Missing by type | "..table.concat(labels,", "))
     end
-    counts.floorNote,counts.floorInfo=floorReport(bp,issues,true)
+    counts.floorNote,counts.floorInfo=floorReport(bp,issues,true,scope)
     log(string.format("Spots: %d off, %d missing, %d partial, %d blocked, %d ambiguous, %d pending, %d unsupported",
         counts.off,counts.missing,counts.partial,counts.blocked,counts.ambiguous,counts.pending,counts.unsupported))
     if repair.guest and total>0 then
@@ -3949,12 +3965,13 @@ local function issueSummary(bp,issues,origin,separated)
         for i in pairs(issues) do
             local p=bp.parts[i]
             if repair.ownerSupplies(p) then podiums+=1
-            elseif repair.ownerVehicle(p) then vehicles+=1
+            elseif repair.isVehicle(p) then vehicles+=1
             elseif p.category=="Chairs" then chairs+=1
             elseif p.category=="Outdoor" then outdoor+=1 end
         end
-        counts.guestSummary=string.format("%d podiums | %d vehicles | %d chairs | %d outdoor | %d other",
-            podiums,vehicles,chairs,outdoor,total-podiums-vehicles-chairs-outdoor)
+        local vehicleText=scope and "" or (vehicles.." vehicles | ")
+        counts.guestSummary=string.format("%d podiums | %s%d chairs | %d outdoor | %d other",
+            podiums,vehicleText,chairs,outdoor,total-podiums-vehicles-chairs-outdoor)
         log("Guest spots left | "..counts.guestSummary)
     end
     return counts
@@ -4011,7 +4028,7 @@ function repair.guestPalmHolds(bp,origin,physical,links,issues,attempts)
         end
     end
 end
-local function snapshot(bp,plot,origin,progress,plan,preview)
+local function snapshot(bp,plot,origin,progress,plan,preview,scope)
     local tick=type(preview)=="function" and preview or nil
     local physical=scene(plot,false,tick)
     if not physical then return end
@@ -4023,13 +4040,14 @@ local function snapshot(bp,plot,origin,progress,plan,preview)
     end
     plan=plan or supportPlan(bp,nil,tick)
     if not plan then return end
+    if scope then plan.ignored=scope.ignored end
     local ids,objects,vehicles,vehicleCount={},{},{},0
     for _,row in ipairs(physical) do
         objects[row.object]=true
         if row.guid then ids[row.guid]=(ids[row.guid] or 0)+1 end
-        if row.guid and repair.ownerVehicle(row) then vehicles[row.guid]=row.object end
+        if row.guid and repair.isVehicle(row) then vehicles[row.guid]=row.object end
     end
-    -- An owner can drive a known vehicle away during a guest repair.
+    -- A known vehicle may leave the plot during any repair.
     -- Count the rest separately so a returning vehicle cannot hide a loss.
     for guid in pairs(vehicles) do
         if ids[guid]==1 then vehicleCount+=1 else vehicles[guid]=nil end
@@ -4039,6 +4057,7 @@ local function snapshot(bp,plot,origin,progress,plan,preview)
     local holds,empty={},{}
     for key,record in pairs(progress.held) do
         local i=tonumber(key)
+        if scope and scope.ignored[i] then continue end
         local p=bp.parts[i]
         -- Track a bad arrival even when a pre-existing object at that
         -- height would have had enough clearance for a separate panel.
@@ -4140,7 +4159,7 @@ local function snapshot(bp,plot,origin,progress,plan,preview)
     end
     return {origin=origin,physical=physical,matched=matched,count=count,links=links,issues=issues,goals=goals,
         ids=ids,objects=objects,empty=empty,extras=extras,plan=plan,separated=separated,
-        vehicles=vehicles,buildCount=#physical-vehicleCount}
+        vehicles=vehicles,buildCount=#physical-vehicleCount,scope=scope,total=scope and scope.total or #bp.parts}
 end
 -- A local box is only a visual aid. It has no collision or inventory ID.
 -- Limit previews to the tail of a repair, never a whole fresh blueprint.
@@ -4329,7 +4348,7 @@ end
 -- Only take over the roof button when every outstanding spot is a
 -- displaced outdoor item. Keep indices, never live model references.
 function repair.outdoors(bp,state)
-    local count=#bp.parts-state.count
+    local count=state.total-state.count
     if count<1 or count>12 or next(state.extras) then return end
     local list={}
     for i,issue in pairs(state.issues) do
@@ -4377,7 +4396,7 @@ function repair.focusSpot(bp,own,origin,state,list,previous)
     roofButton.Text="NEXT SPOT"
     local target=unpackCf(p.cf)
     if repair.guest then
-        local label=repair.ownerVehicle(p) and "Owner vehicle" or p.category
+        local label=repair.isVehicle(p) and "Owner vehicle" or p.category
         detail.Text=string.format("%s X %.2f   Y %.2f   Z %.2f%s%s",
             p.legacyBounds and "Saved center" or "Saved pivot",target.X,target.Y,target.Z,
             #targetMarks>0 and " | Cyan target" or "",marked and " | Red item" or "")
@@ -4504,11 +4523,23 @@ local function checkSpots()
             (repair.focus and " NEXT SPOT for other items." or "")..
             (#targetMarks>0 and " Cyan marks the next layers." or "")
     end
-    inform(string.format("%d/%d correct | %d %s | %d missing | %d held",
+    local scope=repair.buildScope(bp)
+    local prefix=""
+    if scope.total<#bp.parts then
+        prefix="Full save | "
+        local built=state.count
+        for i in pairs(scope.ignored) do
+            if state.matched[i] then built-=1 end
+        end
+        log(string.format("Main build | %d/%d correct | %d unresolved | %d vehicles excluded",
+            built,scope.total,scope.total-built,#bp.parts-scope.total))
+    end
+    inform(prefix..string.format("%d/%d correct | %d %s | %d missing | %d held",
         state.count,#bp.parts,c.off,label,c.missing,held),state.count<#bp.parts)
     return state
 end
 local function canMove(p,issue,profile)
+    if repair.isVehicle(p) then return false end
     if not issue or issue.kind~="off" or not issue.uniqueGuid then return false end
     local row=issue.row
     if not profile and not row.grouped and repair.guestLooseTarget(p) then
@@ -4602,7 +4633,7 @@ function repair.guestMoves(bp,state,podiumOnly)
         if #jobs>=repair.guestMoveLimit then break end
         local issue=state.issues[i]
         local chair=p.category=="Chairs" and tostring(p.id)=="72"
-        local outdoor=p.category=="Outdoor" and not repair.ownerVehicle(p)
+        local outdoor=p.category=="Outdoor" and not repair.isVehicle(p)
         if not (chair or outdoor) or not issue or issue.kind~="off" or issue.reason~="position" then continue end
         local row,reason=repair.guestOffsetSource(p,issue,state,chair)
         if not row then
@@ -4662,7 +4693,7 @@ local function orderedTargets(bp,onlyLevel)
         local batch={}
         for i,p in ipairs(bp.parts) do
             local phaseKind=isDeck(p) and "Floor" or p.kind
-            if phaseKind==kind and levelOf(p)==lv and not repair.ownerSupplies(p) and not repair.ownerVehicle(p) and
+            if phaseKind==kind and levelOf(p)==lv and not repair.ownerSupplies(p) and not repair.isVehicle(p) and
                 (shapes==nil or (p.category=="Shapes")==shapes) and
                 (kind~="Item" or openingCategory(p.category)==openings) then
                 list[#list+1]=i
@@ -4734,7 +4765,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     local pausedRoofs={}
     local floorSends,heldLevels={ [0]=0,0,0,0,0 },{}
     local activeFloor
-    local sent,moved,staged,total=0,0,0,#bp.parts
+    local sent,moved,staged,total=0,0,0,baseline.total
     local tileCount=0
     local attempted={}
     local steps=profile and profile.steps or editorSteps()
@@ -4758,8 +4789,8 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     local function checkpoint()
         if baseline.podiumOnly then return end
         local remaining={}
-        for i=1,total do
-            if not state.matched[i] then remaining[#remaining+1]=i end
+        for i=1,#bp.parts do
+            if not baseline.scope.ignored[i] and not state.matched[i] then remaining[#remaining+1]=i end
         end
         progress.hasScan=true
         writeProgress(progress,path,remaining)
@@ -4792,10 +4823,6 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         end
         for i in pairs(state.matched) do
             if not nextState.matched[i] then
-                if repair.ownerVehicle(bp.parts[i]) then
-                    local guid=tostring(state.links[i]:GetAttribute("GUID"))
-                    if state.vehicles[guid]==state.links[i] and not nextState.ids[guid] then continue end
-                end
                 local issue=nextState.issues[i]
                 return false,"#"..i.." "..tostring(issue and (issue.reason or issue.kind) or "unverified")
             end
@@ -4829,7 +4856,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         local reason,recovering,priorChanges
         for attempt=1,17 do
             if not active() then return false end
-            local nextState=snapshot(bp,own,origin,progress,baseline.plan)
+            local nextState=snapshot(bp,own,origin,progress,baseline.plan,nil,baseline.scope)
             if not active() then return false end
             local ok,why,changes=complete(nextState)
             if changes then
@@ -4935,7 +4962,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     end
     local function place(i,spot,tile)
         local piece=bp.parts[i]
-        if skipped[i] or repair.ownerSupplies(piece) or repair.ownerVehicle(piece) or not active() then return false end
+        if skipped[i] or repair.ownerSupplies(piece) or repair.isVehicle(piece) or not active() then return false end
         local catalog=repair.guest and looseCatalog(piece)
         if quietCatalog[catalog] or (waitingForProof and not catalog) then return false end
         if baseline.guestOrders and not baseline.guestOrders[i] then
@@ -5653,7 +5680,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                     log("Transfer | "..own.Name.." | "..label)
                 end
                 if not displayWarning and not repair.runNow(repair.renderStatus,
-                    own.Name.." | "..label.." "..i.."/"..total,COLORS.ink) then
+                    own.Name.." | "..label.." "..i.."/"..#bp.parts,COLORS.ink) then
                     displayWarning=true
                     log("Transfer progress label unavailable. Continuing plot checks.")
                 end
@@ -5685,7 +5712,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         end
     end
     if scan() then
-        if #baseline.physical==0 and #state.physical>0 and state.count==0 then
+        if baseline.buildCount==0 and state.buildCount>0 and state.count==0 then
             stopped="Plot changed during setup. Preview again before building."
         else
             if baseline.guestJobs then moveGuestItems() end
@@ -5741,7 +5768,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         log("Guest placement #"..waitingForProof.." unconfirmed. No other independent order verified.")
     end
     checkpoint()
-    local review=issueSummary(bp,state.issues,origin,state.separated)
+    local review=issueSummary(bp,state.issues,origin,state.separated,state.scope)
     if not alive then return end
     local floors=showFloors(bp,state)
     for lv=0,4 do
@@ -5867,6 +5894,16 @@ local function paste(onlyLevel,request)
     if podiumOnly and not repair.guest then disarm();inform("Select BUILD FOR first.",true);return end
     local bp=chooseBase()
     if not bp then disarm();inform("Select a saved base on the right or use COPY PLOT.",true);return end
+    local scope=repair.buildScope(bp)
+    if scope.total==0 and #bp.parts>0 then
+        disarm()
+        inform("Only vehicles saved. Nothing to build.")
+        detail.Text="Use CHECK SPOTS to review vehicle positions."
+        return
+    end
+    if scope.total<#bp.parts then
+        log(string.format("Main build | %d targets | %d vehicles excluded",scope.total,#bp.parts-scope.total))
+    end
     local own,why=repair.destination()
     if not own and why then disarm();inform(why,true);return end
     local origin=plotFrame(own)
@@ -5883,7 +5920,7 @@ local function paste(onlyLevel,request)
             if label=="Scanning plot" or label=="Reading models" then
                 stage,info=2,label.." | "..i.." nodes"
             elseif label=="Destination scanned" then
-                info=i.." on plot | "..#bp.parts.." saved | Comparing"
+                info=i.." on plot | "..scope.total.." build targets | Comparing"
             elseif label=="Floor access" then
                 stage,info=4,"Checking floor access"
             end
@@ -5893,7 +5930,7 @@ local function paste(onlyLevel,request)
         end
         return alive and checking==request
     end
-    local state=snapshot(bp,own,origin,progress,nil,request and previewTick or true)
+    local state=snapshot(bp,own,origin,progress,nil,request and previewTick or true,scope)
     if not state or (request and checking~=request) then return end
     if not sameDestination(own,origin) then
         disarm()
@@ -5916,7 +5953,7 @@ local function paste(onlyLevel,request)
                 break
             end
         end
-        if next(state.extras) or state.count==0 and #state.physical>0 then
+        if next(state.extras) or state.count==0 and state.buildCount>0 then
             disarm()
             inform("Check the destination before testing a roof.",true)
             return
@@ -5982,7 +6019,7 @@ local function paste(onlyLevel,request)
                 inform(prefix..row.saved.." deck pieces already verified. Nothing ordered.")
             else
                 detail.Text="See COPY LOG for floor dimensions and blockers."
-                issueSummary(bp,state.issues,origin,state.separated)
+                issueSummary(bp,state.issues,origin,state.separated,scope)
                 inform(prefix..(row.reason or "Check blocked slabs")..". Nothing ordered.",true)
             end
             return
@@ -5993,15 +6030,20 @@ local function paste(onlyLevel,request)
         inform("Extra item at a temporary spot. Review it before repairing.",true)
         return
     end
-    if state.count==#bp.parts then
+    if state.count==scope.total then
         disarm()
-        local note,info=floorReport(bp,state.issues,false)
+        local note,info=floorReport(bp,state.issues,false,scope)
         if note then inform(note,true);return end
         if next(state.separated) then
             inform("Saved spots match. CHECK SPOTS shows separate ceiling objects in amber.")
             return
         end
-        inform(info or "All "..state.count.." spots match. No changes needed.")
+        if scope.total<#bp.parts then
+            detail.Text="Vehicles excluded. CHECK SPOTS shows the full save."
+            inform(state.count.."/"..scope.total.." build spots verified. No changes needed.")
+        else
+            inform(info or "All "..state.count.." spots match. No changes needed.")
+        end
         return
     end
     local profile,reason
@@ -6024,7 +6066,7 @@ local function paste(onlyLevel,request)
                         log(label.." #"..i.." held after "..issue.attempts.." attempts. Check the spot with the owner.")
                     end
                 elseif not podiumOnly and (issue.kind=="missing" or issue.kind=="partial" or issue.support)
-                    and not repair.ownerSupplies(bp.parts[i]) and not repair.ownerVehicle(bp.parts[i]) then
+                    and not repair.ownerSupplies(bp.parts[i]) and not repair.isVehicle(bp.parts[i]) then
                     state.guestOrders[i]=true
                     if issue.support then dependent+=1 else orderable+=1 end
                     if progress.hasScan and not earlier[i] then table.insert(guestJobs.recheck,i) end
@@ -6042,13 +6084,12 @@ local function paste(onlyLevel,request)
             if guestRemaining>0 or podiumOnly then repair.logGuestPodiums(guestJobs,guestRemaining) end
             for _,reason in ipairs(guestJobs.gridHolds or {}) do log(reason) end
             for _,reason in ipairs(guestJobs.offsetHolds or {}) do log(reason) end
-            if guestJobs.vehicles>0 then log(guestJobs.vehicles.." vehicle spots left for the owner. No vehicle orders.") end
             if podiumOnly then
                 log("MOVE PODIUMS | Only selling squares selected. No purchases.")
             else
                 guestJobs.orderCount=orderable+dependent
-                log(string.format("PASTE / REPAIR | %d possible placements | %d waiting for support | %d moves | %d podiums set aside | %d owner vehicles",
-                    orderable,dependent,#guestJobs,guestRemaining-guestJobs.podiumCount,guestJobs.vehicles))
+                log(string.format("PASTE / REPAIR | %d possible placements | %d waiting for support | %d moves | %d podiums set aside",
+                    orderable,dependent,#guestJobs,guestRemaining-guestJobs.podiumCount))
                 if guestJobs.reviewPodiums then
                     log("Extra spares | Review "..guestJobs.reviewPodiums.." moves separately with MOVE PODIUMS.")
                 end
@@ -6062,20 +6103,20 @@ local function paste(onlyLevel,request)
                     inform(why.." | No orders sent.")
                     log(detail.Text)
                 elseif guestRemaining>0 then
-                    detail.Text=string.format("%d podiums held | %d owner vehicles | %d other spots. See CHECK SPOTS.",
-                        guestRemaining,guestJobs.vehicles,#bp.parts-state.count-guestRemaining-guestJobs.vehicles)
-                    inform(state.count.."/"..#bp.parts.." correct | No eligible moves or placements.")
+                    detail.Text=string.format("%d podiums held | %d other spots. See CHECK SPOTS.",
+                        guestRemaining,scope.total-state.count-guestRemaining)
+                    inform(state.count.."/"..scope.total.." correct | No eligible moves or placements.")
                     log(detail.Text)
                 elseif heldOutdoor>0 then
                     detail.Text="Check the "..heldType.." spots with the owner. See COPY LOG."
-                    inform(state.count.."/"..#bp.parts.." correct | "..heldOutdoor.." "..heldType..
+                    inform(state.count.."/"..scope.total.." correct | "..heldOutdoor.." "..heldType..
                         (heldOutdoor==1 and " spot held." or " spots held.").." No orders sent.")
                 elseif guestJobs.gridHolds then
                     detail.Text="The nearest grid point is too far from the saved target. See COPY LOG."
-                    inform(state.count.."/"..#bp.parts.." correct | Grid holds "..#guestJobs.gridHolds.." | No orders sent.")
+                    inform(state.count.."/"..scope.total.." correct | Grid holds "..#guestJobs.gridHolds.." | No orders sent.")
                 else
                     detail.Text="CHECK SPOTS shows remaining mismatches. No replacements ordered."
-                    inform(state.count.."/"..#bp.parts.." correct | "..guestJobs.vehicles.." vehicles left for owner.")
+                    inform(state.count.."/"..scope.total.." correct | No eligible moves or placements.")
                 end
                 return
             end
@@ -6124,7 +6165,7 @@ local function paste(onlyLevel,request)
         detail.Text=profile and "Check item identity and grid. NEXT SPOT is a guide." or reason
         return
     end
-    local overlap=not podiumOnly and #state.physical>0 and state.count==0
+    local overlap=not podiumOnly and state.buildCount>0 and state.count==0
     local repeatPreview=armed and armed.onlyLevel==onlyLevel and armed.bp==bp
         and armed.podiumOnly==podiumOnly and armed.podiumButton==podiumButton
     -- Streaming another unrelated object should not reset a preview.
@@ -6200,13 +6241,13 @@ local function paste(onlyLevel,request)
             detail.Text="Up to "..tileTotal.." smaller deck tiles if needed. May cost currency. Moves: "..n
             log(detail.Text)
         end
-        if podiumHeld+podiumCount>0 and #bp.parts-state.count<=64 and tileTotal==0 then
+        if podiumHeld+podiumCount>0 and scope.total-state.count<=64 and tileTotal==0 then
             detail.Text=string.format("Podiums | %d missing | %d held | %d total moves | May cost currency",podiumCount,podiumHeld,n)
             log(detail.Text)
         end
         if ceilingPreview then detail.Text=ceilingPreview.." Moves: "..n end
-        local summary=state.plan.deferred and ("No pieces detected | "..#bp.parts.." saved") or
-            (state.count.."/"..#bp.parts.." correct")
+        local summary=state.plan.deferred and ("No pieces detected | "..scope.total.." build targets") or
+            (state.count.."/"..scope.total.." correct")
         local panels=0
         for _,issue in pairs(state.issues) do if issue.panel and issue.kind=="missing" then panels+=1 end end
         if panels>0 and not repair.guest then

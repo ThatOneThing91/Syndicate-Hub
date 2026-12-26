@@ -32,6 +32,10 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_continue437.luau")
         self.assertIn("Guest continuation checks passed", log)
 
+    def test_main_build_ignores_vehicles(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_vehicles438.luau")
+        self.assertIn("Vehicle exclusion checks passed", log)
+
     def test_guest_podiums(self):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guest_podium431.luau")
         self.assertIn("Guest podium tests passed", log)

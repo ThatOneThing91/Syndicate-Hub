@@ -117,7 +117,8 @@ do
         tap()
         assert(armed and not armed.podiumOnly and #place.calls==0,mode.." preview: "..status.Text)
         if mode~="empty" then
-            assert(armed.guestJobs.heightHeld==1 and armed.guestJobs.vehicles==(vehicle and 0 or 1),status.Text)
+            assert(armed.guestJobs.heightHeld==1 and armed.guestJobs.vehicles==0,status.Text)
+            assert(not armed.matched[3],"A parked van must not contribute to the main build")
             for i=1,#current.parts do
                 assert((armed.guestOrders[i]==true)==(i>=5),"Unexpected order eligibility for #"..i)
             end

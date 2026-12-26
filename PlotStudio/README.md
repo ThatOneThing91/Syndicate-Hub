@@ -1,8 +1,10 @@
-# Plot Studio 4.37
+# Plot Studio 4.38
 
 ## Resume a partially built plot
 
 Select the existing save and use **Check Spots**. Review the destination and the number of matches before confirming **Paste / Repair**. You can keep the same save.
+
+**Paste / Repair** skips the nine known vehicle types on your own plot and on a friend's plot. Vehicles stay in the save with their original item numbers. They contribute nothing to the build's order list, move list, progress or remaining work, even if some are already parked correctly. **Check Spots** shows the full save and logs the main build count separately. You can review saved vehicle positions there without ordering anything.
 
 - Modern and Wooden Large Floor Podiums keep their saved heights. Guest repairs use loose pieces at the target height. A blocked or unconfirmed layer holds the rest of that column.
 - Basic Cylinders use the saved rotation between the model and its child part to determine which dimension is the length. Plot Studio measures a single cylinder directly even if the model also contains metadata. **Copy Log** shows the saved, requested and actual dimensions for size mismatches. A genuine size mismatch stays unresolved.
@@ -46,15 +48,15 @@ If a move fails, check **Copy Log** for **Guest result**. It shows the requested
 
 ### Finish a guest build
 
-Use **Paste / Repair** for the full build. **Copy Log** lists possible placements, pieces waiting for support, moves, held podiums and owner vehicles separately. **Next Spot** only shows targets. **Move Podiums** only handles selling squares.
+Use **Paste / Repair** for the main build. **Copy Log** lists possible placements, pieces waiting for support, moves and held podiums. **Next Spot** only shows targets. **Move Podiums** only handles selling squares.
 
 On a partly verified plot, if the first loose item stays missing and the plot remains stable, Plot Studio sets aside that catalog entry for the run and checks a different approved item individually. It also verifies the first ordinary shelf of each type before ordering more. A second unanswered check stops orders. On an empty plot, the first unanswered placement still stops the run.
 
-If an approved piece stays at its original position, a full repair skips dependent moves and rechecks the next independent item against the preview. A known owner vehicle with a unique ID can leave during the transfer. Its spot stays unresolved. Missing build objects, an unclear vehicle identity, a changed owner or a lost allowance can still pause the run.
+If an approved piece stays at its original position, a full repair skips dependent moves and rechecks the next independent item against the preview. A known vehicle with a unique ID can leave during the transfer. Missing build objects, an unclear vehicle identity, a changed owner or a lost allowance can still pause the run.
 
 If a previous repair verified pieces that now appear missing, the regular guest preview warns you when a matching progress record is available. Let the plot finish loading and check those locations before confirming a purchase. **Copy Log** lists up to 32 affected entries. If the set of possible orders changes between taps, review the new preview.
 
-**Paste / Repair** automatically previews eligible podium moves in purple and aligned chair or outdoor height corrections in amber. Review both colors before confirming. The repair can spend the owner's in-game allowance on other missing pieces. It handles loose shapes on accessible floors before loose props. The nine known vehicle entries in this build are left for the owner and remain unresolved until placed correctly. **Check Spots** reports remaining differences.
+**Paste / Repair** automatically previews eligible podium moves in purple and aligned chair or outdoor height corrections in amber. Review both colors before confirming. The repair can spend the owner's in-game allowance on other missing pieces. It handles loose shapes on accessible floors before loose props. **Check Spots** reports remaining differences.
 
 Guest repairs hold missing outdoor pieces, including elevators, after three unsuccessful placement attempts. If the owner places one later, the next preview checks it against the save. A fresh preview prioritizes other eligible corrections over previously unsuccessful ones. **Copy Log** identifies targets whose nearest grid point falls outside the 0.10-stud tolerance.
 

@@ -109,7 +109,7 @@ do
     paste()
     assert(#move.calls==5 and #begin.calls==5 and #undo.calls==0,status.Text)
     for _,call in ipairs(move.calls) do assert(call.n==7) end
-    for _,call in ipairs(place.calls) do assert(call[1]=="9036","repurchased a grid offset or guessed the door") end
+    assert(#place.calls==0,"Repurchased a grid offset, ordered a vehicle or guessed the door")
     local after=checkSpots()
     assert(after.count==350 and after.issues[247] and after.issues[347])
     for i in pairs(raw) do assert(after.links[i]==models["dest"..i]) end
