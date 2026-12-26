@@ -36,6 +36,14 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guest432.luau")
         self.assertIn("Guest two-stack checks passed", log)
 
+    def test_guest_grid_and_recovery(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guest433.luau")
+        self.assertIn("Guest grid and recovery checks passed", log)
+
+    def test_guest_elevator(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_elevator433.luau")
+        self.assertIn("Guest elevator checks passed", log)
+
     def test_cylinder_geometry(self):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_cylinder432.luau")
         self.assertIn("Cylinder geometry checks passed", log)

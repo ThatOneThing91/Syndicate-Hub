@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.32 | Storage Hunters
+  PLOT COPIER V4.33 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local player=Players.LocalPlayer
 if not player then return end
 local playerGui=player:WaitForChild("PlayerGui")
-local VERSION="4.32"
+local VERSION="4.33"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -465,7 +465,8 @@ do
         local editor,why=guestEditor()
         if not editor then error(why,0) end
         -- Forward nil slots unchanged. Never fall back to an owner request.
-        if not repair.runNow(editor.FireBuildEvent,event,...) then
+        local sent,result=repair.runNow(editor.FireBuildEvent,event,...)
+        if not sent or result==false then
             error("Guest Build event failed. Reopen Build and check the selected plot.",0)
         end
     end
@@ -1315,6 +1316,12 @@ repair.vehicleIds={[9007]=true,[9009]=true,[9010]=true,[9036]=true,[9037]=true,
 function repair.ownerVehicle(p)
     return repair.guest and p.kind=="Item" and p.category=="Outdoor" and repair.vehicleIds[tonumber(p.id)]
 end
+-- A repeatedly unanswered elevator order must not become the first
+-- guest placement probe on every repair. Keep matching and moving live ones.
+function repair.holdGuestElevator(p,issue)
+    return repair.guest and p.kind=="Item" and p.category=="Outdoor" and tostring(p.id)=="280"
+        and issue and issue.kind=="missing" and (issue.attempts or 0)>=3
+end
 repair.guestMoveLimit=30
 -- An old save can identify the catalog entry without enough geometry
 -- to move it safely. Still leave its purchase to the plot owner.
@@ -2149,6 +2156,32 @@ local function floorCoverage(p,goal,rows,claimed,separated)
     end
     if #tiles>0 then return tiles,gaps end
 end
+-- The two-stud search can put one displaced square in range of three
+-- successive layers. Narrow the claims only for a unique pairing at the
+-- layer's own height. This never turns a near miss into an exact match.
+function repair.guestLayerClaims(bp,origin,physical,matched,assigned,reserved,near,byGuid,holds)
+    local layers,choices={},{}
+    for i,neighbors in pairs(near) do
+        local p=bp.parts[i]
+        if matched[i] or not repair.isPodium(p) or p.legacyBounds or
+            (holds and holds[tostring(i)]) or #neighbors==0 then continue end
+        local cf=expectedCf(p,origin)
+        for _,j in ipairs(neighbors) do
+            local row=physical[j]
+            if assigned[j] or reserved[j] or row.category~="Shelves" or row.grouped or
+                not row.guid or byGuid[row.guid]~=j or (row.lv or 0)~=levelOf(p) or
+                wallReference(row.object) or not sameGeometry(p,row) then continue end
+            local d=cf.Position-row.cf.Position
+            if math.abs(d.Y)>.1 or d.X*d.X+d.Z*d.Z>.72^2 or rotationError(cf,row.cf)>.15 then continue end
+            layers[j]=layers[j]==nil and i or false
+            choices[i]=choices[i]==nil and j or false
+        end
+    end
+    for j,i in pairs(layers) do
+        if not i or choices[i]~=j then layers[j]=nil end
+    end
+    return layers
+end
 local function reconcile(bp,origin,physical,holds,plan,tick)
     local matched,links,issues={},{},{}
     -- A transfer reuses one immutable blueprint across many scene scans.
@@ -2312,6 +2345,7 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
         if i and bp.parts[i] and not matched[i] and j and not assigned[j] and
             sameType(bp.parts[i],physical[j]) then reserved[j]=true end
     end
+    local layers=repair.guest and repair.guestLayerClaims(bp,origin,physical,matched,assigned,reserved,near,byGuid,holds)
     for i,p in ipairs(bp.parts) do
         if not matched[i] then
             local hold=holds and holds[tostring(i)]
@@ -2349,6 +2383,7 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
                     end
                 end
                 for _,j in ipairs(nearby) do
+                    if layers and layers[j] and layers[j]~=i then continue end
                     if not assigned[j] and not reserved[j] then
                         if issue.index then issue.kind="ambiguous" end
                         issue.index=j
@@ -2482,6 +2517,19 @@ local function bestGrid(cf,initial,steps)
             if d+.001<miss then step,miss=other,d end
             if miss<.001 then break end
         end
+    end
+    return step,miss
+end
+-- Preserve the saved frame. A one-stud step cannot represent a half-stud
+-- footprint. Use the normal quarter grid or a finer editor step as needed.
+function repair.guestGrid(cf,steps)
+    local step,miss=1,gridError(cf,1)
+    if miss<=.001 then return step,miss end
+    step,miss=.25,gridError(cf,.25)
+    for _,candidate in ipairs(steps) do
+        if miss<=.001 then break end
+        local d=gridError(cf,candidate)
+        if d<miss then step,miss=candidate,d end
     end
     return step,miss
 end
@@ -3188,6 +3236,11 @@ do
             elseif not usable then exclude("no compatible open target")
             else table.insert(pool.rows,row) end
         end
+        -- A new preview, never an automatic retry, can start with a
+        -- different column if the last move did not verify. Preserve the
+        -- bottom-up order within each column and re-confirm every source.
+        local deferred=guest.deferredPodium
+        if deferred and deferred.bp~=bp then deferred=nil end
         for _,pool in pairs(pools) do
             jobs.available+=#pool.rows
             if #pool.rows>pool.need then
@@ -3196,9 +3249,17 @@ do
                 -- MOVE PODIUMS offers a separate highlighted selection.
                 if not podiumOnly then table.clear(pool.rows) end
             end
-            table.sort(pool.rows,function(a,b) return a.guid<b.guid end)
+            table.sort(pool.rows,function(a,b)
+                if deferred and (a.guid==deferred.guid)~=(b.guid==deferred.guid) then
+                    return b.guid==deferred.guid
+                end
+                return a.guid<b.guid
+            end)
         end
         table.sort(targets,function(a,b)
+            if deferred and (a.column==deferred.column)~=(b.column==deferred.column) then
+                return b.column==deferred.column
+            end
             if a.goal.pivot.Y==b.goal.pivot.Y then return a.i<b.i end
             return a.goal.pivot.Y<b.goal.pivot.Y
         end)
@@ -3216,7 +3277,7 @@ do
                 row=issue.row
             end
             if row then
-                jobs[#jobs+1]={i=t.i,row=row,pivot=t.goal.pivot}
+                jobs[#jobs+1]={i=t.i,row=row,pivot=t.goal.pivot,column=t.column}
                 if #jobs>=repair.guestMoveLimit then break end
             else
                 held[t.column]=true
@@ -3859,6 +3920,12 @@ local function snapshot(bp,plot,origin,progress,plan,preview)
             elseif nearby==0 then empty[i]=true end
         end
     end
+    -- While a confirmed move settles, reserve its exact item even when
+    -- the game leaves it at the source. Never persist this as a match.
+    local check=plan.guestCheck
+    if check and repair.guest and ids[check.guid]==1 and not holds[tostring(check.i)] then
+        holds[tostring(check.i)]={guid=check.guid}
+    end
     local effective,goals,index=repair.salePlan(bp,plot,origin,physical,plan)
     local matched,count,links,issues,_,separated=reconcile(effective,origin,physical,holds,plan,tick)
     if not matched then return end
@@ -3930,6 +3997,49 @@ end
 function repair.poseText(cf)
     return string.format("%.3f, %.4f, %.3f | yaw %.2f deg",cf.X,cf.Y,cf.Z,
         math.deg(math.atan2(-cf.RightVector.Z,cf.RightVector.X)))
+end
+-- Inspect only the confirmed source. A different item appearing at a
+-- target cannot prove that the selected one moved.
+function repair.guestLanding(own,origin,state,job,step,guide)
+    local i,id=job.i,job.row.guid
+    local row
+    if state.ids[id]==1 then
+        for _,candidate in ipairs(state.physical) do
+            if candidate.guid==id then row=candidate;break end
+        end
+    end
+    local target=origin:ToObjectSpace(job.pivot)
+    local reason=state.ids[id] and "item ID is ambiguous" or "item no longer visible"
+    local measured="unavailable"
+    if row then
+        local actual=origin:ToObjectSpace(row.cf)
+        local d=actual.Position-target.Position
+        local angle=rotationError(row.cf,job.pivot)
+        local issue=state.issues[i]
+        if not sameType(job.row,row) or (job.row.size-row.size).Magnitude>SIZE_EPS then
+            reason="item geometry changed"
+        elseif (job.row.cf.Position-row.cf.Position).Magnitude<=.01 and rotationError(job.row.cf,row.cf)<=.15 then
+            reason="stayed at source"
+        elseif d.Magnitude>.01 or angle>.15 then
+            reason=string.format("landed %.3f studs off, %.2f deg",d.Magnitude,angle)
+        else
+            reason=issue and (issue.reason or issue.kind) or "different item at target"
+        end
+        measured=repair.poseText(actual)..string.format(" | delta %.4f, %.4f, %.4f",d.X,d.Y,d.Z)
+    end
+    log(string.format("Guest result #%d | %s | grid %g | wanted %s | actual %s",
+        i,reason,step,repair.poseText(target),measured))
+    if guide and row and row.object:IsDescendantOf(own) then
+        local base=own:FindFirstChild("Base")
+        local floor=base and base:FindFirstChild("Floor")
+        local red=repair.highlight(own,row,COLORS.red)
+        if floor and floor:IsA("BasePart") and state.goals[i] then
+            repair.showSale(i,state.goals[i],floor,origin)
+        end
+        marksExpire=os.clock()+30
+        if red then log("Red marks the selected item for 30s. Cyan shows the intended selling position when available.") end
+    end
+    return reason
 end
 -- One entry per target. Sub-marks are destroyed with their parent.
 function repair.showSale(i,goal,floor,origin)
@@ -4732,6 +4842,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         for _,i in ipairs(phase) do
             if podiumFor[i] or (state.goals[i] and attempted[i]) then continue end
             local issue=state.issues[i]
+            if repair.holdGuestElevator(bp.parts[i],issue) then continue end
             local probe=probeFor[i]
             if probe then
                 if i==probe.first then
@@ -5020,14 +5131,17 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             end
             -- The normal ungrouped editor action. BuildState supplies the
             -- current guest context and the server decides whether to move.
-            local ok=pcall(repair.fireBuild,event,row.guid,job.pivot,nil,1,false,nil,levelOf(bp.parts[i]))
+            local step,miss=repair.guestGrid(origin:ToObjectSpace(job.pivot),steps)
+            log(string.format("Guest request #%d | grid %g | nearest grid error %.4f",i,step,miss))
+            local ok=pcall(repair.fireBuild,event,row.guid,job.pivot,nil,step,false,nil,levelOf(bp.parts[i]))
             local verified=false
             if ok then
                 moveRequests+=1
+                baseline.plan.guestCheck={i=i,guid=row.guid}
                 inform("Checking "..label.." | "..moved.."/"..#baseline.guestJobs.." moved")
                 for _,delay in ipairs({.35,.65,1,1.5}) do
                     task.wait(delay)
-                    if not scan() then return end
+                    if not scan() then baseline.plan.guestCheck=nil;return end
                     -- Replication can replace the model during a move.
                     -- Require a full target match with the same unique ID.
                     local linked=state.links[i]
@@ -5040,9 +5154,15 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                         break
                     end
                 end
+                baseline.plan.guestCheck=nil
             end
             if not verified then
-                moveFailure=label..(ok and " unconfirmed." or " move failed.").." Further moves paused."
+                local reason=ok and repair.guestLanding(own,origin,state,job,step,baseline.podiumOnly) or "editor did not send move"
+                if ok and job.column and repair.guest then
+                    repair.guest.deferredPodium={bp=bp,column=job.column,guid=row.guid}
+                    log("Next confirmed preview will prioritize other available columns.")
+                end
+                moveFailure=label.." | "..reason..". Moves paused."
                 log(moveFailure.." No replacement ordered.")
                 return
             end
@@ -5509,10 +5629,15 @@ local function paste(onlyLevel,request)
             state.podiumOnly=podiumOnly
             if guestRemaining>0 or podiumOnly then repair.logGuestPodiums(guestJobs,guestRemaining) end
             if guestJobs.vehicles>0 then log(guestJobs.vehicles.." vehicle spots left for the owner. No vehicle orders.") end
-            local orderable=false
+            local orderable,heldElevators=false,0
             for i,issue in pairs(state.issues) do
-                if (issue.kind=="missing" or issue.kind=="partial") and not repair.ownerSupplies(bp.parts[i])
-                    and not repair.ownerVehicle(bp.parts[i]) then orderable=true;break end
+                if repair.holdGuestElevator(bp.parts[i],issue) then
+                    heldElevators+=1
+                    if not podiumOnly then
+                        log("Elevator #"..i.." held after "..issue.attempts.." attempts. Check the spot with the owner.")
+                    end
+                elseif (issue.kind=="missing" or issue.kind=="partial") and not repair.ownerSupplies(bp.parts[i])
+                    and not repair.ownerVehicle(bp.parts[i]) then orderable=true end
             end
             if #guestJobs==0 and (podiumOnly or not orderable) then
                 disarm()
@@ -5523,6 +5648,9 @@ local function paste(onlyLevel,request)
                     inform(guestRemaining.." podiums left | "..guestJobs.visible.." visible | No orders sent.")
                 elseif podiumOnly then
                     inform("No unresolved podiums in this save. No orders sent.")
+                elseif heldElevators>0 then
+                    detail.Text="Check the elevator spots with the owner. See COPY LOG."
+                    inform(state.count.."/"..#bp.parts.." correct | "..heldElevators.." elevator spots held. No orders sent.")
                 else
                     detail.Text="CHECK SPOTS shows remaining mismatches. No replacements ordered."
                     inform(state.count.."/"..#bp.parts.." correct | "..guestJobs.vehicles.." vehicles left for owner.")

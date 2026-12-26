@@ -1,4 +1,4 @@
-# Plot Studio 4.32
+# Plot Studio 4.33
 
 ## Resume a partially built plot
 
@@ -36,9 +36,15 @@ Stacks fill from the bottom up, up to 30 moves per confirmation. The saved posit
 
 Already matched items stay in place. If there are more matching spares than missing positions for a type and floor, **Move Podiums** shows a proposed subset. **Paste / Repair** skips that group. Preview again to use additional podiums placed later.
 
+When a position falls between whole studs, guest moves use the quarter-stud grid or a finer step exposed by the editor. The copier sends the saved position and checks the returned position and rotation. A square near several layers can be reused when only one layer matches its height, orientation and footprint. A tie still requires review.
+
+If a move fails, check **Copy Log** for **Guest result**. It shows the requested position, observed position and difference for the selected item. **Stayed at source** means that item was still at its starting position at the end of verification. It does not identify the server's reason. During **Move Podiums**, red marks the selected square for 30 seconds and cyan shows the intended selling position when available. A fresh preview prioritizes another available column. Check the new selection before confirming.
+
 ### Finish a guest build
 
 **Paste / Repair** automatically previews eligible podium moves in purple and aligned chair or outdoor height corrections in amber. Review both colors before confirming. The repair can spend the owner's in-game allowance on other missing pieces. It handles loose shapes on accessible floors before loose props. The nine known vehicle entries in this build are left for the owner and remain unresolved until placed correctly. **Check Spots** reports remaining differences.
+
+Guest repairs hold a missing elevator after three unsuccessful placement attempts so other orders can continue. Check the spot with the owner. If an elevator appears later, the next preview checks it against the save.
 
 ## Stack selling squares
 
