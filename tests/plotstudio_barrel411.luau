@@ -47,7 +47,7 @@ local function exerciseRoofs()
     end)
     local before=checkSpots()
     assert(#panelMarks==5 and before.issues[4].kind=="missing")
-    local function tap() roofButton.Activated.Fire() end
+    local function tap() if repair.focus then spotButton.Activated.Fire() else requestPaste("roof") end end
     tap()
     assert(armed and armed.roofIndex==4 and #event.calls==0,status.Text)
     tap()

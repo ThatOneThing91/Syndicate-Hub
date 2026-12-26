@@ -364,7 +364,7 @@ do
     require=originalRequire
     repair.guest=nil
     updatePlotRows(true)
-    assert(not repair.guideButton.Visible and repair.stackButton.Text=="STACK SQUARES")
+    assert(not repair.guideButton.Visible and not repair.stackButton.Visible and repair.sell.button.Text=="STACK SELL AREA")
     assert(not repair.destination(),"Guest banner must block own-plot orders")
     menu.Enabled=false
     assert(repair.destination()==mine)

@@ -44,6 +44,14 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guest_podium431.luau")
         self.assertIn("Guest podium tests passed", log)
 
+    def test_selected_upload(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_upload441.luau")
+        self.assertIn("Plot Studio upload checks passed", log)
+
+    def test_guest_multi_stacks(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_multistack441.luau")
+        self.assertIn("Guest multi-stack checks passed", log)
+
     def test_guest_two_stacks(self):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guest432.luau")
         self.assertIn("Guest two-stack checks passed", log)
@@ -220,7 +228,7 @@ class PlotStudioTests(unittest.TestCase):
         # A fresh runtime isolates independent cases, while each case retains
         # unresolved orders across its own Stop, late arrival, and re-clicks.
         cases = (
-            "success", "generic", "sampled-finish", "mixed-finish", "delayed", "timeout-reclick",
+            "success", "multi", "saved-owner", "generic", "sampled-finish", "mixed-finish", "delayed", "timeout-reclick",
             "wrong-position", "wrong-rotation", "wrong-type", "wrong-size",
             "wrong-offset", "wrong-color", "wrong-material", "wrong-selling-point",
             "ambiguous-arrivals", "moved-existing", "stop", "ownership",

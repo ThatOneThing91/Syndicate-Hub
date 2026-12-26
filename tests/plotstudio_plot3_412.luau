@@ -171,7 +171,7 @@ local function replayPlot3()
     end)
     local floors=mock.remote("PlaceFloor")
     local shelves=mock.remote("PlaceItem")
-    local function tapRoof() roofButton.Activated.Fire() end
+    local function tapRoof() if repair.focus then spotButton.Activated.Fire() else requestPaste("roof") end end
     -- A moved roof still exists. An unrelated missing roof could otherwise
     -- turn this tap into the wrong replacement preview.
     tapRoof()

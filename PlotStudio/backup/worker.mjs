@@ -25,7 +25,7 @@ async function authorizedWorkflow(token) {
             c.workflow_ref !== repo + "/.github/workflows/plot-saves.yml@refs/heads/main" ||
             !["push","schedule","workflow_dispatch"].includes(c.event_name) ||
             !Number.isFinite(c.exp) || c.exp <= now || !Number.isFinite(c.nbf) || c.nbf > now+30) return false;
-        const keys = await fetch(issuer+"/.well-known/jwks", {redirect:"error", signal:AbortSignal.timeout(5000)});
+        const keys = await fetch(issuer+"/.well-known/jwks", {signal:AbortSignal.timeout(5000)});
         if (!keys.ok) return false;
         const jwk = (await keys.json()).keys.find(k => k.kid === h.kid && k.kty === "RSA");
         if (!jwk) return false;

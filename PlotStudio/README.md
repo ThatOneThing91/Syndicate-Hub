@@ -1,4 +1,4 @@
-# Plot Studio 4.40
+# Plot Studio 4.41
 
 ## Resume a partially built plot
 
@@ -80,25 +80,29 @@ If several palms could match a spot, use **Check Spots** and **Next Spot**. **Co
 
 For guest builds with up to 64 outstanding spots and no unresolved roof or extra temporary copies, tap **Check Spots** and then **Next Spot** to cycle through remaining chair and outdoor targets, including vehicles. Cyan marks the target. Red identifies a uniquely matched displaced item when available. The guide makes no moves or purchases. **Copy Log** separates unresolved podiums, vehicles, chairs, other outdoor items and the remaining pieces.
 
-## Stack selling squares
+## Stack Sell Area
 
-Place one selling platform/podium with the type, material, color and direction you want. Stand on that square on your own plot and press **Stack Squares**. No saved base is needed.
+One stack has **15 selling squares including the bottom square**. Each stack uses one tall guide. Eligible guides stay in place. A new guide is a tall Basic Cube with a side through the selling center. It stays on the plot after stacking.
 
-Plot Studio uses the placed square as its template and builds straight upward, keeping its horizontal position and rotation. Each layer sits above the previous layer using the template's measured height. The stack continues one verified placement at a time until the game stops accepting another square or you press **Stop**. Placements use the game's normal costs and limits.
+1. On a guest plot, choose **Build For**, open the game's **Build** menu and check the owner and allowance. Ask the owner to put enough loose, matching podiums on the same storey. Leave them away from the destinations.
+2. Choose **Saved First** and select the base to use the saved columns of 15. Enter the number of columns under **Stacks**. For example, a save with two columns and both bottom squares already matched needs 28 more squares for two full stacks.
+3. For additional stacks, switch to **Custom** and stand on one bottom selling square. Set the number for this new row. The first column starts underfoot. Extra columns extend to the square's right, using its orientation and width. This mode also applies when there are no saved columns of 15. It leaves the original save unchanged.
+4. Tap **Stack Sell Area**. Review the locations and the cost warning. On guest plots, yellow indicates proposed guides, green indicates existing guides and purple marks the owner's selected spares. Confirm only if those pieces are available to move. **Stop** cancels a preview without spending anything.
+5. Tap **Confirm Stacks** within 30 seconds. Plot Studio verifies the base and guide before proceeding up a column, checking each result. Keep Build open. If a layer stays on the floor, check the first raised layer in Build before trying again.
 
-The status shows how many new layers were verified. An unconfirmed placement stops the stack; the script cannot distinguish a selling-space limit, insufficient funds or another server rejection from silence alone. It checks an outstanding request before allowing another order at that height. Existing matching layers are recognized when continuing a stack.
+Guest runs only buy missing guides after confirmation and move existing squares. Use the Modern or Wooden Large Floor Podium. On your own plot, provide a bottom square at each saved location or one starting square for a custom row. Owner runs can also buy missing squares using the bottom square's type, finish and orientation. Check the purchase counts first.
+
+The count accepts 1–800 stacks, subject to available space, items, build limits and the 12,000-piece blueprint limit. For more stacks than the save contains, finish the saved columns first and start a separate custom row. **Guide Shape** and **Move Podiums** remain available separately for guest builds.
 
 ## Copy and repair saved bases
 
 Select a saved base or copy a visible plot. **Check Spots** compares that blueprint with your own plot and makes no edits. Let your plot finish loading first. **Copy Log** lists sample differences in plot-local coordinates. A standard match requires a distinct object within 0.10 studs and 1° of the saved pose, with the expected dimensions and storey when available. Walls can swap ends, but both ends must line up.
 
-## Check the Plot3 gable and outdoor items
+## Check outdoor items
 
-For the reported gable #1023, **Test Roof** should show an estimated 10 × 30 footprint at X 85, Z 10. The estimate removes overhang and trim from the ridge length and uses the measured cross section and height to estimate the span. Check the preview against the building before confirming. A successful test requires the resulting model to match the save.
+**Check Spots** marks vertically displaced outdoor items in red and their saved boxes in cyan. **Copy Log** gives the signed height correction in studs. A short Outdoor 280 whose bottom sits just above the next deck can use that higher floor even when the save has an older floor label. A previously tracked item retains its identity. If two objects coincide and the saved tracking information is unavailable, check them manually. Moves still require a verified move sample.
 
-For the last 12 issues, **Check Spots** marks vertically displaced outdoor items in red and their saved boxes in cyan. **Copy Log** gives the signed height correction in studs. A short Outdoor 280 whose bottom sits just above the next deck can use that higher floor even when the save has an older floor label. A previously tracked item retains its identity. If two objects coincide and the saved tracking information is unavailable, check them manually. Moves still require a verified move sample.
-
-When the only remaining issues are up to 12 vertically displaced outdoor items, **Check Spots** changes **Test Roof** to **Next Spot**. Tap it to isolate one item for 30 seconds. Red marks the current item and cyan marks its saved box. The signed X, Y and Z offsets use the plot axes. The angle shows how far the orientations differ. Each tap checks the plot again and skips corrected items. Use **Check Spots** to return to the overview.
+When the only remaining issues are up to 12 vertically displaced outdoor items, **Check Spots** reveals **Next Spot** above your saved bases. Tap it to isolate one item for 30 seconds. Red marks the current item and cyan marks its saved box. The signed X, Y and Z offsets use the plot axes. The angle shows how far the orientations differ. Each tap checks the plot again and skips corrected items. Use **Check Spots** to return to the overview.
 
 If no move is eligible, **Paste / Repair** opens this read-only guide. With a verified move sample, the preview shows how many items can move. Confirming that preview only attempts those moves and never orders replacement items. The game can still reject an adjustment. Check the result before continuing.
 
@@ -112,23 +116,9 @@ The preview displays five steps and elapsed seconds. It finds your plot and prog
 
 You can switch from a pending preview to a single floor by tapping its button. Tap the same floor again to confirm a deck repair. For the full base use **Paste / Repair**. **Stop** cancels a pending check or an active build. If a preview stalls for 20 seconds without progress, the controls reset and **Copy Log** identifies the last step.
 
-## Check an existing barrel or gable roof
+## Roof conflicts
 
-If **Check Spots** reports an **off** barrel or gable, the plot already contains a roof near that location. Placing another can stack two roofs. The copier leaves existing roofs in place.
-
-1. Select the same save and let the plot load fully. Tap **Test Roof**. Missing barrels and gables take priority. When none are missing, the copier highlights one conflicting roof in red for 30 seconds and shows its index and floor. This step makes no changes.
-2. Check **Copy Log** for the saved dimensions, height, overhang and rotation alongside the existing settings. The angle in the comparison measures the orientation of the generated roof section. Use the saved rotation value in the editor.
-3. If the editor lets you correct the existing roof, retest after editing. To replace a roof instead, first verify the red piece, the floor and the cost in the game. Only clear that one piece if you want to replace it. The copier never removes a roof for you.
-4. Tap **Check #** for the highlighted roof. When its spot is empty, the copier previews that same index. Confirm only if the index and floor match. A different missing roof, a moved original or a previously verified piece disappearing cancels the guided preview. Verify the result before moving on.
-
-## Test a missing barrel or gable roof
-
-1. Select the existing save and use **Check Spots**. A red outline can indicate a roof that is present but differs from the save. Review **Copy Log** for its index and the saved and live settings.
-2. Tap **Test Roof** to preview the first missing barrel or gable roof. Check its number, floor, center and dimensions. The preview makes no changes.
-3. Tap **Confirm #** with that roof number to request only that piece. Placement can cost currency. The test never orders shelves, other roofs or floors. A changed selection requires a new preview.
-4. Inspect the result. If it does not verify, keep the roof in place and copy the log before trying anything else. Automatic repair pauses further requests for that roof style for that run after the first unconfirmed placement. Existing roofs are never sold, replaced or resized by these buttons.
-
-Height, overhang and rotation now come from saved attributes when present. A **footprint** uses saved width and depth. An **estimated footprint** uses the measured ridge, overhang, arch bounds, height and a five-stud building grid. The estimate was fitted to six observed barrels and one gable and can be wrong. **Bounds only** falls back to the model dimensions when the estimate does not fit. Check the preview before buying. Verification still compares the placed object with the original save, including its settings.
+If **Check Spots** reports an **off** barrel or gable, inspect the existing roof before ordering anything else. A second roof at that location could overlap the first one. The copier leaves existing roofs in place.
 
 ## Check Wooden Large Floor Podiums
 
@@ -169,6 +159,18 @@ The ceiling placement method is experimental. The script uses a sized `PlaceFloo
 **Copy Plot** waits briefly for the visible pieces to finish loading. It checks separate folders with the same name and looks inside grouped structures. If you see a missing upstairs floor in an older save, stand near the original build with the upper floor visible and copy again. Use **Save Base** with a new name to keep both versions.
 
 To remove a save, select its row on the right. Tap **Delete Base**, check the displayed name, then tap **Delete?** within 12 seconds. **Stop** or a different selection cancels the preview. Deleting a save removes only that local blueprint or session entry. Your built plot, progress files and diagnostic stay intact. If the device cannot delete files, the save stays listed.
+
+### Upload one selected save to GitHub
+
+Start Plot Studio with your private upload loader. Keep that loader private. Anyone with a copy can submit builds. The ordinary public loader still works for building. It has no upload access.
+
+1. Use **Save Base** first for a fresh capture. Select the saved row you want on the right. Editing the name box alone does not change which save is selected.
+2. Tap **Upload GitHub · Public** once. This submits the selected JSON, including any creator and plot metadata, for publication in the [public SavedBases folder](https://github.com/ThatOneThing91/Syndicate-Hub/tree/main/SavedBases). No sign-in is required in the menu. Local progress and diagnostic files are excluded.
+3. **GitHub queued** means the inbox accepted the file. The GitHub job checks the queue on a five-minute schedule and can run later. You can leave after it queues. Keep a local copy until **GitHub verified** appears or you see the file on GitHub. The in-game receipt check lasts up to 30 minutes. A queued upload expires after seven days if publication fails.
+
+Backups use the save name plus a content fingerprint. Changed files get their own versions. Uploading the same bytes under the same name reuses the same file. Uploads require HTTP request support and a valid blueprint of 1–12,000 pieces up to 8 MiB. Session saves can also be uploaded.
+
+To restore a backup, download the raw JSON from SavedBases, place it in `SyndicateHub/SavedBases` under a unique name ending in `.json` and reopen Plot Studio. **Delete Base** only removes the local or session copy.
 
 ## Read the five floor buttons
 
@@ -211,3 +213,5 @@ When enabled, repair can move a uniquely identified free-standing item. If direc
 ## Local tests
 
 With the Luau CLI on your path, run `python tests/test_plotstudio.py -v` from the repository root. Set `LUAU` to the executable path if needed. The Plot3 replay uses the measured roof and podium data, reconstructs missing axes and fills out the rest of the 903-piece layout with simulated pieces. It checks the 882 initial matches, both guided roof repairs and the two podium height groups. The 4.13 replay uses all 23 reported missing positions, simulated orientations, 37 measured stand-ins and 843 other objects. It checks overlap holds, exact position and rotation, and duplicate prevention. Additional simulations cover rejected, late and misplaced podiums, the 352-piece build, touch controls, deletion failures, rotated plots, grouped floors, storefront openings, moves and finishes. These tests run offline.
+
+Run `python3 tests/test_plot_save_sync.py` and `node --test tests/plotstudio_backup.mjs` for the upload queue and publisher tests. The Luau suite also covers the menu, receipt handling, and saved and custom multi-stack runs.

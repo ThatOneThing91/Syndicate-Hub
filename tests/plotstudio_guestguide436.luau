@@ -59,11 +59,11 @@ do
     live(35,"dup",CFrame.new(0,-1,0))
     live(35,"dup",CFrame.new(15,0,0))
     local state=checkSpots()
-    assert(roofButton.Text=="NEXT SPOT" and state.guestJobs.heightHeld==28,detail.Text)
+    assert(spotButton.Visible and spotButton.Text=="NEXT SPOT" and state.guestJobs.heightHeld==28,detail.Text)
     assert(detail.Text:find("28 held by height",1,true) and detail.Text:find("NEXT SPOT",1,true),detail.Text)
     assert(#targetMarks==2 and #panelMarks==0,"Keep both initial layer guides without a guessed live item")
     local function cycle(i,kind,red)
-        roofButton.Activated.Fire()
+        spotButton.Activated.Fire()
         assert(not armed and not busy and repair.focus.index==i and #targetMarks==1,status.Text)
         assert(status.Text:find("#"..i.." F"..(parts[i].lv+1),1,true) and status.Text:find(kind,1,true),status.Text)
         local mark=targetMarks[1]
@@ -90,14 +90,14 @@ do
     chair:PivotTo(origin*unpackCf(parts[31].cf))
     cycle(32,"ambiguous") -- Wrap and skip the freshly corrected chair.
     parts[36]={kind="Roof",id="Roof_Gable",style="Gable",lv=0,size={20,5,20},cf=packCf(CFrame.new(0,15,0))}
-    roofButton.Activated.Fire()
-    assert(not repair.focus and roofButton.Text=="TEST ROOF" and #targetMarks==0)
+    spotButton.Activated.Fire()
+    assert(not repair.focus and not spotButton.Visible and #targetMarks==0)
     checkSpots()
-    assert(not repair.focus and roofButton.Text=="TEST ROOF")
+    assert(not repair.focus and not spotButton.Visible)
     parts[36]=nil
     checkSpots()
     banner.Text=""
-    roofButton.Activated.Fire()
+    spotButton.Activated.Fire()
     assert(not repair.focus and not armed and #targetMarks==0 and #panelMarks==0)
     assert(#move.calls==0 and #place.calls==0 and #roof.calls==0,"Guide sent an order or move")
     print("Guest spot guide checks passed")

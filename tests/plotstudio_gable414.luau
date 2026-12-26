@@ -46,7 +46,7 @@ local function replayGable()
     local state=checkSpots()
     assert(state.issues[7].tracked and state.issues[7].vertical==16 and state.issues[8].angle>179)
     assert(#targetMarks==6 and #panelMarks==7)
-    local function tap() roofButton.Activated.Fire() end
+    local function tap() if repair.focus then spotButton.Activated.Fire() else requestPaste("roof") end end
     tap()
     assert(repair.guide and #event.calls==0,status.Text)
     bad:Destroy()
@@ -54,7 +54,7 @@ local function replayGable()
     assert(armed and armed.roofIndex==1 and #event.calls==0,status.Text)
     tap()
     assert(#event.calls==1 and #items.calls==0 and checkSpots().matched[1],status.Text)
-    assert(roofButton.Text=="NEXT SPOT")
+    assert(spotButton.Visible and spotButton.Text=="NEXT SPOT")
     for i=3,8 do
         tap()
         assert(repair.focus.index==i and #panelMarks==1 and #targetMarks==1)
