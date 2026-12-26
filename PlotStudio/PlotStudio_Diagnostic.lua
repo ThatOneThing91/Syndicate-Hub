@@ -87,7 +87,7 @@ local function serial(value, depth)
         for k, v in pairs(value) do
             count = count + 1
             if count > 50 then out._truncated = true; break end
-            out[tostring(k)] = serial(v, depth + 1)
+            if k ~= "__BuildSession" then out[tostring(k)] = serial(v, depth + 1) end
         end
         return out
     end

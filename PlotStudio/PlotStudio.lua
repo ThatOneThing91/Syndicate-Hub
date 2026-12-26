@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.25 | Storage Hunters
+  PLOT COPIER V4.26 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.25"
+local VERSION="4.26"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -396,9 +396,60 @@ do
         if not funds then return g.plot,"No positive build allowance shown for @"..g.owner.Name end
         return g.plot
     end
+    -- Use the editor's own active BuildState. It owns the guest request
+    -- format and lifetime. Never copy a session into a blueprint or log.
+    local buildJob
+    local function guestEditor()
+        if not buildJob or not buildJob.module.Parent then
+            local scripts=player:FindFirstChild("PlayerScripts")
+            local module=RS:FindFirstChild("BuildState",true)
+                or (scripts and scripts:FindFirstChild("BuildState",true))
+                or pg:FindFirstChild("BuildState",true)
+            if not module or not module:IsA("ModuleScript") then
+                return nil,"BuildState unavailable. Open Build on the selected plot."
+            end
+            local job={module=module}
+            buildJob=job
+            -- A module waiting for the editor must not hang a preview.
+            task.spawn(function()
+                local ok,value=pcall(require,module)
+                if ok and type(value)=="table" then job.editor=value end
+                job.done=true
+            end)
+        end
+        if not buildJob.done then return nil,"BuildState loading. Retry when Build opens." end
+        local editor=buildJob.editor
+        if not editor or type(editor.GetBuildOwner)~="function" or type(editor.FireBuildEvent)~="function" then
+            buildJob=nil
+            return nil,"BuildState helper unavailable. No guest request sent."
+        end
+        if not editor.isOpen then return nil,"BuildState is closed. Reopen Build on the selected plot." end
+        local ok,owner=pcall(editor.GetBuildOwner)
+        if not ok or owner~=repair.guest.owner then
+            return nil,"Build owner changed. Reopen Build on @"..repair.guest.owner.Name.."'s plot."
+        end
+        return editor
+    end
     function repair.allowed(plot)
         local dst,why=repair.destination()
-        return dst==plot and not why,why
+        if dst~=plot or why then return false,why end
+        if repair.guest then
+            local editor,reason=guestEditor()
+            return editor~=nil,reason
+        end
+        return true
+    end
+    function repair.fireBuild(event,...)
+        if not repair.guest then
+            event:FireServer(...)
+            return
+        end
+        local editor,why=guestEditor()
+        if not editor then error(why,0) end
+        -- Forward nil slots unchanged. Never fall back to an owner request.
+        if not pcall(editor.FireBuildEvent,event,...) then
+            error("Guest Build event failed. Reopen Build and check the selected plot.",0)
+        end
     end
     function repair.visit(plot)
         local char=player.Character
@@ -2419,14 +2470,14 @@ local function placeOne(part,origin,storey,stagingCf,wall,steps)
         -- Preserve the vertical offset observed in the captured editor call.
         a=Vector3.new(a.X,refY-.3405,a.Z)
         b=Vector3.new(b.X,refY-.3405,b.Z)
-        r:FireServer(part.id,"Walls",a,b,length,
+        repair.fireBuild(r,part.id,"Walls",a,b,length,
             math.atan2(-d.Z,d.X),refY,nil,nil,nil,lv)
     elseif part.kind=="Floor" then
         local r=remote("PlaceFloor")
         if not r then return false,"PlaceFloor remote unavailable" end
         local ceiling=isCeiling(part)
         if ceiling and not part.ceilingStorey then return false,"Unrecognized ceiling geometry" end
-        r:FireServer(ceiling and "40" or part.id or "32",ceiling and "Ceilings" or "Floors",cf,
+        repair.fireBuild(r,ceiling and "40" or part.id or "32",ceiling and "Ceilings" or "Floors",cf,
             tonumber(part.size[1]),tonumber(part.size[3]),nil,nil,ceiling and part.ceilingStorey or lv)
     elseif part.kind=="Item" then
         -- The editor uses PlaceWindow for both categories when snapped.
@@ -2437,7 +2488,7 @@ local function placeOne(part,origin,storey,stagingCf,wall,steps)
         if openingCategory(part.category) and wall then
             local r=remote("PlaceWindow")
             if not r then return false,"PlaceWindow unavailable" end
-            r:FireServer(part.id,part.category,cf,wall.guid,color,material,lv)
+            repair.fireBuild(r,part.id,part.category,cf,wall.guid,color,material,lv)
             return true
         end
         if part.wallIndex or part.wallUnresolved then return false,"Unconfirmed wall" end
@@ -2451,7 +2502,7 @@ local function placeOne(part,origin,storey,stagingCf,wall,steps)
             (part.category=="Outdoor" or part.category=="Lights") then
             step=bestGrid(unpackCf(part.cf),step,steps)
         end
-        r:FireServer(part.id,part.category,cf,color,material,step,optionalSize,lv)
+        repair.fireBuild(r,part.id,part.category,cf,color,material,step,optionalSize,lv)
     elseif part.kind=="Roof" then
         local r=remote("Roof")
         if not r then return false,"PlaceRoof remote unavailable" end
@@ -2464,7 +2515,7 @@ local function placeOne(part,origin,storey,stagingCf,wall,steps)
         local plan=roofPlan(part)
         if not plan then return false,"Invalid roof geometry" end
         log("F"..(lv+1).." "..roofStyle.." | "..roofDescription(plan))
-        r:FireServer(roofStyle,plan.x,plan.z,plan.w,plan.d,
+        repair.fireBuild(r,roofStyle,plan.x,plan.z,plan.w,plan.d,
             plan.height,plan.overhang,plan.rotation,color,tostring(part.material or "Slate"),nil,lv)
     else
         return false,"Unsupported captured type"
@@ -2524,6 +2575,10 @@ local function syncFinishes()
     if why then inform(why,true);return end
     local origin=plot and plotFrame(plot)
     if not origin then inform("Your owned plot is unavailable",true);return end
+    if repair.guest then
+        local allowed,reason=repair.allowed(plot)
+        if not allowed then inform(reason or "Guest build unavailable",true);return end
+    end
     local physical=scene(plot)
     local effective,goals,index=repair.salePlan(bp,plot,origin,physical,{})
     local matched,confirmed,links,issues,composite=reconcile(effective,origin,physical)
@@ -2596,7 +2651,7 @@ local function syncFinishes()
                     local v=job.value
                     return pcall(function()
                         if isColor then v=Color3.new(tonumber(v[1]) or 1,tonumber(v[2]) or 1,tonumber(v[3]) or 1) end
-                        r:FireServer(job.guid,v)
+                        repair.fireBuild(r,job.guid,v)
                     end)
                 end
                 local probe=group[1]
@@ -4164,7 +4219,8 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         progress.attempts[key]=(tonumber(progress.attempts[key]) or 0)+1
         if not ok or not sentOK then
             log("Placement #"..i.." failed: "..tostring(ok and reason or sentOK))
-            if isCeiling(bp.parts[i]) then stopped="Ceiling request failed. See COPY LOG." end
+            if repair.guest then stopped="Guest placement failed. See COPY LOG."
+            elseif isCeiling(bp.parts[i]) then stopped="Ceiling request failed. See COPY LOG." end
             return false
         end
         sent=sent+1
@@ -4191,6 +4247,21 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         end
         attempted[i]=true
         if isCeiling(bp.parts[i]) then return verifyCeiling(i,tile) end
+        -- A local send is not a server confirmation. Prove one real saved
+        -- placement before any guest batch. Tiles verify coverage separately.
+        if repair.guest and sent==1 and not tile then
+            inform("Checking first guest placement #"..i.." on "..own.Name.."...")
+            for _,delay in ipairs({.35,.65,1,1.5}) do
+                task.wait(delay)
+                if not scan() then return false end
+                if state.matched[i] then
+                    log("Guest placement #"..i.." verified on "..own.Name)
+                    return true
+                end
+            end
+            stopped="Guest placement #"..i.." unconfirmed. Check Build and the allowance."
+            return false
+        end
         return true
     end
     local function fromThisRun(row)
@@ -4240,6 +4311,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                 checkpoint()
                 if not confirmed then
                     log("No verified tile for slab #"..i..". Paused this slab.")
+                    if repair.guest then stopped="Guest tile #"..i.." unconfirmed. Check Build.";return end
                     failed+=1
                     if failed>=2 then log("Deck repair paused after two unconfirmed tiles.");return end
                     break
@@ -4301,6 +4373,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         probe.count+=1
         probeFor[i]=probe
     end
+    local guestMisses=0
     local function directPhase(pass,phase)
         local targets={}
         for _,i in ipairs(phase) do
@@ -4344,7 +4417,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         local batch=phase.kind=="Floor" and 3 or
             (phase.kind=="Roof" or openingCategory(bp.parts[phase[1]].category)) and 1 or (pass==1 and 7 or 4)
         for first=1,#targets,batch do
-            local before=state
+            local before,priorSent=state,sent
             local index=targets[first]
             local style=repair.guidedStyle(bp.parts[index])
             if style and (pausedRoofs[style] or attempted[index]) then continue end
@@ -4362,6 +4435,27 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             if not active() then return end
             task.wait(pass==1 and .4 or .7)
             if not scan() then return end
+            if repair.guest and sent>priorSent then
+                local function madeProgress()
+                    for j=first,last do
+                        local i=targets[j]
+                        if attempted[i] and state.matched[i] and not before.matched[i] then return true end
+                    end
+                    return false
+                end
+                guestMisses=madeProgress() and 0 or guestMisses+sent-priorSent
+                if guestMisses>=7 then
+                    for _,delay in ipairs({.6,1,1.5}) do
+                        task.wait(delay)
+                        if not scan() then return end
+                        if madeProgress() then guestMisses=0;break end
+                    end
+                    if guestMisses>0 then
+                        stopped="Guest placements stopped verifying. Check Build and the allowance."
+                        return
+                    end
+                end
+            end
             if before.issues[index] and before.issues[index].panel and attempted[index] and not state.matched[index] then
                 for _,delay in ipairs({.5,1,1.5}) do
                     task.wait(delay)
@@ -4520,6 +4614,18 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         end
     end
     local function direct(pass)
+        -- Shape-only saves sometimes have just one upper decorative piece
+        -- classified as a platform. Test a real F1 shape before that platform.
+        if repair.guest and pass==1 and onlyLevel==nil and phases[1] and phases[1].level>0 then
+            for i,p in ipairs(bp.parts) do
+                if p.kind=="Item" and p.category=="Shapes" and levelOf(p)==0 and not isDeck(p)
+                    and state.issues[i] and state.issues[i].kind=="missing" and not p.wallIndex
+                    and not p.wallUnresolved and not state.goals[i] then
+                    if not place(i) then return end
+                    break
+                end
+            end
+        end
         for _,phase in ipairs(phases) do
             if not active() then return end
             if phase.kind=="Floor" then

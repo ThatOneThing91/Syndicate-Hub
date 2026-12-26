@@ -174,6 +174,8 @@ class PlotStudioTests(unittest.TestCase):
             assert(report.targetPlot.objects[1].attributes.GUID=="chair001")
             assert(report.targetPlot.objects[1].cframe.components[1]==12)
             assert(watched.BeginMoveItem and watched.CancelMoveItem and watched.MoveItem)
+            local sample=serializeArgs("3",nil,0,{__BuildSession="private",other=true})
+            assert(sample.values[4].value.__BuildSession==nil and sample.values[4].value.other)
             mock.plot:SetAttribute("OwnerUserId",99)
             assert(not buildReport().ownTargetVerified)
         """)
