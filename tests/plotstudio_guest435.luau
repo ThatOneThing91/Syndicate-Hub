@@ -88,9 +88,12 @@ do
     local prior={}
     for guid,obj in pairs(podiums) do prior[guid]=obj:GetPivot() end
     tap()
+    assert(armed and not armed.podiumOnly and armed.guestOrders[31] and armed.guestOrders[76] and
+        #panelMarks==0 and armed.guestJobs.reviewPodiums==1,"Surplus must leave regular repairs available")
+    repair.stackButton.Activated.Fire()
     assert(armed and armed.podiumOnly and #panelMarks==1 and armed.guestJobs[1].i==2,status.Text)
     local picked=panelMarks[1].Adornee:GetAttribute("GUID")
-    tap()
+    repair.stackButton.Activated.Fire()
     assert(#move.calls==1 and move.calls[1][1]==picked and #place.calls==0,status.Text)
     local state=checkSpots()
     assert(state.count==2 and state.matched[1] and state.matched[2])
@@ -102,6 +105,7 @@ do
     for n=1,2 do
         repair.stackButton.Activated.Fire()
         assert(not armed and status.Text:find("height | 28",1,true) and #move.calls==1 and #place.calls==0,status.Text)
+        assert(detail.Text:find("PASTE / REPAIR",1,true),detail.Text)
     end
     tap()
     assert(armed and not armed.podiumOnly and #armed.guestJobs==0 and #panelMarks==0,status.Text)
@@ -114,6 +118,7 @@ do
     end
     tap()
     assert(not armed and #move.calls==1 and #place.calls==46,status.Text)
+    assert(status.Text:find("No eligible",1,true) and detail.Text:find("28 podiums held",1,true),status.Text)
     -- An earlier repair verified these pieces. Their absence should be
     -- called out, and a change between taps must invalidate the order.
     local first,second=unpack(shapes:GetChildren(),1,2)
@@ -126,5 +131,16 @@ do
     first.Parent,second.Parent=shapes,shapes
     tap()
     assert(not armed and #place.calls==46 and #move.calls==1,"Reappearing pieces must not be purchased")
+    -- Reopen a bottom position and add one new shape. Regular repair must
+    -- reach the shape even with extra compatible podiums on the ground.
+    setPose(podiums[picked],prior[picked])
+    parts[77]={kind="Item",id="258",category="Shapes",lv=0,size={1,.05,4},
+        cf=packCf(CFrame.new(-31,.15,60))}
+    tap()
+    assert(armed and not armed.podiumOnly and armed.guestOrders[77] and armed.guestJobs.reviewPodiums==1)
+    assert(#panelMarks==0 and #place.calls==46 and #move.calls==1)
+    tap()
+    assert(#place.calls==47 and #move.calls==1 and checkSpots().matched[77],status.Text)
+    assert(podiums[picked]:GetPivot()==prior[picked],"A spare was moved without separate review")
     print("Guest floor height checks passed")
 end

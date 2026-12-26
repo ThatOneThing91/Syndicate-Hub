@@ -28,6 +28,10 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guest.luau")
         self.assertIn("Plot Studio guest checks passed", log)
 
+    def test_guest_continues_independent_repairs(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_continue437.luau")
+        self.assertIn("Guest continuation checks passed", log)
+
     def test_guest_podiums(self):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guest_podium431.luau")
         self.assertIn("Guest podium tests passed", log)

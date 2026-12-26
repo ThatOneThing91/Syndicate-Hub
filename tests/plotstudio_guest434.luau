@@ -100,13 +100,17 @@ do
     assert(before.count==1 and before.links[1]==podiums.unit1 and before.goals[14].source=="inferred")
     assert(before.issues[31].kind=="off" and before.issues[32].kind=="missing")
     tap()
-    assert(armed and armed.podiumOnly and pasteButton.Text=="MOVE ONLY 29" and #panelMarks==29
+    assert(armed and not armed.podiumOnly and #panelMarks==2 and armed.guestJobs.reviewPodiums==29,
+        "Spare review must not preempt two independent corrections")
+    local function podiumTap() repair.stackButton.Activated.Fire() end
+    podiumTap()
+    assert(armed and armed.podiumOnly and repair.stackButton.Text=="CONFIRM 29" and #panelMarks==29
         and #move.calls==0 and #place.calls==0,status.Text)
     -- A source changed after preview. The second press must refresh,
     -- never approve a move from a position the user has not reviewed.
     local changed=panelMarks[1].Adornee
     setPose(changed,changed:GetPivot()+Vector3.new(3,0,0))
-    tap()
+    podiumTap()
     assert(armed and #panelMarks==29 and #move.calls==0 and #place.calls==0,status.Text)
     local selected,prior={},{}
     for guid,obj in pairs(podiums) do prior[guid]=obj:GetPivot() end
@@ -115,7 +119,7 @@ do
         assert(mark.FillColor==COLORS.purple and podiums[guid] and guid~="unit1" and not selected[guid])
         selected[guid]=true
     end
-    tap()
+    podiumTap()
     assert(not armed and not busy and #move.calls==29 and #place.calls==0,status.Text)
     local used={}
     for _,args in ipairs(move.calls) do
@@ -143,9 +147,10 @@ do
     assert(armed and not armed.podiumOnly and #panelMarks==2 and armed.guestJobs[1].i==34,status.Text)
     assert(table.concat(logs,"\n"):find("Outdoor #31 held | nearest grid",1,true),"Off-grid palm not held")
     tap()
-    assert(#move.calls==30 and move.calls[30][1]=="lift" and #place.calls==0,status.Text)
+    assert(#move.calls==31 and move.calls[30][1]=="lift" and move.calls[31][1]=="second"
+        and #place.calls==0,"An unchanged elevator must not hold the unrelated palm")
     tap()
-    assert(armed and #panelMarks==2 and armed.guestJobs[1].i==33,status.Text)
+    assert(armed and #panelMarks==1 and armed.guestJobs[1].i==34,status.Text)
     tap()
     assert(#move.calls==32 and move.calls[31][1]=="second" and move.calls[32][1]=="lift",status.Text)
     assert(checkSpots().matched[33] and #place.calls==0,"Stalled palm was reordered")
