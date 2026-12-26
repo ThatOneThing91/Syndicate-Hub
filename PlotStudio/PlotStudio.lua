@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.28 | Storage Hunters
+  PLOT COPIER V4.29 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -11,10 +11,10 @@ local Players=game:GetService("Players")
 local RS=game:GetService("ReplicatedStorage")
 local Http=game:GetService("HttpService")
 local UIS=game:GetService("UserInputService")
-local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.28"
+local playerGui=player:WaitForChild("PlayerGui")
+local VERSION="4.29"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -23,11 +23,9 @@ if type(ENV[KEY])=="function" then pcall(ENV[KEY]) end
 -- Switching from the old Plot Studio should also close its old loops and GUI.
 local oldShutdown=ENV["__StorageHunters_PlotStudio"]
 if type(oldShutdown)=="function" then pcall(oldShutdown) end
-for _,where in ipairs({CoreGui,player:WaitForChild("PlayerGui")}) do
-    for _,guiName in ipairs({GUI_NAME,"StorageHunters_PlotStudio"}) do
-        local prior=where:FindFirstChild(guiName)
-        if prior then prior:Destroy() end
-    end
+for _,guiName in ipairs({GUI_NAME,"StorageHunters_PlotStudio"}) do
+    local prior=playerGui:FindFirstChild(guiName)
+    if prior then prior:Destroy() end
 end
 local alive=true
 local busy=false
@@ -95,17 +93,11 @@ local COLORS={
     ink=Color3.fromRGB(241,237,255),dim=Color3.fromRGB(164,160,188),
     green=Color3.fromRGB(119,219,169),red=Color3.fromRGB(248,117,143)
 }
+-- The editor and placement tasks must be able to update these controls
+-- with ordinary player permissions, including after yielding a frame.
 local GUI=make("ScreenGui",{Name=GUI_NAME,ResetOnSpawn=false,
     ZIndexBehavior=Enum.ZIndexBehavior.Sibling,DisplayOrder=10030,
-    IgnoreGuiInset=true},nil)
-local guiSet=false
-if type(gethui)=="function" then
-    guiSet=pcall(function() GUI.Parent=gethui() end) and GUI.Parent~=nil
-end
-if not guiSet then
-    guiSet=pcall(function() GUI.Parent=CoreGui end) and GUI.Parent~=nil
-end
-if not guiSet then GUI.Parent=player:WaitForChild("PlayerGui") end
+    IgnoreGuiInset=true},playerGui)
 local viewport=workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1000,700)
 local W=math.min(660,math.max(340,viewport.X-26))
 local H=math.min(555,math.max(425,viewport.Y-34))
@@ -128,12 +120,15 @@ txt(top,"PLOT COPIER",16,8,270,29,21,COLORS.ink,true)
 txt(top,"V"..VERSION.."  •  STORAGE HUNTERS  /  SAVED BASES",18,36,430,17,10,COLORS.purple,true)
 local status=txt(win,"Select a plot on the left, then COPY PLOT.",16,H-51,W-32,18,12,COLORS.dim,false)
 detail=txt(win,"",16,H-31,W-32,15,10,COLORS.dim,false)
-local function inform(message,isError)
-    log(message)
+function repair.renderStatus(message,color)
     if status and status.Parent then
         status.Text=message
-        status.TextColor3=isError and COLORS.red or COLORS.green
+        status.TextColor3=color
     end
+end
+local function inform(message,isError)
+    log(message)
+    pcall(repair.renderStatus,message,isError and COLORS.red or COLORS.green)
 end
 local function btn(parent,title,x,y,w,h,handler,primary)
     local b=round(make("TextButton",{Text=title,TextSize=12,
@@ -335,13 +330,17 @@ function repair.runNow(fn,...)
     end
     return ok,value
 end
--- The native build menu selects the server target. Never send a guessed
--- SetBuildTarget argument or use a copied plot's ID as authorization.
+-- The native Build menu already selected its server target. Re-selecting
+-- it during transfer could invalidate the editor's current guest session.
 do
-    local pg=player:WaitForChild("PlayerGui")
+    local pg=playerGui
     local labels={}
+    local function externalLabel(obj)
+        return (obj:IsA("TextLabel") or obj:IsA("TextButton")) and not obj:IsDescendantOf(GUI)
+    end
     local function track(obj)
-        if obj:IsA("TextLabel") or obj:IsA("TextButton") then labels[obj]=true end
+        local ok,external=pcall(externalLabel,obj)
+        if ok and external then labels[obj]=true end
     end
     if pg.DescendantAdded then
         connect(pg.DescendantAdded,track)
@@ -357,6 +356,10 @@ do
         end
         return obj==pg
     end
+    local function bannerText(obj)
+        local raw=obj.Text
+        if raw and raw:find("Building on",1,true) and visible(obj) then return raw end
+    end
     function repair.banner()
         if not pg.DescendantAdded then
             table.clear(labels)
@@ -364,8 +367,8 @@ do
         end
         local name,money
         for obj in pairs(labels) do
-            local raw=obj.Text
-            if not raw or not raw:find("Building on",1,true) or not visible(obj) then continue end
+            local ok,raw=pcall(bannerText,obj)
+            if not ok or not raw then continue end
             local t=raw:gsub("<[^>]*>",""):gsub("’","'"):gsub("%s+"," "):lower()
             if not t:match("^%s*building on ") then continue end
             local who=t:match("^%s*building on (.-)'s plot%f[%W]")
@@ -4097,6 +4100,10 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     local stopped
     local function active()
         if not alive or cancel or stopped then return false end
+        if GUI.Parent~=playerGui or GUI.Enabled==false then
+            stopped="Plot Studio controls unavailable. Reopen the menu before continuing."
+            return false
+        end
         if repair.guest then
             local ok,reason=repair.allowed(own)
             if not ok then stopped=reason or "Build target changed";return false end
@@ -4830,10 +4837,18 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     if baseline.plan.deferred then
         -- Always rebuild real dependencies before any placement. The scan
         -- below also refreshes ownership, locks, holds and late arrivals.
-        local last=os.clock()
+        local last,stage,displayWarning=os.clock(),nil,false
         local function tick(label,i)
             if i%1024==0 or os.clock()-last>=.012 then
-                status.Text=own.Name.." | "..label.." "..i.."/"..total
+                if label~=stage then
+                    stage=label
+                    log("Transfer | "..own.Name.." | "..label)
+                end
+                if not displayWarning and not repair.runNow(repair.renderStatus,
+                    own.Name.." | "..label.." "..i.."/"..total,COLORS.ink) then
+                    displayWarning=true
+                    log("Transfer progress label unavailable. Continuing plot checks.")
+                end
                 task.wait()
                 last=os.clock()
                 return active()
@@ -4847,6 +4862,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             inform(stopped or "STOPPED | No placements sent.",true)
             return
         end
+        log("Transfer | "..own.Name.." | Supports indexed. Rechecking destination.")
     end
     if onlyLevel==nil and next(baseline.empty) then
         -- Only retry an empty staging record on a newly confirmed run, after

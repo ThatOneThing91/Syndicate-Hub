@@ -1,4 +1,4 @@
-# Plot Studio 4.28
+# Plot Studio 4.29
 
 ## Resume a partially built plot
 
@@ -18,6 +18,8 @@ The banner can show a display name even when **Build For** lists a username. If 
 Guest placements use the game's active Build editor. Keep it open throughout the build. Plot Studio checks the editor's owner before sending orders and waits for the first saved piece to appear on the selected plot before continuing. If that piece stays unconfirmed or later orders stop appearing, check the allowance and use **Check Spots** before retrying. No session ID needs to be entered or shared.
 
 Guest previews skip move settings. At step 5, look for **Checking guest editor** and then **Preparing confirmation**. If the editor cannot confirm the owner, reopen Build on the intended plot and start a fresh preview.
+
+On an empty plot, the confirmed transfer indexes the saved decks and supports before sending the first order. **Copy Log** shows when indexing finishes. The progress label uses the player's normal UI and a failed label update does not interrupt indexing. Closing the Build menu, changing owners or losing the allowance still stops guest orders. Keep the game's existing target selected throughout the transfer.
 
 ## Stack selling squares
 

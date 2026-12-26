@@ -1,6 +1,7 @@
 -- The Build menu uses a display name while BUILD FOR lists account names.
 do
     mock.clear()
+    assert(GUI.Parent==player.PlayerGui,"The copier needs ordinary PlayerGui access")
     local owner=mock.new("Player","BuilderAccount",Players)
     owner.UserId,owner.DisplayName=111,"Grace"
     function Players:GetPlayerByUserId(id)
@@ -32,6 +33,16 @@ do
     attrs.OwnerUserId,attrs.OriginX=owner.UserId,300
     local target=mock.new("Model","Plot2",mine.Parent,attrs)
     local menu=mock.new("ScreenGui","Build",player.PlayerGui)
+    local forbidden=mock.new("TextLabel","Unreadable",player.PlayerGui)
+    setmetatable(forbidden,{__index=function(obj,k)
+        if k=="Text" then error("The current thread cannot access 'Instance' (lacking capability Plugin)") end
+        return Instance.__index(obj,k)
+    end})
+    local ownLabel=mock.new("TextLabel","CopierStatus",GUI)
+    ownLabel.Text="Building on Wrong's plot · $250,000 left"
+    local targetEvent=mock.new("RemoteFunction","SetBuildTarget",mock.events)
+    local reselections=0
+    function targetEvent:InvokeServer() reselections+=1 end
     local banner=mock.new("TextLabel","Target",menu)
     banner.Text="Building on Grace's plot · $250,000 left"
     menu.Enabled=false
@@ -264,8 +275,40 @@ do
     assert(suspended and coroutine.status(suspended)=="dead" and not checking)
     assert(#items.calls==0 and pasteButton.Text=="CONFIRM REPAIR")
     assert(armed and #current.parts==2125,status.Text)
+    -- A failed indexing paint must not cancel support checks, suppress
+    -- the first order, or trigger a new server target selection.
+    local denied=0
+    status=setmetatable({},{__index=realStatus,__newindex=function(_,key,value)
+        if key=="Text" and value:find("Indexing decks",1,true) then
+            denied+=1
+            error("The current thread cannot access 'Instance' (lacking capability Plugin)")
+        end
+        realStatus[key]=value
+    end})
     tap()
+    status=realStatus
+    assert(denied==1 and reselections==0)
+    assert(table.concat(logs,"\n"):find("Supports indexed",1,true))
     assert(#items.calls==1 and items.calls[1][8]==0 and status.Text:find("unconfirmed"),status.Text)
+    -- Loss of real controls, allowance or the owner during indexing must
+    -- still prevent any order, even when cosmetic updates are optional.
+    for _,lost in ipairs({"menu","owner","allowance","controls"}) do
+        table.clear(items.calls)
+        tap()
+        assert(armed)
+        mock.onWait=function()
+            if not status.Text:find("Indexing decks",1,true) then return end
+            mock.onWait=nil
+            if lost=="menu" then menu.Enabled=false
+            elseif lost=="owner" then activeOwner=player
+            elseif lost=="allowance" then banner.Text="Building on Grace's plot · $0 left"
+            else GUI.Enabled=false end
+        end
+        tap()
+        assert(not mock.onWait and not busy and not armed and #items.calls==0 and reselections==0,lost)
+        menu.Enabled,GUI.Enabled,activeOwner=true,true,owner
+        banner.Text="Building on Grace's plot · $250,000 left"
+    end
     -- If orders dry up later, pause after a bounded batch as well.
     table.clear(items.calls)
     silent=false
