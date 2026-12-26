@@ -1,11 +1,11 @@
-# Plot Studio 4.31
+# Plot Studio 4.32
 
 ## Resume a partially built plot
 
 Select the existing save and use **Check Spots**. Review the destination and the number of matches before confirming **Paste / Repair**. You can keep the same save.
 
 - Stacked Modern and Wooden Large Floor Podiums use their saved heights, starting with the lowest missing layer. A blocked or unconfirmed layer holds the rest of that column.
-- Basic Cylinders use the saved rotation between the model and its child part to determine which dimension is the length. If that rotation is unavailable, the saved dimensions stay in their original order.
+- Basic Cylinders use the saved rotation between the model and its child part to determine which dimension is the length. Plot Studio measures a single cylinder directly even if the model also contains metadata. **Copy Log** shows the saved, requested and actual dimensions for size mismatches. A genuine size mismatch stays unresolved.
 - On your own plot, the confirmation can offer chair and table corrections alongside missing placements. Placements may cost in-game currency. Only uniquely identified furniture shown in the preview is eligible for this trial, which stops at the first unverified move.
 - **Check Spots** can identify an outdoor object that landed several studs above or below its target. Moving outdoor objects still requires a verified move report. An unanswered order cannot establish whether the game rejected an item because of availability, cost or placement rules.
 
@@ -25,16 +25,20 @@ On an empty plot, the confirmed transfer indexes the saved decks and supports be
 
 ### Move selling squares the owner placed
 
-Guest repairs leave Modern and Wooden Large Floor Podium purchases to the owner. Other pieces can build while podiums are missing. The copier works through the loose shapes on all accessible floors before it tries the remaining loose props.
+Guest repairs leave Modern and Wooden Large Floor Podium purchases to the owner. Use **Move Podiums** for an independent run with no purchases. You can also include podium moves in a regular repair.
 
-1. Ask the owner to place the needed podiums in open spots on the saved floor, away from the target stack. Use the saved type and leave each piece ungrouped. One is enough for a test.
-2. Select the owner under **Build For** and open the game's **Build** menu. Tap **Move Podiums Off** to switch it on, then tap **Paste / Repair**.
-3. Check the purple highlights. An existing spare of the same type can look identical to a new one. Confirm only if every highlighted podium is intended to move. **Copy Log** lists the starting and saved positions. If the owner changes anything, preview again.
-4. Tap **Confirm + Move** within 30 seconds. This also confirms the rest of the repair, which can cost in-game currency. **Stop** cancels the preview.
+1. Check existing podiums before adding any. The owner can place loose spares in open spots on the saved floor, away from the target stack. Use the saved type and leave each piece ungrouped. One is enough for a test.
+2. Select the save and owner under **Build For** and open the game's **Build** menu. Tap **Move Podiums**.
+3. Check the purple highlights. An existing spare of the same type can look identical to a new one. Confirm only if every highlighted podium is intended to move. **Copy Log** lists the starting and saved positions.
+4. Tap the same button, now labeled **Confirm** with a count, within 30 seconds. **Stop** cancels the preview. Changes to a selected source or target require a fresh preview.
 
-Plot Studio checks each move against the saved height and rotation and verifies the same unique item on the selected plot before moving the next one. Stacks fill from the bottom up. An unconfirmed move pauses further podium moves while the rest of the build can continue. If the game closes Build or changes the target, the transfer stops.
+Stacks fill from the bottom up, up to 30 moves per confirmation. The saved positions of a grouped stack can be used with separate, ungrouped podiums. Plot Studio checks the same unique item at the saved height and rotation before moving the next one. An unconfirmed move pauses further moves. If the game closes Build or changes the target, the transfer stops. A disappearing vehicle cannot interrupt a podium-only run.
 
-Already matched items stay in place. If there are more matching spares than missing positions for a type and floor, the copier leaves those spares alone. A preview can include up to 24 moves. Preview again to use additional podiums placed later. Selecting another owner resets the toggle.
+Already matched items stay in place. If there are more matching spares than missing positions for a type and floor, **Move Podiums** shows a proposed subset. **Paste / Repair** skips that group. Preview again to use additional podiums placed later.
+
+### Finish a guest build
+
+**Paste / Repair** automatically previews eligible podium moves in purple and aligned chair or outdoor height corrections in amber. Review both colors before confirming. The repair can spend the owner's in-game allowance on other missing pieces. It handles loose shapes on accessible floors before loose props. The nine known vehicle entries in this build are left for the owner and remain unresolved until placed correctly. **Check Spots** reports remaining differences.
 
 ## Stack selling squares
 

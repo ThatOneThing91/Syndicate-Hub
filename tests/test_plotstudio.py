@@ -32,6 +32,14 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guest_podium431.luau")
         self.assertIn("Guest podium tests passed", log)
 
+    def test_guest_two_stacks(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guest432.luau")
+        self.assertIn("Guest two-stack checks passed", log)
+
+    def test_cylinder_geometry(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_cylinder432.luau")
+        self.assertIn("Cylinder geometry checks passed", log)
+
     def test_save17_repairs(self):
         for case, expected in [
             ("modern", "Modern podium checks passed"),

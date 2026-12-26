@@ -42,7 +42,7 @@ do
             break
         end
     end
-    assert(repair.guest and repair.guest.plot==plot and not repair.guest.usePodiums,status.Text)
+    assert(repair.guest and repair.guest.plot==plot and repair.stackButton.Text=="MOVE PODIUMS",status.Text)
 
     local function podium(id,cf)
         return {kind="Item",category="Shelves",id=id,name=repair.podiumNames[id],
@@ -115,10 +115,10 @@ do
         staged[guid]=supply("124",guid,CFrame.new((i%7)*12-36,.5,math.floor(i/7)*18-30))
     end
     tap()
-    if armed then tap() end
-    assert(#move.calls==0 and #items.calls==1,"Staged podiums require opt-in")
+    assert(armed and #move.calls==0 and #items.calls==1,"Staged podiums require confirmation")
     repair.stackButton.Activated.Fire()
-    assert(repair.guest.usePodiums and not armed)
+    assert(armed and armed.podiumOnly and #move.calls==0,"Switching modes needs a new confirmation")
+    disarm()
     -- A surplus of identical, unclaimed podiums cannot identify which
     -- items the owner wishes to keep.
     local extra=supply("124","spare",CFrame.new(36,.5,6))
