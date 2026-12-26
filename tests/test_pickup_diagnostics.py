@@ -121,6 +121,18 @@ assert(#f.notices==0 and #f.printed==0 and #f.copied==0 and f.scans[f.garage]==1
 local _,count=report:gsub('\nPrompt=','\nPrompt=');assert(count==8 and report:find('prompts=12',1,true))
 assert(not report:find('CollectPrompt9',1,true),'prompt details exceeded the limit')
 print('PASS scoped snapshot reports auction, effective UI, exact Admin box and bounded prompts without mutating helpers or private fields')
+local active=fixture()
+active.hub.ActiveAuctionAreaOpen=true
+local bid={serial=7,garage=active.garage,latestAmount=400,leaderSource='unknown'}
+active.hub.AuctionBidContext=bid
+assert(active.hub.GetPickupDiagnostics():find('Bid leader=unknown | source=unknown | amount=400 | last pause amount=none',1,true))
+bid.leader={Name='PRIVATE-BIDDER'};bid.leaderSource='username';bid.pauseAmount=350
+local rival=active.hub.GetPickupDiagnostics()
+assert(rival:find('Bid leader=other | source=username | amount=400 | last pause amount=350',1,true))
+assert(not rival:find('PRIVATE',1,true))
+bid.serial=6
+assert(not active.hub.GetPickupDiagnostics():find('Bid leader=',1,true))
+print('PASS bidder diagnostics report only the active auction and omit player names')
 local nested=fixture({nested=true})
 local n=nested.hub.GetPickupDiagnostics()
 assert(n:find('Floorspace direct=none nested=Workspace._Debris.Garages.Admin Storage Unit 1.Contents.Floorspace',1,true))

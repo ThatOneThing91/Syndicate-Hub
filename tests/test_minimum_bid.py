@@ -577,7 +577,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
     mode..' zone stalled or duplicated the ordinary bid/pause receipt: '..first)
    ordinary(f.bidRecords[1],mode..' zone')
    assert(f.bidRecords[1].at>=.5 and f.bidRecords[1].at<.55,'wrong missing-zone grace')
-   assert(f.hub.GetRecentAuctionBid()==nil,'completed ordinary pause kept a reusable receipt')
+   assert(f.hub.GetPendingAuctionBid()==nil,'completed ordinary pause kept a reusable receipt')
    f.stop()
   end
  end
@@ -699,14 +699,13 @@ do
  end
  for _,kind in ipairs({'instance','name','id','idString','username'}) do
   local f=start()
-  f.advance(.075)
-  assert(not f.button.Active and f.counts.bids==1 and f.counts.pauses==1,
-   'disabled BID stalled the pause until a late acknowledgement')
-  f.advance(.7)
+  f.advance(.8)
+  assert(not f.button.Active and f.counts.bids==1 and f.counts.pauses==0,
+   'disabled BID or timeout authorized a pause without confirmation')
   local winner=({instance=f.player,name=f.player.Name,id=f.player.UserId,idString=tostring(f.player.UserId),
    username='@'..f.player.Name:lower()})[kind]
   f.update(110,'Bidding',winner,120,f.garage);f.advance(.15)
-  assert(f.counts.pauses==1,'late winning update duplicated the pause: '..kind)
+  assert(f.counts.pauses==1,'late winning update failed to authorize exactly one pause: '..kind)
   f.button.Active=true
   f.update(110,'Bidding',winner,120,f.garage);f.advance(.65)
   assert(f.counts.pauses==1 and f.counts.bids==1,'repeated a bid or pause while leading')
@@ -718,10 +717,10 @@ do
   local f=start({opening=100})
   f.update(110,'Bidding',nil,120,f.garage)
   f.advance(.08)
-  assert(f.counts.bids==1 and f.counts.pauses==1,'missing bidder identity stalled the pause')
+  assert(f.counts.bids==1 and f.counts.pauses==0,'amount alone authorized a pause')
   f.advance(3)
-  assert(f.counts.bids==1 and f.counts.pauses==1 and not f.hub.AuctionCompletion,
-   'an unanswered bid repeated or counted as a win')
+  assert(f.counts.bids==1 and f.counts.pauses==0 and not f.hub.AuctionCompletion,
+   'an unanswered bid repeated, paused or counted as a win')
   f.update(110,'Bidding',f.player,120,f.garage)
   f.advance(.5)
   assert(f.counts.bids==1 and f.counts.pauses==1,'late same-price resolution duplicated an action')
@@ -732,7 +731,8 @@ do
  do
   local f=start({opening=100})
   f.container.children={}
-  f.advance(.08)
+  f.update(110,f.player.Name,nil,120,f.garage)
+  f.advance(.1)
   assert(f.counts.pauses==1,'BID removal after the bid stranded its pause')
   local replacement=object('TextButton','BidButton')
   replacement.Parent=f.container
@@ -749,6 +749,7 @@ do
    attempts+=1
    if attempts==1 then error('simulated pause transport failure') end
   end})
+  f.update(110,'Bidding',f.player,120,f.garage)
   f.advance(.4)
   assert(attempts==1 and f.counts.bids==1 and f.counts.pauses==0,'failed pause retried too early')
   f.advance(1.5)
@@ -759,6 +760,7 @@ do
 
  do
   local f=start({opening=100})
+  f.update(110,'Bidding',f.player,120,f.garage)
   f.advance(.1)
   assert(f.counts.bids==1 and f.counts.pauses==1)
   f.update(120,'Bidding',f.otherPlayer,130,f.garage)
@@ -766,10 +768,12 @@ do
   assert(f.counts.bids==2 and f.counts.pauses==1,'outbid did not get a fresh window')
   f.update(120,'Bidding',f.otherPlayer,130,f.garage)
   f.advance(1.5)
-  assert(f.counts.bids==2 and f.counts.pauses==2,'an unchanged rival update repeated a bid or stopped the pause')
+  assert(f.counts.bids==2 and f.counts.pauses==1,'an unchanged rival update repeated a bid or paused on the rival')
+  f.update(130,'Bidding',f.player,140,f.garage);f.advance(.2)
+  assert(f.counts.bids==2 and f.counts.pauses==2,'the new leader acknowledgement failed to pause')
   f.stop()
  end
- print('PASS a confirmed outbid after silent pause rearms exactly once, including duplicate rival reports')
+ print('PASS a confirmed outbid after a pause rearms exactly once, including duplicate rival reports')
 
  do
   local f=start()
@@ -801,9 +805,9 @@ do
   f.update(110,'Bidding',f.otherPlayer,120,f.garage)
   f.update(120,'Bidding',nil,130,f.garage)
   f.advance(1.2)
-  assert(f.counts.bids==1 and f.counts.pauses==1,'late identity at the old price triggered a rebid')
+  assert(f.counts.bids==1 and f.counts.pauses==0,'late identity at the old price triggered a rebid')
   f.update(120,'Bidding',f.otherPlayer,130,f.garage);f.advance(.2)
-  assert(f.counts.bids==2 and f.counts.pauses==2,'fresh rival at a higher price failed to rearm')
+  assert(f.counts.bids==2 and f.counts.pauses==0,'fresh rival at a higher price failed to rearm')
   f.stop()
  end
  print('PASS resolving the previous price is not a new outbid')
@@ -812,12 +816,12 @@ do
   local f=fixture({opening=100,enabled=false,farming=false})
   f.hub.ActiveAuctionAreaGarage=nil
   f.bid();f.pause();f.advance(.14)
-  assert(f.counts.bids==1 and f.counts.pauses==1,'manual auction without garage metadata stalled')
+  assert(f.counts.bids==1 and f.counts.pauses==0,'manual auction paused without proof of the leader')
   f.advance(1.5)
-  assert(f.counts.bids==1 and f.counts.pauses==1,'manual auction repeated the submission')
+  assert(f.counts.bids==1 and f.counts.pauses==0,'manual auction repeated the submission or paused')
   f.stop()
  end
- print('PASS manual auction with only the bidding panel still sends one bid and one pause')
+ print('PASS a manual auction panel alone cannot prove a win or trigger repeated bidding')
 
  for _,feed in ipairs({'unconfirmed','noEvent','starting','unresolved','unknownName','otherGarage'}) do
   local f=start({opening=100,deactivateAfterBid=true,noBidUpdate=feed=='noEvent',enabled=feed~='noEvent'})
@@ -828,11 +832,71 @@ do
   elseif feed=='otherGarage' then f.update(110,'Bidding',f.player,120,object('Model','Unrelated')) end
   f.advance(.015)
   assert(f.counts.pauses==0,'unrelated update prematurely triggered pause: '..feed)
-  f.advance(.07)
-  assert(f.counts.pauses==1 and f.counts.bids==1 and not f.hub.AuctionCompletion,'missing fallback: '..feed)
+  f.advance(2)
+  assert(f.counts.pauses==0 and f.counts.bids==1 and not f.hub.AuctionCompletion,'unconfirmed pause: '..feed)
   f.stop()
  end
- print('PASS no usable bidder update still pauses after the short guard without declaring a win')
+ print('PASS no bidder confirmation means no pause, no win and no duplicate bid')
+
+ for _,identity in ipairs({'name','handle','player','id'}) do
+  for _,scope in ipairs({'explicit','omitted','false'}) do
+   local f=start({opening=100})
+   local g
+   if scope=='explicit' then g=f.garage elseif scope=='false' then g=false end
+   local function report(amount,player)
+    local name=identity=='name' and player.Name or identity=='handle' and '@'..player.Name or 'Bidding'
+    local instance=identity=='player' and player or identity=='id' and player.UserId or nil
+    f.update(amount,name,instance,amount+10,g)
+   end
+   report(110,f.player)
+   f.advance(.04)
+   assert(f.counts.pauses==0,'did not recheck brief lead')
+   report(120,f.otherPlayer)
+   f.advance(.03)
+   report(110,f.player)
+   f.advance(.6)
+   assert(f.counts.pauses==0 and f.counts.bids==2,'late rival paused or lost rebid: '..identity..' '..scope)
+   report(130,f.player)
+   f.advance(.02)
+   assert(f.counts.pauses==0,'instant pause on delayed acknowledgement')
+   report(130,f.player);f.advance(.1)
+   assert(f.counts.pauses==1 and f.counts.bids==2,'recovered lead did not pause: '..identity..' '..scope)
+   report(140,f.otherPlayer);f.advance(.5)
+   assert(f.counts.pauses==1 and f.counts.bids==3,'post-pause rival failed to rearm: '..identity..' '..scope)
+   f.stop()
+  end
+ end
+ print('PASS delayed rivals cancel a brief lead for username, handle, player and ID with or without garage metadata')
+
+ for _,bad in ipairs({'prefix','not a player','wrong player','starting','different garage','new price'}) do
+  local f=start()
+  if bad=='prefix' then f.update(110,f.player.Name..'2',nil,120,f.garage)
+  elseif bad=='not a player' then f.update(110,'Bidding',object('Folder',f.player.Name),120,f.garage)
+  elseif bad=='wrong player' then f.update(110,f.player.Name,f.otherPlayer,120,f.garage)
+  elseif bad=='starting' then f.update(110,'Starting',f.player,120,f.garage)
+  elseif bad=='different garage' then f.update(110,f.player.Name,nil,120,object('Model','Wrong garage'))
+  elseif bad=='new price' then
+   f.update(110,f.player.Name,nil,120,f.garage)
+   f.advance(.04)
+   f.update(120,'Bidding',nil,130,f.garage)
+  end
+  f.advance(1)
+  assert(f.counts.pauses==0 and f.counts.bids==1,'invalid identity authorized a pause: '..bad)
+  f.stop()
+ end
+ print('PASS partial names, contradictory fields and an unclaimed higher price provide no pause authority')
+
+ do
+  local f=start({opening=100})
+  f.advance(.25)
+  f.update(110,f.otherPlayer.Name,nil,120,f.garage)
+  f.advance(.8)
+  assert(f.counts.bids==2 and f.counts.pauses==0,'paused while another player was leading')
+  f.update(120,'Bidding',f.player,130,f.garage);f.advance(.15)
+  assert(f.counts.bids==2 and f.counts.pauses==1,'confirmed fresh bid should authorize pause')
+  f.stop()
+ end
+ print('PASS the old 80ms timeout cannot pause ahead of a late rival')
 
  for _,invalid in ipairs({'rival','stale','tied','newSerial','newRun','stopped','minimum','closed'}) do
   local f=start()
@@ -861,7 +925,9 @@ do
   f.update(110,'Bidding',nil,120,f.garage);f.advance(.004)
   assert(f.counts.pauses==0)
   f.update(110,'Bidding',f.player,120,f.garage);f.advance(.02)
-  assert(f.counts.pauses==1,'same-price winner resolution should pause before the timer')
+  assert(f.counts.pauses==0,'same-price winner resolution bypassed the settling window')
+  f.advance(.1)
+  assert(f.counts.pauses==1,'delayed resolution never paused')
   f.stop()
  end
  for _,kind in ipairs({'unknown','rival'}) do
