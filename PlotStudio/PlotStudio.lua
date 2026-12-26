@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.29 | Storage Hunters
+  PLOT COPIER V4.30 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local player=Players.LocalPlayer
 if not player then return end
 local playerGui=player:WaitForChild("PlayerGui")
-local VERSION="4.29"
+local VERSION="4.30"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -95,13 +95,13 @@ local COLORS={
 }
 -- The editor and placement tasks must be able to update these controls
 -- with ordinary player permissions, including after yielding a frame.
-local GUI=make("ScreenGui",{Name=GUI_NAME,ResetOnSpawn=false,
+local GUI=make("ScreenGui",{Name=GUI_NAME,ResetOnSpawn=false,Enabled=true,
     ZIndexBehavior=Enum.ZIndexBehavior.Sibling,DisplayOrder=10030,
     IgnoreGuiInset=true},playerGui)
 local viewport=workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1000,700)
 local W=math.min(660,math.max(340,viewport.X-26))
 local H=math.min(555,math.max(425,viewport.Y-34))
-local win=round(make("Frame",{Name="Window",Size=UDim2.fromOffset(W,H),
+local win=round(make("Frame",{Name="Window",Visible=true,Size=UDim2.fromOffset(W,H),
     Position=UDim2.new(.5,-W/2,.5,-H/2),BackgroundColor3=COLORS.bg,
     BorderSizePixel=0,ClipsDescendants=true},GUI),12)
 stroke(win)
@@ -5817,6 +5817,34 @@ deleteButton=action(3,1,"DELETE BASE",deleteSelected)
 deleteButton.TextColor3=COLORS.red
 pasteButton=btn(win,"PASTE / REPAIR",14,buttonY+37,bw,35,
     function() requestPaste(nil) end,true)
+-- Build may hide other player screens in one pass. Restore only our own
+-- controls afterwards. The current preview still requires a second tap.
+do
+    local queued,lastRestore=false,-math.huge
+    function repair.restoreControls()
+        if not alive or GUI.Parent~=playerGui then return end
+        if GUI.Enabled and win.Visible==(not minimized) and bubble.Visible==minimized
+            and pasteButton.Visible~=false then return end
+        lastRestore=os.clock()
+        GUI.Enabled=true
+        win.Visible=not minimized
+        bubble.Visible=minimized
+        pasteButton.Visible=true
+    end
+    local function queueRestore()
+        if not alive or queued or os.clock()-lastRestore<.1 then return end
+        queued=true
+        task.defer(function()
+            queued=false
+            repair.restoreControls()
+        end)
+    end
+    connect(GUI:GetPropertyChangedSignal("Enabled"),queueRestore)
+    for _,control in ipairs({win,bubble,pasteButton}) do
+        connect(control:GetPropertyChangedSignal("Visible"),queueRestore)
+    end
+    queueRestore()
+end
 roofButton=btn(win,"TEST ROOF",14+bw+9,buttonY+37,bw,35,
     function() if repair.focus then repair.nextSpot() else requestPaste("roof") end end,true)
 if W<460 then pasteButton.TextSize=10;roofButton.TextSize=10 end
@@ -5868,6 +5896,9 @@ task.spawn(function()
             detail.Text="No save was removed."
             inform("Delete confirmation expired.")
         end
+        -- Recover a second hide during the same transition without an
+        -- unbounded loop of property-change callbacks.
+        if alive then repair.restoreControls() end
         if alive and win.Visible then
             local ok,err=pcall(function() updatePlotRows(false) end)
             if not ok then log("Plot list refresh failed: "..tostring(err)) end

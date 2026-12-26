@@ -1,4 +1,4 @@
-# Plot Studio 4.29
+# Plot Studio 4.30
 
 ## Resume a partially built plot
 
@@ -12,6 +12,8 @@ Select the existing save and use **Check Spots**. Review the destination and the
 ## Build on a friend's plot
 
 Select a saved base and choose the owner's username under **Build For**. On their plot, open the game's **Build** menu. Keep it open and check that the banner shows the intended owner and a positive allowance. Tap **Paste / Repair** to preview, then check the destination and tap again to confirm.
+
+If Build hides the copier, the window returns with the same selection and preview. If you minimized it, tap the purple diamond to reopen it. Restoring the window never confirms a purchase. You still need to tap **Confirm Repair** yourself.
 
 The banner can show a display name even when **Build For** lists a username. If a name matches multiple players, Plot Studio stops before placing anything. An explicit @handle must match the owner's username. If the target changes, reopen Build on the intended plot and preview again.
 

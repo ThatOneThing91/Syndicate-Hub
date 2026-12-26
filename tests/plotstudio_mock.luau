@@ -120,6 +120,12 @@ function mock.new(class,name,parent,attrs)
     return obj
 end
 function Instance.new(class) return mock.new(class) end
+function Instance:GetPropertyChangedSignal(key)
+    local signals=rawget(self,"propertySignals") or {}
+    rawset(self,"propertySignals",signals)
+    signals[key]=signals[key] or signal()
+    return signals[key]
+end
 function Instance:IsA(class)
     return self.ClassName==class or (class=="BasePart" and self.ClassName=="Part")
 end
@@ -246,6 +252,7 @@ local function isfile(path) return mock.files[path]~=nil end
 local function delfile(path) mock.files[path]=nil end
 local os=setmetatable({clock=function() return mock.time end},{__index=os})
 local task={startup=true}
+function task.defer(fn,...) return fn(...) end
 function task.spawn(fn,...)
     if task.startup then task.startup=false;return end
     return fn(...)

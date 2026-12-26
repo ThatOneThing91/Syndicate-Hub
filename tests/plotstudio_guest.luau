@@ -74,6 +74,16 @@ do
     tap()
     assert(not armed and #order.calls==0)
     menu.Enabled=true
+    -- Opening Build disables other screens. Restore our own controls only.
+    local function hide(control,key)
+        control[key]=false
+        control:GetPropertyChangedSignal(key).Fire()
+    end
+    local unrelated=mock.new("ScreenGui","Inventory",player.PlayerGui)
+    unrelated.Enabled=false
+    hide(GUI,"Enabled")
+    assert(GUI.Enabled and win.Visible and not bubble.Visible)
+    assert(menu.Enabled and not unrelated.Enabled and not armed and #order.calls==0)
     -- An owner lookup which suspends must not leave a preview alive or
     -- release an order when the obsolete callback eventually returns.
     do
@@ -174,6 +184,32 @@ do
     activeOwner=owner
     tap()
     assert(armed and #order.calls==0,status.Text)
+    do
+        local saved,oldDefer=armed,task.defer
+        local queue={}
+        task.defer=function(fn) table.insert(queue,fn) end
+        task.wait(.2)
+        hide(GUI,"Enabled")
+        hide(win,"Visible")
+        hide(pasteButton,"Visible")
+        assert(#queue==1)
+        table.remove(queue)()
+        assert(GUI.Enabled and win.Visible and pasteButton.Visible)
+        assert(pasteButton.Text=="CONFIRM REPAIR" and armed==saved)
+        assert(#order.calls==0 and #walls.calls==0 and reselections==0)
+        for _,b in ipairs(top:GetChildren()) do
+            if b.Text=="—" then b.Activated.Fire() end
+        end
+        assert(minimized and not win.Visible and bubble.Visible)
+        task.wait(.2)
+        hide(GUI,"Enabled")
+        hide(bubble,"Visible")
+        table.remove(queue)()
+        assert(GUI.Enabled and bubble.Visible and not win.Visible)
+        bubble.Activated.Fire()
+        assert(win.Visible and not bubble.Visible and armed==saved and #order.calls==0)
+        task.defer=oldDefer
+    end
     tap()
     assert(#order.calls==1 and not busy and not armed,status.Text)
     local floor=order.calls[1]
@@ -328,5 +364,12 @@ do
     assert(not repair.destination(),"Guest banner must block own-plot orders")
     menu.Enabled=false
     assert(repair.destination()==mine)
+    task.wait(.2)
+    local queued
+    task.defer=function(fn) queued=fn end
+    hide(GUI,"Enabled")
+    shutdown()
+    queued()
+    assert(not GUI.Parent and not GUI.Enabled,"Close must win over a pending restore")
     print("Plot Studio guest checks passed")
 end
