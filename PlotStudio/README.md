@@ -1,4 +1,4 @@
-# Plot Studio 4.38
+# Plot Studio 4.39
 
 ## Resume a partially built plot
 
@@ -58,11 +58,15 @@ If a previous repair verified pieces that now appear missing, the regular guest 
 
 **Paste / Repair** automatically previews eligible podium moves in purple and aligned chair or outdoor height corrections in amber. Review both colors before confirming. The repair can spend the owner's in-game allowance on other missing pieces. It handles loose shapes on accessible floors before loose props. **Check Spots** reports remaining differences.
 
-Guest repairs hold missing outdoor pieces, including elevators, after three unsuccessful placement attempts. If the owner places one later, the next preview checks it against the save. A fresh preview prioritizes other eligible corrections over previously unsuccessful ones. **Copy Log** identifies targets whose nearest grid point falls outside the 0.10-stud tolerance.
+Each guest confirmation allows one order per missing outdoor spot. A successful placement elsewhere cannot trigger another order for that spot on pass two. After three recorded attempts, guest repairs hold a missing outdoor piece for review. If the owner places one later, the next preview checks it against the save. **Copy Log** shows the owner, plot slot and attempt count. The same owner on a different slot has a separate progress file, so check for existing pieces before confirming.
 
-Saved chair and palm positions can come from a group. The guest repair can move an individually identified loose copy on the correct floor. Items grouped on the destination plot stay in place. For chair 72, a missing floor tag is accepted only when the saved spot is on F1 and the upright, aligned chair rests near the plot base. A generic Furniture entry must have the same specific chair name as the saved item. **Copy Log** lists reasons for holding height corrections.
+If an outdoor item stays at its starting position after two separately confirmed moves, Plot Studio sets that move aside while other work continues. A change to the source item, position or planned move can make it eligible again. To retry an unchanged move after correcting a problem in Build, reselect the owner under **Build For**. This clears the move hold while preserving the order history.
 
-When a Bottle Palm Tree is already on the grid and its saved horizontal coordinates fall between steps, **Keep palm X/Z** offers a height-only move. The preview logs the remaining horizontal distance. A palm farther than 0.10 studs from the saved position stays unresolved after a successful height change. Two possible palms at a single target stay untouched. A distant palm with a confirmed different floor no longer blocks a retry on the target floor.
+Saved chair, palm and elevator positions can come from a group. The guest repair can move an individually identified loose copy on the correct floor. Items grouped on the destination plot stay in place. For chair 72, a missing floor tag is accepted only when the saved spot is on F1 and the upright, aligned chair rests near the plot base. A generic Furniture entry must have the same specific chair name as the saved item. **Copy Log** lists reasons for holding height corrections.
+
+When a Bottle Palm Tree is already on the grid and its saved horizontal coordinates fall between steps, **Keep palm X/Z** offers a height-only move. Elevators use a finer editor grid when available. If no step can reach the 0.10-stud tolerance, the preview can offer a height-only move at the current grid point. **Copy Log** shows the expected horizontal difference. Anything still more than 0.10 studs from the saved position stays unresolved.
+
+If several palms could match a spot, use **Check Spots** and **Next Spot**. **Copy Log** lists the floor, plot coordinates and rotation for up to six candidates. Plot Studio leaves all candidates in place. A distant palm on a confirmed different floor does not block a retry on the target floor.
 
 For guest builds with up to 64 outstanding spots and no unresolved roof or extra temporary copies, tap **Check Spots** and then **Next Spot** to cycle through remaining chair and outdoor targets, including vehicles. Cyan marks the target. Red identifies a uniquely matched displaced item when available. The guide makes no moves or purchases. **Copy Log** separates unresolved podiums, vehicles, chairs, other outdoor items and the remaining pieces.
 

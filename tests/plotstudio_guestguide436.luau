@@ -79,6 +79,10 @@ do
     end
     cycle(31,"off",chair)
     cycle(32,"ambiguous")
+    assert(detail.Text:find("2 possible palms",1,true),detail.Text)
+    local notes=table.concat(logs,"\n")
+    assert(notes:find("Palm #32 candidate 1/2 | F1",1,true) and
+        notes:find("Palm #32 candidate 2/2 | F1",1,true),"Missing palm candidates in the guide")
     cycle(33,"blocked")
     cycle(34,"missing")
     assert(status.Text:find("Owner vehicle",1,true))

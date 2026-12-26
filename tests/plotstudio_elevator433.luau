@@ -15,13 +15,14 @@ do
     banner.Text="Building on Owner's plot · $1,000 left"
     local editor=mock.new("ModuleScript","BuildState",RS.Modules)
     local originalRequire=require
+    local gridSteps={1,.5,.25}
     require=function(module)
         if module==editor then
             return {isOpen=true,GetBuildOwner=function() return owner end,
                 FireBuildEvent=function(event,...) event:FireServer(...) end}
         end
         if module==RS.Modules.PlotConfig then
-            return {StoreyHeight=15,IsStoreyUnlocked=function(p) return p==owner end}
+            return {StoreyHeight=15,GridSteps=gridSteps,IsStoreyUnlocked=function(p) return p==owner end}
         end
         return originalRequire(module)
     end
@@ -81,5 +82,48 @@ do
     repair.guest=nil
     assert(not repair.holdGuestOutdoor(elevator,{kind="missing",attempts=3}))
     assert(not repair.holdGuestOutdoor(palm,{kind="missing",attempts=3}))
+
+    -- Save 17, spot #1986. A captured group can have a loose copy on F2.
+    -- Changing the saved elevation by .25 alone leaves .121 horizontal error.
+    local target=CFrame.new(56.7020263671875,24.3751220703125,56.63893127441406)
+    local source=CFrame.new(56.75,24.1251220703125,56.750030517578125)
+    local saved=table.clone(elevator)
+    saved.grouped,saved.cf=true,packCf(target)
+    current={name="17",created=111,format="plotcopier-1",parts={saved}}
+    model:PivotTo(origin*source)
+    repair.guest={owner=owner,plot=plot}
+    local issue=checkSpots().issues[1]
+    assert(issue and issue.kind=="off" and canMove(saved,issue,nil),"Loose elevator was held")
+    assert(not canMove(saved,issue,{}),"Owner move rules changed")
+    model:SetAttribute("GroupId","locked")
+    tap()
+    assert(not armed and #move.calls==1,"Live group must be held")
+    model:SetAttribute("GroupId",nil)
+    tap()
+    local job=armed and armed.guestJobs[1]
+    assert(job and job.heightOnly and job.step==.25 and math.abs(job.residual-.121)<.001,status.Text)
+    assert(detail.Text:find("Keep X/Z",1,true) and
+        table.concat(logs,"\n"):find("Elevator #1 height only",1,true),detail.Text)
+    tap()
+    local after=checkSpots()
+    assert(#move.calls==2 and #place.calls==3 and after.count==0 and after.issues[1].kind=="off",status.Text)
+    local actual=origin:ToObjectSpace(model:GetPivot())
+    assert(math.abs(actual.Y-target.Y)<.001 and math.abs(actual.X-source.X)<.001 and
+        math.abs(actual.Z-source.Z)<.001 and math.abs(after.issues[1].distance-.121)<.001)
+    tap()
+    assert(not armed and #move.calls==2,"No repeat after height is already correct")
+
+    -- A finer editor grid can bring all three axes within tolerance.
+    -- Do not silently substitute a different move after the preview.
+    model:PivotTo(origin*source)
+    tap()
+    assert(armed and armed.guestJobs[1].heightOnly,status.Text)
+    table.insert(gridSteps,.125)
+    tap()
+    job=armed and armed.guestJobs[1]
+    assert(job and not job.heightOnly and job.step==.125 and #move.calls==2,status.Text)
+    tap()
+    assert(#move.calls==3 and move.calls[3][4]==.125 and #place.calls==3 and checkSpots().count==1,status.Text)
+    assert(saved.grouped and unpackCf(saved.cf).X==target.X,"Save changed during correction")
     print("Guest elevator checks passed")
 end
