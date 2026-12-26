@@ -1,4 +1,4 @@
-# Plot Studio 4.26
+# Plot Studio 4.27
 
 ## Build on a friend's plot
 
@@ -7,6 +7,8 @@ Select a saved base and choose the owner's username under **Build For**. On thei
 The banner can show a display name even when **Build For** lists a username. If a name matches multiple players, Plot Studio stops before placing anything. An explicit @handle must match the owner's username. If the target changes, reopen Build on the intended plot and preview again.
 
 Guest placements use the game's active Build editor. Keep it open throughout the build. Plot Studio checks the editor's owner before sending orders and waits for the first saved piece to appear on the selected plot before continuing. If that piece stays unconfirmed or later orders stop appearing, check the allowance and use **Check Spots** before retrying. No session ID needs to be entered or shared.
+
+Guest previews skip move settings. At step 5, look for **Checking guest editor** and then **Preparing confirmation**. If the editor cannot confirm the owner, reopen Build on the intended plot and start a fresh preview.
 
 ## Stack selling squares
 

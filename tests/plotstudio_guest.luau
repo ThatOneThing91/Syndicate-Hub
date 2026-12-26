@@ -63,7 +63,63 @@ do
     tap()
     assert(not armed and #order.calls==0)
     menu.Enabled=true
-    tap()
+    -- An owner lookup which suspends must not leave a preview alive or
+    -- release an order when the obsolete callback eventually returns.
+    do
+        local lookup=build.GetBuildOwner
+        local oldThread
+        build.GetBuildOwner=function()
+            oldThread=coroutine.running()
+            coroutine.yield()
+            return owner
+        end
+        local attempt=coroutine.create(tap)
+        assert(coroutine.resume(attempt))
+        assert(coroutine.status(attempt)=="dead" and not checking and not armed)
+        assert(status.Text:find("owner check unavailable") and #order.calls==0,status.Text)
+        assert(oldThread and not coroutine.resume(oldThread))
+        build.GetBuildOwner=lookup
+    end
+    -- Simulate an editor callback that leaves its calling thread unable to
+    -- write the copier GUI. In 4.26 both the step 5 update and its cleanup
+    -- failed, leaving the preview clock alive until the 20-second timeout.
+    do
+        local noUi={}
+        local oldOwner,oldDelay=build.GetBuildOwner,task.delay
+        local oldStatus,oldDetail=status,detail
+        local timer
+        task.delay=function(seconds,fn,request)
+            assert(seconds==1)
+            timer=function() fn(request) end
+        end
+        build.GetBuildOwner=function()
+            noUi[coroutine.running()]=true
+            return oldOwner()
+        end
+        local function guarded(label)
+            return setmetatable({},{__index=label,__newindex=function(_,k,v)
+                assert(not noUi[coroutine.running()],"UI unavailable after editor callback")
+                label[k]=v
+            end})
+        end
+        status,detail=guarded(status),guarded(detail)
+        local start=#logs
+        local ok,err=coroutine.resume(coroutine.create(tap))
+        local preview=armed
+        for _=1,20 do
+            if not timer then break end
+            local tick=timer
+            timer=nil
+            tick()
+        end
+        status,detail=oldStatus,oldDetail
+        build.GetBuildOwner,task.delay=oldOwner,oldDelay
+        local trace=table.concat(logs,"\n",start+1)
+        assert(not trace:find("Preview stalled",1,true),trace)
+        assert(ok,err)
+        assert(next(noUi) and preview and armed==preview and not checking,trace)
+        assert(not trace:find("Checking move settings",1,true),trace)
+    end
     assert(armed and armed.plot==target and #order.calls==0,status.Text)
     banner.Text="Building on Tester's plot · $250,000 left"
     tap()
@@ -194,7 +250,19 @@ do
         return originalRequire(module)
     end
     silent=true
+    local realStatus=status
+    local suspended
+    status=setmetatable({},{__index=realStatus,__newindex=function(_,key,value)
+        if key=="Text" and value:find("Preparing confirmation",1,true) then
+            suspended=coroutine.running()
+            coroutine.yield()
+        end
+        realStatus[key]=value
+    end})
     tap()
+    status=realStatus
+    assert(suspended and coroutine.status(suspended)=="dead" and not checking)
+    assert(#items.calls==0 and pasteButton.Text=="CONFIRM REPAIR")
     assert(armed and #current.parts==2125,status.Text)
     tap()
     assert(#items.calls==1 and items.calls[1][8]==0 and status.Text:find("unconfirmed"),status.Text)

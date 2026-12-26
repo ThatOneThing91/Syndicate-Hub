@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.26 | Storage Hunters
+  PLOT COPIER V4.27 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.26"
+local VERSION="4.27"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -48,15 +48,17 @@ local function clearMarks()
     table.clear(targetMarks)
 end
 local function disarm()
+    -- Invalidate the timer and confirmation even when a UI write fails.
+    local oldArm,oldCheck=armed,checking
+    armed,deletion,checking=nil,nil,nil
     clearMarks()
     repair.focus=nil
     repair.guide=nil
-    if armed and armed.onlyLevel~=nil then
-        local button=floorButtons[armed.onlyLevel]
-        if button then button.Text=armed.label end
+    if oldArm and oldArm.onlyLevel~=nil then
+        local button=floorButtons[oldArm.onlyLevel]
+        if button then button.Text=oldArm.label end
     end
-    if checking and checking.paste and detail then detail.Text="" end
-    armed,deletion,checking=nil,nil,nil
+    if oldCheck and oldCheck.paste and detail then detail.Text="" end
     if roofButton then roofButton.Text="TEST ROOF" end
     if deleteButton then deleteButton.Text="DELETE BASE" end
     if pasteButton then pasteButton.Text="PASTE / REPAIR" end
@@ -322,6 +324,17 @@ local function ownPlot()
         if plotOwner(p) then return p end
     end
 end
+-- Only for synchronous editor callbacks and progress rendering. A callback
+-- that suspends cannot resume the paste, authorize an order or repaint later.
+function repair.runNow(fn,...)
+    local thread=coroutine.create(fn)
+    local ok,value=coroutine.resume(thread,...)
+    if coroutine.status(thread)~="dead" then
+        pcall(coroutine.close,thread)
+        return false
+    end
+    return ok,value
+end
 -- The native build menu selects the server target. Never send a guessed
 -- SetBuildTarget argument or use a copied plot's ID as authorization.
 do
@@ -424,8 +437,9 @@ do
             return nil,"BuildState helper unavailable. No guest request sent."
         end
         if not editor.isOpen then return nil,"BuildState is closed. Reopen Build on the selected plot." end
-        local ok,owner=pcall(editor.GetBuildOwner)
-        if not ok or owner~=repair.guest.owner then
+        local ok,owner=repair.runNow(editor.GetBuildOwner)
+        if not ok then return nil,"Build owner check unavailable. Reopen Build and retry." end
+        if owner~=repair.guest.owner then
             return nil,"Build owner changed. Reopen Build on @"..repair.guest.owner.Name.."'s plot."
         end
         return editor
@@ -447,7 +461,7 @@ do
         local editor,why=guestEditor()
         if not editor then error(why,0) end
         -- Forward nil slots unchanged. Never fall back to an owner request.
-        if not pcall(editor.FireBuildEvent,event,...) then
+        if not repair.runNow(editor.FireBuildEvent,event,...) then
             error("Guest Build event failed. Reopen Build and check the selected plot.",0)
         end
     end
@@ -4888,10 +4902,16 @@ local function previewStatus(request,stage,message)
         request.idle=0
         request.message=message
         request.stage=stage
-        status.Text=message
-        status.TextColor3=COLORS.ink
-        detail.Text=string.format("Step %d/5   |   %ds elapsed   |   STOP cancels",stage,request.seconds)
         log("Preview "..stage.."/5 | "..message)
+        local rendered=repair.runNow(function()
+            status.Text=message
+            status.TextColor3=COLORS.ink
+            detail.Text=string.format("Step %d/5   |   %ds elapsed   |   STOP cancels",stage,request.seconds)
+        end)
+        if not rendered and not request.displayWarning then
+            request.displayWarning=true
+            log("Preview progress display unavailable. Continuing checks.")
+        end
     end
 end
 local function previewClock(request)
@@ -4947,7 +4967,9 @@ local function paste(onlyLevel,request)
     end
     local floorRows=showFloors(bp,state)
     if repair.guest then
+        previewStatus(request,5,own.Name.." | Checking guest editor")
         local ok,reason=repair.allowed(own)
+        if request and checking~=request then return end
         if not ok then disarm();inform(reason or "Build target changed",true);return end
     end
     if onlyLevel=="roof" then
@@ -5049,9 +5071,13 @@ local function paste(onlyLevel,request)
     end
     local profile,reason
     if onlyLevel==nil then
-        previewStatus(request,5,own.Name.." | Checking move settings")
-        profile,reason=getProfile()
-        profile=profile or repair.furnitureProfile(bp,state,reason)
+        if repair.guest then
+            reason="Guest builds use direct placement only."
+        else
+            previewStatus(request,5,own.Name.." | Checking move settings")
+            profile,reason=getProfile()
+            profile=profile or repair.furnitureProfile(bp,state,reason)
+        end
     end
     if request and checking~=request then return end
     previewStatus(request,5,own.Name.." | Preparing confirmation")
