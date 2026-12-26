@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.42 | Storage Hunters
+  PLOT COPIER V4.43 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local player=Players.LocalPlayer
 if not player then return end
 local playerGui=player:WaitForChild("PlayerGui")
-local VERSION="4.42"
+local VERSION="4.43"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -462,18 +462,25 @@ do
         end
         return true
     end
-    function repair.ownerStackEditor(plot)
+    function repair.ownerEditor(plot)
         local dst,why=repair.destination()
         if repair.guest or dst~=plot or why or ownPlot()~=plot then
             return nil,why or "Open Build on your own plot first."
         end
         return activeEditor(player)
     end
+    function repair.editorEvent(editor,event,...)
+        -- Forward nil slots unchanged. A rejected editor action is final.
+        local sent,result=repair.runNow(editor.FireBuildEvent,event,...)
+        if not sent or result==false then
+            error("Build event failed. Reopen Build and check the selected plot.",0)
+        end
+    end
     function repair.fireBuild(event,...)
         local run=repair.stack and repair.stack.active
         local editor,why
         if run and run.moveOnly then
-            editor,why=repair.ownerStackEditor(run.plot)
+            editor,why=repair.ownerEditor(run.plot)
             if not editor or editor~=run.editor then error(why or "Build editor changed.",0) end
         elseif repair.guest then
             editor,why=activeEditor(repair.guest.owner)
@@ -482,11 +489,7 @@ do
             event:FireServer(...)
             return
         end
-        -- Forward nil slots unchanged. Never fall back to an owner request.
-        local sent,result=repair.runNow(editor.FireBuildEvent,event,...)
-        if not sent or result==false then
-            error("Build event failed. Reopen Build and check the selected plot.",0)
-        end
+        repair.editorEvent(editor,event,...)
     end
     function repair.visit(plot)
         local char=player.Character
@@ -1349,6 +1352,12 @@ end
 function repair.holdGuestOutdoor(p,issue)
     return repair.guest and p.kind=="Item" and p.category=="Outdoor" and not repair.isVehicle(p)
         and issue and issue.kind=="missing" and (issue.attempts or 0)>=3
+end
+-- Catalog entries with a known free-standing Outdoor pivot. Do not infer
+-- a move contract for other catalog entries just from their category.
+repair.heightItems={["205"]=true,["232"]=true,["233"]=true,["235"]=true,["280"]=true}
+function repair.heightItem(p)
+    return p.kind=="Item" and p.category=="Outdoor" and repair.heightItems[tostring(p.id)]
 end
 repair.guestMoveLimit=30
 -- An old save can identify the catalog entry without enough geometry
@@ -2363,12 +2372,12 @@ function repair.guestLayerClaims(bp,origin,physical,matched,assigned,reserved,ne
     end
     return layers
 end
--- The saved group describes the source plot. A guest can correct a loose
--- copy of these items only after the normal destination checks succeed.
-function repair.guestLooseTarget(p)
-    return repair.guest and p.grouped and p.kind=="Item" and not p.legacyBounds and
+-- Grouping in a source save is distinct from grouping on the live plot.
+-- The destination must be loose, even when the saved item was grouped.
+function repair.looseOffsetTarget(p)
+    return p.grouped and p.kind=="Item" and not p.legacyBounds and
         not p.deck and not p.wallIndex and not p.wallUnresolved and
-        ((p.category=="Chairs" and tostring(p.id)=="72") or
+        ((repair.guest and p.category=="Chairs" and tostring(p.id)=="72") or
         (p.category=="Outdoor" and (tostring(p.id)=="205" or tostring(p.id)=="280")))
 end
 local function reconcile(bp,origin,physical,holds,plan,tick)
@@ -2435,7 +2444,7 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
         if desired then
             local x,y,z=bucketCoord(desired.Position)
             local outdoor=p.category=="Outdoor" and p.kind=="Item" and not p.legacyBounds and
-                (not p.grouped or repair.guestLooseTarget(p))
+                (not p.grouped or repair.looseOffsetTarget(p))
             local vertical=outdoor and 2 or 1
             for dx=-1,1 do for dy=-vertical,vertical do for dz=-1,1 do
                 local list=buckets[bucketKey(x+dx,y+dy,z+dz)]
@@ -2580,7 +2589,7 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
                     if not assigned[j] and not reserved[j] then
                         if issue.index then issue.kind="ambiguous" end
                         issue.index=j
-                        if repair.guest and p.category=="Outdoor" and tostring(p.id)=="205" then
+                        if p.category=="Outdoor" and tostring(p.id)=="205" then
                             issue.candidateCount=(issue.candidateCount or 0)+1
                             -- Read-only guide samples. Never select one of
                             -- the competing models for a move or a purchase.
@@ -3367,7 +3376,7 @@ do
     end
     -- Only the highlighted sources from a confirmed preview can move. Never
     -- use a blueprint's original GUID or infer a podium from its size alone.
-    function repair.sameGuestJob(a,b)
+    function repair.sameMoveJob(a,b)
         return a and b and a.i==b.i and a.offset==b.offset and a.heightOnly==b.heightOnly and
             a.step==b.step and a.row.object==b.row.object and sameSurface(a.guide,b.guide) and sameSurface(a.anchor,b.anchor) and
             a.row.guid==b.row.guid and sameFrame(a.row.cf,b.row.cf) and sameFrame(a.pivot,b.pivot)
@@ -4343,7 +4352,7 @@ local function panelCount(physical,spot)
 end
 -- A palm under a saved spot may be a late or ambiguous arrival. Never
 -- order over it, or treat a distant, known upstairs palm as a spare on F1.
-function repair.guestPalmHolds(bp,origin,physical,links,issues,attempts)
+function repair.palmHolds(bp,origin,physical,links,issues,attempts)
     local palms,used,missing={},{},{}
     for i,issue in pairs(issues) do
         local p=bp.parts[i]
@@ -4449,7 +4458,7 @@ local function snapshot(bp,plot,origin,progress,plan,preview,scope)
     if not matched then return end
     count-=repair.sales(effective,goals,index,origin,matched,links,issues)
     local attempts=progress.attempts or {}
-    if repair.guest then repair.guestPalmHolds(bp,origin,physical,links,issues,attempts) end
+    repair.palmHolds(bp,origin,physical,links,issues,attempts)
     -- Before retrying a previously ordered item, look for an unclaimed copy
     -- beyond the normal two-stud search. Do not guess its identity or buy
     -- another. Freeze the decision per preview so new arrivals still go
@@ -4472,7 +4481,7 @@ local function snapshot(bp,plot,origin,progress,plan,preview,scope)
         for i,issue in pairs(issues) do
             local p=bp.parts[i]
             if issue.kind~="missing" or not movable(p) or
-                (repair.guest and p.category=="Outdoor" and tostring(p.id)=="205") then continue end
+                (p.category=="Outdoor" and tostring(p.id)=="205") then continue end
             local row=unused[p.category.."/"..tostring(p.id)]
             if row and (tonumber(attempts[tostring(i)]) or 0)>0 then
                 plan.priorHolds[i]="unassigned "..p.category.." "..p.id.." at "..
@@ -4492,7 +4501,14 @@ local function snapshot(bp,plot,origin,progress,plan,preview,scope)
         local hold=holds[tostring(i)]
         if issue.kind=="missing" then
             issue.attempts=tonumber(attempts[tostring(i)])
-            if plan.priorHolds[i] then issues[i]={kind="blocked",reason=plan.priorHolds[i],unassigned=true} end
+            if plan.priorHolds[i] then
+                issues[i]={kind="blocked",reason=plan.priorHolds[i],unassigned=true}
+            elseif not repair.guest and repair.heightItem(p) and (issue.attempts or 0)>=3 then
+                -- Prevent direct retries and temporary orders. A late arrival
+                -- is still matched normally on every subsequent scan.
+                issues[i]={kind="blocked",retryHeld=true,reason="unconfirmed after "..issue.attempts..
+                    " orders. Check the spot in Build before placing manually."}
+            end
         end
         if hold and hold.panel then
             issues[i]={kind="blocked",reason="unexpected ceiling from prior request",blocker=hold.panel}
@@ -4812,6 +4828,8 @@ local function checkSpots()
     repair.podiumReport(bp,state)
     repair.podiumGroups(bp,state,origin)
     local profile,reason=getProfile()
+    local heights,editorIssue
+    if not profile then heights,editorIssue=repair.ownerHeights(bp,own,state,reason) end
     profile=profile or repair.furnitureProfile(bp,state,reason)
     local held=c.ambiguous+c.pending+c.unsupported+c.blocked+c.partial
     detail.Text=profile and "Move sample verified. See COPY LOG for details." or
@@ -4822,8 +4840,10 @@ local function checkSpots()
         if remaining>0 then repair.logGuestPodiums(jobs,remaining) end
         if jobs.vehicles>0 then log(jobs.vehicles.." vehicle spots left for the owner.") end
         detail.Text="Use MOVE PODIUMS to review selling squares."
+    elseif heights then log("Owner outdoor preview available | "..#heights.." height corrections")
+    elseif editorIssue then log("Outdoor corrections need your Build menu. "..editorIssue)
     elseif profile and profile.furnitureOnly then detail.Text="Direct furniture trial available. Preview with PASTE / REPAIR."
-    elseif not profile then log("Paste / Repair moves off: "..reason) end
+    elseif not profile and c.off>0 then log("Paste / Repair moves off: "..reason) end
     if c.blocked>0 then detail.Text=c.blocked.." blocked. See COPY LOG for walls, slabs and levels." end
     if c.floorNote then detail.Text=c.floorNote
     elseif state.count==#bp.parts and c.floorInfo then detail.Text=c.floorInfo end
@@ -4870,7 +4890,9 @@ local function checkSpots()
         detail.Text=repair.guest and "NEXT SPOT shows one saved target. No changes made." or
             (profile and "Move sample verified" or "Moves off").." | NEXT SPOT shows one correction at a time."
     end
-    local hint=moveNote(profile,bp,state,reason)
+    local hint=not heights and not editorIssue and moveNote(profile,bp,state,reason)
+    if heights then detail.Text=#heights.." outdoor height moves available. Preview with PASTE / REPAIR."
+    elseif editorIssue then detail.Text="Open Build on your plot for outdoor height moves." end
     if hint then
         log(hint)
         if not (repair.guest and repair.focus) then
@@ -4891,6 +4913,7 @@ local function checkSpots()
         for i in pairs(scope.ignored) do
             if state.matched[i] then built-=1 end
         end
+        if built==scope.total then detail.Text="Main build verified. Vehicles are excluded." end
         log(string.format("Main build | %d/%d correct | %d unresolved | %d vehicles excluded",
             built,scope.total,scope.total-built,#bp.parts-scope.total))
     end
@@ -4902,7 +4925,7 @@ local function canMove(p,issue,profile)
     if repair.isVehicle(p) then return false end
     if not issue or issue.kind~="off" or not issue.uniqueGuid then return false end
     local row=issue.row
-    if not profile and not row.grouped and repair.guestLooseTarget(p) then
+    if repair.guest and not profile and not row.grouped and repair.looseOffsetTarget(p) then
         p=table.clone(p)
         p.grouped=nil
     end
@@ -4942,12 +4965,12 @@ local function canMove(p,issue,profile)
 end
 -- Normalize only the review copy. A loosely labelled chair must have
 -- independent evidence of identity and, if untagged, ground contact.
-function repair.guestOffsetSource(p,issue,state,chair)
+function repair.offsetSource(p,issue,state,chair)
     local row=issue.row
     if not row or not issue.uniqueGuid or state.ids[row.guid]~=1 then return nil,"missing or repeated item ID" end
     if tostring(row.object:GetAttribute("GUID"))~=row.guid then return nil,"live item ID changed" end
     if row.grouped then return nil,"live group" end
-    if p.grouped and not repair.guestLooseTarget(p) then return nil,"saved group requires review" end
+    if p.grouped and not repair.looseOffsetTarget(p) then return nil,"saved group requires review" end
     if p.wallIndex or p.wallUnresolved or wallReference(row.object) then return nil,"wall attachment" end
     if p.legacyBounds or not sameGeometry(p,row) then return nil,"unverified geometry" end
     if not issue.angle or issue.angle>.15 then return nil,"different rotation" end
@@ -4976,6 +4999,81 @@ function repair.guestOffsetSource(p,issue,state,chair)
     if not canMove(p,issue,nil) then return nil,"item or offset outside move limits" end
     return row
 end
+-- The owner's successful outdoor example uses the editor's 0,true
+-- option pair. It is not a grid size or a report for arbitrary items.
+function repair.heightJob(bp,state,i)
+    local p,issue=bp.parts[i],state.issues[i]
+    if not repair.heightItem(p) or p.deck or not issue or issue.kind~="off" or
+        issue.reason~="position" or not issue.vertical then return end
+    -- Only normalize the saved group for this preview. Neither the original
+    -- part nor the general movement policy can inherit this exception.
+    if repair.looseOffsetTarget(p) then
+        p=table.clone(p)
+        p.grouped=nil
+    end
+    local row=repair.offsetSource(p,issue,state,false)
+    if not row or not sameType(p,row) or tonumber(p.lv)~=levelOf(p) or
+        tonumber(row.object:GetAttribute("Storey"))~=levelOf(p) then return end
+    local pivot=expectedCf(p,state.origin)
+    if not pivot then return end
+    local d=pivot.Position-row.cf.Position
+    local gap=d.X*d.X+d.Z*d.Z
+    if gap>.2^2 or math.abs(d.Y)<=POSITION_EPS or
+        math.abs(d.Y)>math.min(7.5,(tonumber(bp.storeyHeight) or 15)*.5) then return end
+    return {i=i,row=row,pivot=pivot,lv=levelOf(p),gap=gap}
+end
+function repair.ownerHeights(bp,plot,state,reason)
+    if repair.guest or next(state.extras) or not reason or
+        not (reason:find("No report.",1,true) or reason=="No local diagnostic file access") then return end
+    local plan={orders={},plot=plot}
+    for i,issue in pairs(state.issues) do
+        local job=repair.heightJob(bp,state,i)
+        if job then
+            table.insert(plan,job)
+        elseif (issue.kind=="missing" or issue.kind=="partial" or issue.support) and not repair.isVehicle(bp.parts[i]) then
+            plan.orders[i]=true
+        end
+    end
+    if #plan==0 or not remote("MoveItem") then return end
+    local editor,why=repair.ownerEditor(plot)
+    if not editor then return nil,why end
+    -- Give independent corrections a turn on the next confirmed preview.
+    -- Keep failed requests local to this save and plot, never in the save.
+    local history=repair.heightHistory
+    if not history or history.bp~=bp or history.plot~=plot then
+        history={bp=bp,plot=plot,failed={}}
+        repair.heightHistory=history
+    end
+    for i in pairs(history.failed) do if state.matched[i] then history.failed[i]=nil end end
+    plan.failed=history.failed
+    table.sort(plan,function(a,b)
+        local x,y=plan.failed[a.i] or 0,plan.failed[b.i] or 0
+        if x~=y then return x<y end
+        if a.gap~=b.gap then return a.gap<b.gap end
+        return a.i<b.i
+    end)
+    while #plan>12 do table.remove(plan) end
+    plan.editor=editor
+    return plan
+end
+function repair.sameHeightJob(a,b)
+    return repair.sameMoveJob(a,b) and a.lv==b.lv and a.row.id==b.row.id and
+        (a.row.size-b.row.size).Magnitude<=.01
+end
+function repair.sameHeights(a,b)
+    if not a or not b then return a==b end
+    if a.editor~=b.editor or a.plot~=b.plot or #a~=#b or os.clock()>=marksExpire or #panelMarks~=#a then return false end
+    for j,job in ipairs(a) do if not repair.sameHeightJob(job,b[j]) then return false end end
+    for i in pairs(a.orders) do if not b.orders[i] then return false end end
+    for i in pairs(b.orders) do if not a.orders[i] then return false end end
+    return true
+end
+function repair.sendHeight(plan,job)
+    local event=remote("MoveItem")
+    local editor,why=repair.ownerEditor(plan.plot)
+    if not event or not editor or editor~=plan.editor then error(why or "Build editor changed.",0) end
+    repair.editorEvent(editor,event,job.row.guid,job.pivot,nil,0,true,nil,job.lv)
+end
 -- Guest height corrections require an explicitly highlighted, unique source.
 function repair.guestMoves(bp,state,podiumOnly)
     local jobs,remaining=repair.guestPodiums(bp,state)
@@ -5001,7 +5099,7 @@ function repair.guestMoves(bp,state,podiumOnly)
         local chair=p.category=="Chairs" and tostring(p.id)=="72"
         local outdoor=p.category=="Outdoor" and not repair.isVehicle(p)
         if not (chair or outdoor) or not issue or issue.kind~="off" or issue.reason~="position" then continue end
-        local row,reason=repair.guestOffsetSource(p,issue,state,chair)
+        local row,reason=repair.offsetSource(p,issue,state,chair)
         if not row then
             jobs.offsetHolds=jobs.offsetHolds or {}
             table.insert(jobs.offsetHolds,p.category.." #"..i.." held | "..reason)
@@ -5041,7 +5139,7 @@ function repair.guestMoves(bp,state,podiumOnly)
             residual=heightOnly and math.sqrt(d.X^2+d.Z^2) or 0,
             rank=0,approximate=miss>.001}
         local prior=failed and failed[i]
-        if prior and repair.sameGuestJob(prior.job,job) then
+        if prior and repair.sameMoveJob(prior.job,job) then
             job.rank=prior.count
             if outdoor and prior.count>=2 then
                 jobs.offsetHolds=jobs.offsetHolds or {}
@@ -5138,7 +5236,8 @@ local function deckTile(p,issue)
 end
 local function transfer(bp,own,origin,state,progress,path,profile,approved,tileBudget,onlyLevel)
     local baseline=state
-    local moveOnly=baseline.podiumOnly or (profile and profile.furnitureOnly and not profile.mixed)
+    local moveOnly=baseline.podiumOnly or (baseline.heights and not next(baseline.heights.orders))
+        or (profile and profile.furnitureOnly and not profile.mixed)
         or (not repair.guest and onlyLevel==nil and repair.outdoors(bp,state))
     local order,phases=orderedTargets(bp,onlyLevel)
     local roofIndex=onlyLevel=="roof" and approved.roofIndex
@@ -5160,7 +5259,13 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             stopped="Plot Studio controls unavailable. Reopen the menu before continuing."
             return false
         end
-        if repair.guest then
+        if baseline.heights then
+            local editor,why=repair.ownerEditor(own)
+            if not editor or editor~=baseline.heights.editor then
+                stopped=why or "Build editor changed. Preview again."
+                return false
+            end
+        elseif repair.guest then
             local ok,reason=repair.allowed(own)
             if not ok then stopped=reason or "Build target changed";return false end
         end
@@ -5347,9 +5452,10 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     local function place(i,spot,tile)
         local piece=bp.parts[i]
         if skipped[i] or repair.ownerSupplies(piece) or repair.isVehicle(piece) or not active() then return false end
-        -- A guest confirmation covers one order per loose outdoor spot,
-        -- even when a different item verifies and unlocks another pass.
-        if repair.guest and piece.category=="Outdoor" and attempted[i] then return false end
+        -- A height preview never authorizes a replacement for an existing item.
+        if baseline.heights and not baseline.heights.orders[i] then return false end
+        if attempted[i] and piece.category=="Outdoor" and
+            (repair.guest or (not spot and repair.heightItem(piece))) then return false end
         local catalog=repair.guest and looseCatalog(piece)
         if quietCatalog[catalog] or (waitingForProof and not catalog) then return false end
         if baseline.guestOrders and not baseline.guestOrders[i] then
@@ -5585,8 +5691,10 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         local targets={}
         for _,i in ipairs(phase) do
             if skipped[i] or podiumFor[i] or (state.goals[i] and attempted[i]) then continue end
-            if repair.guest and (quietCatalog[looseCatalog(bp.parts[i])] or
-                (attempted[i] and bp.parts[i].category=="Outdoor")) then continue end
+            if baseline.heights and not baseline.heights.orders[i] then continue end
+            if (repair.guest and quietCatalog[looseCatalog(bp.parts[i])]) or
+                (attempted[i] and bp.parts[i].category=="Outdoor" and
+                (repair.guest or repair.heightItem(bp.parts[i]))) then continue end
             local issue=state.issues[i]
             if repair.holdGuestOutdoor(bp.parts[i],issue) then continue end
             local probe=probeFor[i]
@@ -5895,7 +6003,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                 return
             end
             local step,miss=repair.guestGrid(origin:ToObjectSpace(job.pivot),steps)
-            if not repair.sameGuestJob(job,candidate) or (job.step and step~=job.step)
+            if not repair.sameMoveJob(job,candidate) or (job.step and step~=job.step)
                 or (job.column and not repair.samePodiumHeight(row.cf,job.pivot) and
                     not (job.guide and repair.stillGuided(bp,state,job)))
                 or not row.object:IsDescendantOf(own) or tostring(row.object:GetAttribute("GUID"))~=row.guid then
@@ -5989,21 +6097,27 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             end
         end
     end
-    local function fix(i,issue)
+    local function fix(i,issue,job)
         local p,row=bp.parts[i],issue.row
         local guid=row.guid
-        if not active() or not canMove(p,issue,profile) or not row.object:IsDescendantOf(own) then return false end
-        if not issue.tracked and approved[i]~=guid and not (attempted[i] and fromThisRun(row)) then
+        if not active() or not row.object:IsDescendantOf(own) then return false end
+        if not job and not canMove(p,issue,profile) then return false end
+        if not job and not issue.tracked and approved[i]~=guid and not (attempted[i] and fromThisRun(row)) then
             log("Held #" ..i.." because the destination item changed")
             return false
         end
         hold(i,guid)
         if not active() then return false end
-        local target=pivotTarget(p,origin,row,state.goals[i])
-        local step=profile.grid and bestGrid(origin:ToObjectSpace(target),profile.step,steps)
+        local target=job and job.pivot or pivotTarget(p,origin,row,state.goals[i])
         local fromY=origin:ToObjectSpace(row.cf).Y
         local toY=origin:ToObjectSpace(target).Y
-        local ok,err=pcall(sendMove,profile,guid,target,tonumber(p.lv) or 0,step)
+        local ok,err
+        if job then
+            ok,err=pcall(repair.sendHeight,baseline.heights,job)
+        else
+            local step=profile.grid and bestGrid(origin:ToObjectSpace(target),profile.step,steps)
+            ok,err=pcall(sendMove,profile,guid,target,tonumber(p.lv) or 0,step)
+        end
         if ok then
             moveRequests+=1
             inform(string.format("Move #%d sent | F%d | Y %.3f to %.3f | Checking",i,levelOf(p)+1,fromY,toY))
@@ -6011,7 +6125,8 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                 task.wait(delay)
                 if not scan() then break end
                 local linked=state.links[i]
-                if linked and linked:GetAttribute("GUID")==guid then
+                if linked and (job and state.ids[guid]==1 and tostring(linked:GetAttribute("GUID"))==guid
+                    or not job and linked:GetAttribute("GUID")==guid) then
                     moved=moved+1
                     checkpoint()
                     log("Verified move #"..i.." on "..own.Name)
@@ -6019,7 +6134,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                 end
             end
         end
-        if sameDestination(own,origin) then cancelMove(profile,guid) end
+        if not job and sameDestination(own,origin) then cancelMove(profile,guid) end
         moveFailure=ok and ("#"..i.." unconfirmed") or ("#"..i.." send failed")
         local latest=state.issues[i]
         if ok and latest and latest.row and latest.row.guid==guid and latest.uniqueGuid then
@@ -6138,7 +6253,33 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         task.wait(1.5)
         if scan() then direct(2) end
     end
-    if profile and active() and state.count<total and scan() then
+    if baseline.heights then
+        for _,job in ipairs(baseline.heights) do
+            if not scan() then break end
+            local i=job.i
+            if state.matched[i] then continue end
+            if not levelReady(job.lv) then
+                log("Outdoor #"..i.." held until F"..(job.lv+1).." has a verified deck.")
+                continue
+            end
+            local live=repair.heightJob(bp,state,i)
+            if not repair.sameHeightJob(job,live) then
+                moveFailure="Outdoor #"..i.." changed. Check the item and preview again."
+                log(moveFailure)
+                break
+            end
+            if not fix(i,state.issues[i],live) then
+                if moveFailure and not stopped and not cancel then
+                    local failed=baseline.heights.failed
+                    failed[i]=(failed[i] or 0)+1
+                    if #baseline.heights>1 then log("Next outdoor preview will prioritize other corrections.") end
+                end
+                break
+            end
+            baseline.heights.failed[i]=nil
+        end
+    end
+    if profile and not moveFailure and active() and state.count<total and scan() then
         -- Recover tracked placements first. Leave small quarter-grid misses
         -- until after staging so a refused nudge cannot strand a missing item.
         local function moveExisting(snaps)
@@ -6258,14 +6399,14 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             return
         end
     end
-    if not repair.guest and (not profile or profile.furnitureOnly) and not cancel then
+    if not repair.guest and not baseline.heights and (not profile or profile.furnitureOnly) and not cancel then
         local outdoor=0
         for i,issue in pairs(state.issues) do
             if issue.kind=="off" and bp.parts[i].category=="Outdoor" then outdoor+=1 end
         end
         if outdoor>0 then
-            detail.Text=outdoor.." outdoor offsets need a verified move report. See COPY LOG."
-            log(detail.Text.." Run PlotStudio_Diagnostic, cancel one chair move, move the same chair and finish the report.")
+            detail.Text=outdoor.." outdoor offsets. Open Build and preview with PASTE / REPAIR."
+            log(detail.Text.." Only unique, loose items at the same floor and footprint can use the height trial.")
         end
     end
     if review.guestSummary then detail.Text=review.guestSummary end
@@ -6724,6 +6865,10 @@ local function paste(onlyLevel,request)
         else
             previewStatus(request,5,own.Name.." | Checking move settings")
             profile,reason=getProfile()
+            if not profile then
+                state.heights,state.editorIssue=repair.ownerHeights(bp,own,state,reason)
+                if state.editorIssue then log("Outdoor height moves held | "..state.editorIssue) end
+            end
             profile=profile or repair.furnitureProfile(bp,state,reason)
         end
     end
@@ -6757,13 +6902,31 @@ local function paste(onlyLevel,request)
     end
     if profile and profile.furnitureOnly and n==0 then profile=nil;reason="No eligible chair/table corrections" end
     local vertical=not repair.guest and onlyLevel==nil and repair.outdoors(bp,state)
-    if vertical and n==0 then
+    if not repair.guest and onlyLevel==nil and n==0 and not state.heights and not profile then
+        local held,remaining=0,false
+        for _,issue in pairs(state.issues) do
+            if issue.retryHeld then held+=1 end
+            if issue.kind=="missing" or issue.kind=="partial" or issue.support then remaining=true end
+        end
+        if held>0 and not remaining then
+            disarm()
+            detail.Text=state.editorIssue or "Check unresolved spots in Build. No new orders sent."
+            inform(state.count.."/"..scope.total.." correct | "..held.." outdoor orders held after repeated attempts.")
+            return
+        end
+    end
+    if armed and armed.heights and not state.heights then
+        disarm()
+        inform(state.editorIssue or "Outdoor corrections changed. Preview again. No orders sent.",true)
+        return
+    end
+    if vertical and n==0 and not state.heights then
         disarm()
         if not profile then log("Paste / Repair moves off: "..reason) end
         log("No eligible moves. No placements needed. NEXT SPOT is read-only.")
         repair.focusSpot(bp,own,origin,state,vertical,0)
         inform((profile and "No eligible moves" or "Moves off").." | 0 requests sent",true)
-        detail.Text=profile and "Check item identity and grid. NEXT SPOT is a guide." or reason
+        detail.Text=state.editorIssue or (profile and "Check item identity and grid. NEXT SPOT is a guide." or reason)
         return
     end
     local overlap=not podiumOnly and state.buildCount>0 and state.count==0
@@ -6783,7 +6946,7 @@ local function paste(onlyLevel,request)
         end
         if #oldJobs~=#guestJobs or (#guestJobs>0 and os.clock()>=marksExpire) then valid=false end
         for j,job in ipairs(guestJobs) do
-            if not repair.sameGuestJob(job,oldJobs[j]) then valid=false;break end
+            if not repair.sameMoveJob(job,oldJobs[j]) then valid=false;break end
         end
         for i in pairs(armed.matched) do
             if (not podiumOnly or repair.ownerSupplies(bp.parts[i])) and not state.matched[i] then valid=false;break end
@@ -6799,12 +6962,14 @@ local function paste(onlyLevel,request)
             end
         end
     end
+    if valid and not repair.sameHeights(armed.heights,state.heights) then valid=false end
     if valid and (armed.trial or false)~=(profile and profile.furnitureOnly or false) then valid=false end
     if valid and profile and profile.furnitureOnly and armed.mixed~=profile.mixed then valid=false end
     if not valid then
         disarm()
         showFloors(bp,state)
-        armed={trial=profile and profile.furnitureOnly,mixed=profile and profile.mixed,bp=bp,plot=own,origin=origin,overlap=overlap,approved=approved,podiumJobs=podiumJobs,
+        armed={trial=profile and profile.furnitureOnly,mixed=profile and profile.mixed,heights=state.heights,
+            bp=bp,plot=own,origin=origin,overlap=overlap,approved=approved,podiumJobs=podiumJobs,
             matched=state.matched,moves=profile~=nil,tiles=tileBudget,onlyLevel=onlyLevel,ceilingJobs=ceilingJobs,
             guestJobs=guestJobs,guestOrders=state.guestOrders,podiumOnly=podiumOnly,podiumButton=podiumButton}
         local warning=(repeatPreview and "Plot changed. " or "")..(overlap and "Overlap risk. " or "")
@@ -6827,7 +6992,7 @@ local function paste(onlyLevel,request)
             return
         end
         pasteButton.Text=overlap and "CONFIRM OVERLAP" or "CONFIRM REPAIR"
-        if not profile and not repair.guest then log("Paste / Repair moves off: "..reason) end
+        if not profile and not repair.guest and not state.heights then log("Paste / Repair moves off: "..reason) end
         detail.Text=profile and ("Move "..n.." items. Temporary placements may cost currency.") or
             "Moves off. Direct placement may cost currency. See COPY LOG for setup."
         for lv=1,4 do
@@ -6905,6 +7070,26 @@ local function paste(onlyLevel,request)
             inform(warning.."@"..repair.guest.owner.Name.." | "..#guestJobs.recheck.." previously matched. Review before ordering.",true)
             return
         end
+        if state.heights then
+            for _,job in ipairs(state.heights) do
+                if not repair.highlight(own,job.row,Color3.fromRGB(255,192,70),12) then
+                    disarm()
+                    inform("Could not highlight the outdoor item. Check the plot and preview again.",true)
+                    return
+                end
+                log(string.format("Owner Outdoor %s #%d F%d | %s to %s",job.row.id,job.i,job.lv+1,
+                    repair.poseText(origin:ToObjectSpace(job.row.cf)),repair.poseText(origin:ToObjectSpace(job.pivot))))
+            end
+            marksExpire=os.clock()+30
+            local mixed=next(state.heights.orders)~=nil
+            pasteButton.Text=mixed and "CONFIRM REPAIR" or "CONFIRM MOVES"
+            detail.Text=string.format("%d amber outdoor moves%s. %s",#state.heights,
+                n>0 and (" + "..n.." chair/table") or "",
+                mixed and "Other placements may cost currency." or "No purchases.")
+            log(detail.Text)
+            inform(warning..own.Name.." | "..summary..(mixed and " | Repair and move?" or " | Move existing items?"),overlap)
+            return
+        end
         if profile and profile.furnitureOnly then
             if profile.mixed then
                 detail.Text="Placements may cost currency. Chair/table moves stop on the first unverified result."
@@ -6926,7 +7111,8 @@ local function paste(onlyLevel,request)
     end
     disarm()
     busy=true;cancel=false
-    inform(vertical and ("Checking "..n.." moves on "..own.Name) or ("Building on "..own.Name.." | verifying saved spots..."))
+    inform(vertical and ("Checking "..(n+(state.heights and #state.heights or 0)).." moves on "..own.Name)
+        or ("Building on "..own.Name.." | verifying saved spots..."))
     task.spawn(function()
         local ok,problem=pcall(transfer,bp,own,origin,state,progress,path,profile,approved,tileBudget,onlyLevel)
         busy=false
@@ -7466,7 +7652,7 @@ do
             return matches(job.part,row.cf,row,state.ids)
         end
         local function assignSpares(run,state)
-            local editor,why=repair.ownerStackEditor(run.plot)
+            local editor,why=repair.ownerEditor(run.plot)
             if not editor then return nil,why end
             if not remote("MoveItem") then return nil,"Open Build first. Move tool unavailable." end
             if run.posts>0 and not remote("Item") then return nil,"Open Build first. Guide tool unavailable." end
@@ -7539,7 +7725,7 @@ do
                 return false,"Your plot or its ownership changed."
             end
             if run.moveOnly then
-                local editor,why=repair.ownerStackEditor(run.plot)
+                local editor,why=repair.ownerEditor(run.plot)
                 if not editor or editor~=run.editor then return false,why or "Build editor changed." end
             end
             if run.bp and chooseBase()~=run.bp then return false,"Selected save changed." end
@@ -7805,7 +7991,7 @@ do
             #a.jobs~=#b.jobs or os.clock()>=marksExpire or #targetMarks~=a.markers or #panelMarks~=#a.jobs then return false end
         for key,post in pairs(b.posts) do if not samePost(a.posts[key],post) then return false end end
         for i,job in ipairs(b.jobs) do
-            if not repair.sameGuestJob(a.jobs[i],job) or job.post~=a.jobs[i].post then return false end
+            if not repair.sameMoveJob(a.jobs[i],job) or job.post~=a.jobs[i].post then return false end
         end
         for i,obj in pairs(a.bases) do if b.bases[i]~=obj then return false end end
         for id,k in pairs(a.ids) do if not a.vehicles[id] and b.ids[id]~=k then return false end end

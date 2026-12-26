@@ -1,4 +1,4 @@
-# Plot Studio 4.42
+# Plot Studio 4.43
 
 ## Resume a partially built plot
 
@@ -9,7 +9,7 @@ Select the existing save and use **Check Spots**. Review the destination and the
 - Modern and Wooden Large Floor Podiums keep their saved heights. Guest repairs can move loose spares up a verified tall guide. A blocked or unconfirmed layer holds the rest of that column.
 - Basic Cylinders use the saved rotation between the model and its child part to determine which dimension is the length. Plot Studio measures a single cylinder directly even if the model also contains metadata. **Copy Log** shows the saved, requested and actual dimensions for size mismatches. A genuine size mismatch stays unresolved.
 - On your own plot, the confirmation can offer chair and table corrections alongside missing placements. Placements may cost in-game currency. Only uniquely identified furniture shown in the preview is eligible for this trial, which stops at the first unverified move.
-- **Check Spots** can identify an outdoor object that landed several studs above or below its target. Outdoor moves on your own plot require a verified move report. An unanswered order cannot establish whether the game rejected an item because of availability, cost or placement rules.
+- **Check Spots** can identify an outdoor object that landed several studs above or below its target. For [outdoor height corrections](#check-outdoor-items) on your own plot, open **Build** and preview with **Paste / Repair**. An unanswered order cannot establish whether the game rejected an item because of availability, cost or placement rules.
 
 ## Build on a friend's plot
 
@@ -109,11 +109,20 @@ Select a saved base or copy a visible plot. **Check Spots** compares that bluepr
 
 ## Check outdoor items
 
-**Check Spots** marks vertically displaced outdoor items in red and their saved boxes in cyan. **Copy Log** gives the signed height correction in studs. A short Outdoor 280 whose bottom sits just above the next deck can use that higher floor even when the save has an older floor label. A previously tracked item retains its identity. If two objects coincide and the saved tracking information is unavailable, check them manually. Moves still require a verified move sample.
+**Check Spots** marks vertically displaced outdoor items in red and their saved boxes in cyan. **Copy Log** gives the signed height correction in studs. A short Outdoor 280 whose bottom sits just above the next deck can use that higher floor even when the save has an older floor label. A previously tracked item retains its identity. If two objects coincide and the saved tracking information is unavailable, check them manually.
+
+On your own plot, **Paste / Repair** can correct the height of an elevator, Bottle Palm Tree, Round Garden Bush, Garden Bonsai or Garden Pond without a chair report. Keep your own **Build** menu open. When a verified diagnostic exists, Plot Studio continues using it. An invalid report still requires review.
+
+1. Select your save. Open **Build** on your plot and tap **Paste / Repair**.
+2. Review the amber items and the source and target positions in **Copy Log**. The preview offers up to 12 corrections at a time. A candidate needs a unique loose model on the saved floor, matching size and rotation, within 0.20 studs horizontally and half a storey vertically (at most 7.5 studs).
+3. Tap **Confirm Moves** for a purchase-free pass. **Confirm Repair** can also order independent missing items, which may cost currency. The preview expires after 30 seconds. A changed source, target or editor requires another preview.
+4. Plot Studio checks the same item against its saved position and rotation. An unconfirmed move pauses the remaining moves. A fresh preview prioritizes other corrections. Check the floor and the item in Build before retrying.
+
+The main build still excludes vehicles. A palm beneath an upstairs target cannot fill a different downstairs target. When several palms match, inspect them before moving anything. After three unanswered orders for one of the five outdoor types above, automatic orders for that spot are held. A later arrival can still match or qualify for a move.
 
 When the only remaining issues are up to 12 vertically displaced outdoor items, **Check Spots** reveals **Next Spot** above your saved bases. Tap it to isolate one item for 30 seconds. Red marks the current item and cyan marks its saved box. The signed X, Y and Z offsets use the plot axes. The angle shows how far the orientations differ. Each tap checks the plot again and skips corrected items. Use **Check Spots** to return to the overview.
 
-If no move is eligible, **Paste / Repair** opens this read-only guide. With a verified move sample, the preview shows how many items can move. Confirming that preview only attempts those moves and never orders replacement items. The game can still reject an adjustment. Check the result before continuing.
+When only vertical outdoor offsets remain and no move is eligible, **Paste / Repair** opens this read-only guide. With a verified move sample, the preview shows how many items can move. Confirming that preview only attempts those moves and never orders replacement items. The game can still reject an adjustment. Check the result before continuing.
 
 **Guide only** displays the difference between the saved and current positions. **Moves off** means no move request went out. Check the line below it or **Copy Log** for the reason. When a move is sent, Plot Studio checks the same item on your plot. If the item stays at its original height, the panel reports that height and its target. Automatic movement pauses on an unconfirmed result to avoid moving other pieces while the first move is unresolved.
 
@@ -147,7 +156,7 @@ Open the same saved base and press **Check Spots**. The five floor buttons inspe
 - **Copy Log** reports visible podiums, matching models, checked selling points and the number of targets with measured dimensions. Each podium gets at most one placement request per run. If a placement stays unconfirmed, check the indicated spot and any warning in the editor before trying again.
 - Very thin upright cubes that cross a storey boundary use their center and height to correct stale floor labels. Repair removes small measurement errors from basic cube and cylinder dimensions while keeping the saved verification targets.
 
-- A **grid offset** means the object is present at the nearest quarter-stud point and still outside tolerance. Repair keeps the saved coordinates and never buys a replacement for that offset. If the editor lists a finer grid, Plot Studio can use it for outdoor items and lights. Moving an existing object requires a verified move sample. A coarse grid that would miss the target leaves the offset unresolved.
+- A **grid offset** means the object is present at the nearest quarter-stud point and still outside tolerance. Repair keeps the saved coordinates and never buys a replacement for that offset. If the editor lists a finer grid, Plot Studio can use it for outdoor items and lights. Correcting a horizontal grid offset alone requires a verified move sample. A coarse grid that would miss the target leaves the offset unresolved.
 - When 12 or fewer spots remain, **cyan boxes** show saved bounds for other missing items and blocked openings for 30 seconds. These are local guides. A cyan box does not count as a placed object. **Copy Log** shows the missing item's saved model name when available, size, target and recorded attempts.
 - On a later repair, an unassigned item of the same category and ID elsewhere on your plot can indicate a delayed arrival. Check that item before ordering another. If it is the right piece, move it into the cyan box and check again.
 - Some older saves flagged two parallel walls as possible hosts for a closed door. Repair can now attach it when only one wall is flush and both the saved and current geometry rule out the other wall. For an unexplained link to a single wall, the log can suggest a manual installation. Close the door and check again. If the link remains unclear, close the original door and capture the source under a new name.
@@ -213,9 +222,9 @@ Horizontal floors can match by equivalent rectangular coverage, including a quar
 
 ## Enable automatic moves
 
-Direct paste and spot checks work without setup. To enable moves, run [PlotStudio_Diagnostic.lua](PlotStudio_Diagnostic.lua) once on your own plot. Look for **Plot diagnostics: capturing**. A snapshot alone cannot verify a move. Select the finest grid offered in build mode. Pick an ordinary free-standing chair, start a move and cancel it. Move the same chair to a new spot and wait for it to settle. Press **Finish + Copy Report**. The diagnostic writes a local file and copies its contents to the clipboard. Keep the report private.
+Direct paste and spot checks work without setup. To enable general repairs that require a move report, run [PlotStudio_Diagnostic.lua](PlotStudio_Diagnostic.lua) once on your own plot. Look for **Plot diagnostics: capturing**. A snapshot alone cannot verify a move. Select the finest grid offered in build mode. Pick an ordinary free-standing chair, start a move and cancel it. Move the same chair to a new spot and wait for it to settle. Press **Finish + Copy Report**. The diagnostic writes a local file and copies its contents to the clipboard. Keep the report private.
 
-Press **Check Spots** in Plot Studio. Look for **Move sample verified**. If it says **Moves off**, see **Copy Log**. The copier requires a readable local report and a supported move example whose item ID and final position can be verified. An unavailable or unfamiliar move format leaves automatic movement and temporary placement disabled.
+Press **Check Spots** in Plot Studio. Look for **Move sample verified**. If it says **Moves off**, see **Copy Log**. General moves and temporary placements require a valid report with a verified item ID and final position. Without a report, the dedicated stack controls and the limited chair, table and outdoor previews can still work.
 
 When enabled, repair can move a uniquely identified free-standing item. If direct placement fails, it looks for an unoccupied spot on the same storey, places one temporary item, and verifies its new destination GUID before moving it to the saved location. The search checks each surface before trying wider rings and aligns the temporary pivot in plot coordinates. Small grid corrections run after temporary placements. A failed move pauses further staging. If no temporary item appears, the script holds the order and can still correct existing pieces. A ground light with verified bounds can receive a horizontal adjustment. Lights are never placed temporarily. Review any remaining temporary item before retrying. Wooden Large Floor Podiums, walls, floors, possible platforms, roofs, windows, doors and grouped objects are excluded from temporary placement.
 

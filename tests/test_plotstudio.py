@@ -36,6 +36,14 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_vehicles438.luau")
         self.assertIn("Vehicle exclusion checks passed", log)
 
+    def test_owner_outdoor_moves(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_owneroutdoor443.luau")
+        self.assertIn("Owner outdoor move checks passed", log)
+
+    def test_owner_mixed_outdoor_landings(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_ownerlanding443.luau")
+        self.assertIn("Owner landing checks passed", log)
+
     def test_guest_outdoor_retries(self):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_outdoor439.luau")
         self.assertIn("Guest outdoor retry checks passed", log)
