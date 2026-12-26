@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.34 | Storage Hunters
+  PLOT COPIER V4.35 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local player=Players.LocalPlayer
 if not player then return end
 local playerGui=player:WaitForChild("PlayerGui")
-local VERSION="4.34"
+local VERSION="4.35"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -3196,8 +3196,14 @@ do
         end
         return false
     end
+    -- Storey alone is not a placement height. A floor podium on F1 cannot
+    -- supply every elevated layer saved on F1. Keep the small measured
+    -- floor/pivot variation, never flatten the blueprint or raise a spare.
+    function repair.samePodiumHeight(a,b)
+        return math.abs(a.Y-b.Y)<=POSITION_EPS
+    end
     function repair.guestPodiums(bp,state)
-        local jobs,remaining={visible=0,available=0,targets=0,vehicles=0,reasons={}},0
+        local jobs,remaining={visible=0,available=0,targets=0,vehicles=0,reasons={},heightHeld=0,firstLayers={}},0
         local guest=repair.guest
         if not guest then return jobs,remaining end
         local function exclude(reason)
@@ -3220,11 +3226,10 @@ do
             jobs.targets+=1
             local p=bp.parts[i]
             local key=p.id.."/"..goal.lv
-            local pool=pools[key] or {need=0,rows={}}
+            local pool=pools[key] or {rows={}}
             pools[key]=pool
             local issue=state.issues[i]
             local free=issue and (issue.kind=="missing" or issue.unassigned)
-            if free then pool.need+=1 end
             local cf=repair.podiumPose(p)
             -- Small offsets can be intentional. Group by footprint only
             -- for dependency checks and keep the exact saved pivot.
@@ -3255,7 +3260,12 @@ do
                 row.id~=tostring(p.id) or sourceLevel(row)~=goal.lv or not sameGeometry(p,row) then return false end
             local offset=unpackCf(p.boundsOffset)
             if offset and not sameFrame(offset,row.cf:ToObjectSpace(row.boundsCf)) then return false end
-            return not goal.slots or not difference(goal.slots,project(goal.pivot,row.salePoints))
+            if goal.slots and difference(goal.slots,project(goal.pivot,row.salePoints)) then return false end
+            if not repair.samePodiumHeight(goal.pivot,row.cf) then
+                t.heightMismatch=true
+                return false,"height"
+            end
+            return true
         end
         for _,row in ipairs(state.physical) do
             if row.category=="Shelves" and repair.podiumNames[row.id] then jobs.visible+=1 end
@@ -3264,14 +3274,18 @@ do
             if not pool then exclude("no matching type on this floor");continue end
             -- A nearby ambiguous piece can be claimed by several saved
             -- layers. Never recycle it as a spare for a different layer.
-            local near,usable=false,false
+            local near,usable,wrongHeight=false,false,false
             for _,t in ipairs(targets) do
                 if t.pool~=pool then continue end
                 if (row.cf.Position-t.goal.pivot.Position).Magnitude<=2 then near=true;break end
-                if t.free and fits(t,row) then usable=true end
+                if t.free then
+                    local ok,reason=fits(t,row)
+                    if ok then usable=true
+                    elseif reason=="height" then wrongHeight=true end
+                end
             end
             if near then exclude("too close to a target")
-            elseif not usable then exclude("no compatible open target")
+            elseif not usable then exclude(wrongHeight and "different height" or "no compatible open target")
             else table.insert(pool.rows,row) end
         end
         -- A new preview, never an automatic retry, can start with a
@@ -3281,7 +3295,6 @@ do
         if deferred and deferred.bp~=bp then deferred=nil end
         for _,pool in pairs(pools) do
             jobs.available+=#pool.rows
-            if #pool.rows>pool.need then jobs.surplus=true end
             table.sort(pool.rows,function(a,b)
                 if deferred and (a.guid==deferred.guid)~=(b.guid==deferred.guid) then
                     return b.guid==deferred.guid
@@ -3298,7 +3311,10 @@ do
         end)
         local held,steps={},nil
         for _,t in ipairs(targets) do
-            if held[t.column] then continue end
+            if held[t.column] then
+                if held[t.column]=="height" then jobs.heightHeld+=1 end
+                continue
+            end
             local issue,row=state.issues[t.i],nil
             if t.free then
                 for j,candidate in ipairs(t.pool.rows) do
@@ -3323,12 +3339,22 @@ do
                 jobs[#jobs+1]={i=t.i,row=row,pivot=t.goal.pivot,column=t.column}
                 if #jobs>=repair.guestMoveLimit then break end
             else
-                held[t.column]=true
+                held[t.column]=t.heightMismatch and "height" or true
+                if t.heightMismatch then
+                    jobs.heightHeld+=1
+                    table.insert(jobs.firstLayers,t.i)
+                end
                 if not jobs.firstHold then
-                    local why=not t.free and issue and (issue.reason or issue.kind) or "no compatible loose spare"
+                    local why=t.heightMismatch and "floor podiums stay at their current height" or
+                        not t.free and issue and (issue.reason or issue.kind) or "no compatible loose spare"
                     jobs.firstHold="Held column at #"..t.i.." | "..why
                 end
             end
+        end
+        -- A spare at floor height cannot be spent on the remaining raised
+        -- targets. Count surplus only after assigning compatible sources.
+        for _,pool in pairs(pools) do
+            if #pool.rows>0 then jobs.surplus=true;break end
         end
         return jobs,remaining
     end
@@ -3337,6 +3363,10 @@ do
             remaining,jobs.targets,jobs.visible,jobs.available,jobs.excluded or 0,jobs.podiumCount or #jobs))
         for reason,count in pairs(jobs.reasons) do log("Podiums excluded | "..reason.." x"..count) end
         if jobs.firstHold then log(jobs.firstHold) end
+        if jobs.heightHeld>0 then
+            log("Podium targets held by height | "..jobs.heightHeld.." | No lifting or replacement orders.")
+            for _,i in ipairs(jobs.firstLayers) do log("First held layer #"..i) end
+        end
         if jobs.onGrid then log("Podiums aligned to grid but off target | "..jobs.onGrid) end
     end
 end
@@ -3686,7 +3716,7 @@ local sessionProgress={}
 local function readProgress(bp,plot)
     local p={format="plotcopier-progress-1",
         name=bp.name,created=bp.created or 0,plot=plot.Name,
-        owner=player.UserId,attempts={},held={},lastMissing={},updated=os.time()}
+        owner=player.UserId,partCount=#bp.parts,attempts={},held={},lastMissing={},updated=os.time()}
     local path=progressPath(bp,plot)
     local old=sessionProgress[path]
     if not old and type(readfile)=="function" and fileMayExist(path) then
@@ -3696,6 +3726,13 @@ local function readProgress(bp,plot)
     if type(old)=="table" and old.format==p.format and old.name==p.name and
         old.created==p.created and old.plot==p.plot and old.owner==p.owner then
         if type(old.attempts)=="table" then p.attempts=old.attempts end
+        -- A prior completed scan can flag unexpectedly missing pieces, but
+        -- cannot establish whether the owner removed them or they are loading.
+        if repair.guest and p.created~=0 and type(old.lastMissing)=="table" and
+            ((old.hasScan==true and old.partCount==p.partCount) or (old.partCount==nil and #old.lastMissing>0)) then
+            p.lastMissing=old.lastMissing
+            p.hasScan=true
+        end
         if type(old.held)=="table" then
             for key,record in pairs(old.held) do
                 local piece=bp.parts[tonumber(key)]
@@ -4109,16 +4146,25 @@ function repair.showSale(i,goal,floor,origin)
 end
 local function showTargets(own,origin,bp,state,only)
     local remaining=#bp.parts-state.count
-    if remaining>64 then return end
     local base=own:FindFirstChild("Base")
     local floor=base and base:FindFirstChild("Floor")
     if not floor or not floor:IsA("BasePart") then return end
+    -- A stack of overlapping markers obscures the first held selling square.
+    -- Keep this guide available even while many other items are missing.
+    if not only and state.guestJobs and state.guestJobs.heightHeld>0 then
+        for _,i in ipairs(state.guestJobs.firstLayers) do
+            if #targetMarks>=24 then break end
+            repair.showSale(i,state.goals[i],floor,origin)
+        end
+    end
+    if remaining>64 then return end
     for i,p in ipairs(bp.parts) do
         local issue=state.issues[i]
         if not issue then continue end
         if only and i~=only then continue end
         if remaining>12 and (p.category~="Shelves" or #targetMarks>=(repair.isPodium(p) and 24 or 12)) then continue end
         local goal=state.goals[i]
+        if goal and not only and state.guestJobs and state.guestJobs.heightHeld>0 then continue end
         if goal and (issue.kind=="missing" or issue.kind=="off" or issue.podium or issue.unassigned) then
             repair.showSale(i,goal,floor,origin)
             continue
@@ -4295,6 +4341,7 @@ local function checkSpots()
         "Moves off. See COPY LOG for setup and spot details."
     if repair.guest then
         local jobs,remaining=repair.guestPodiums(bp,state)
+        state.guestJobs=jobs
         if remaining>0 then repair.logGuestPodiums(jobs,remaining) end
         if jobs.vehicles>0 then log(jobs.vehicles.." vehicle spots left for the owner.") end
         detail.Text="Use MOVE PODIUMS to review selling squares."
@@ -4350,6 +4397,10 @@ local function checkSpots()
         detail.Text=hint..((#panelMarks>0 or #targetMarks>0) and ("  "..detail.Text) or "")
     end
     local label=c.snapped>0 and c.snapped==c.off and "grid offsets" or "off"
+    if state.guestJobs and state.guestJobs.heightHeld>0 then
+        detail.Text=state.guestJobs.heightHeld.." held by height. Floor squares stay down."..
+            (#targetMarks>0 and " Cyan marks the next layers." or "")
+    end
     inform(string.format("%d/%d correct | %d %s | %d missing | %d held",
         state.count,#bp.parts,c.off,label,c.missing,held),state.count<#bp.parts)
     return state
@@ -4547,6 +4598,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         for i=1,total do
             if not state.matched[i] then remaining[#remaining+1]=i end
         end
+        progress.hasScan=true
         writeProgress(progress,path,remaining)
     end
     local function hold(i,guid,spot,prior)
@@ -4708,6 +4760,10 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
     end
     local function place(i,spot,tile)
         if repair.ownerSupplies(bp.parts[i]) or repair.ownerVehicle(bp.parts[i]) or not active() then return false end
+        if baseline.guestOrders and not baseline.guestOrders[i] then
+            log("Held #"..i.." outside the confirmed guest order list. Preview again.")
+            return false
+        end
         local key=tostring(i)
         local wall=state.issues[i] and state.issues[i].wall
         local panel=state.issues[i] and state.issues[i].panel
@@ -5195,6 +5251,7 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             local label=(job.offset and row.category or "Podium").." #"..i
             local event=remote("MoveItem")
             if not event or event.Name~="MoveItem" or not repair.sameGuestJob(job,current[1])
+                or (job.column and not repair.samePodiumHeight(row.cf,job.pivot))
                 or not row.object:IsDescendantOf(own) or tostring(row.object:GetAttribute("GUID"))~=row.guid then
                 moveFailure=label.." changed or unavailable. Preview again."
                 log(moveFailure)
@@ -5720,6 +5777,10 @@ local function paste(onlyLevel,request)
             for _,reason in ipairs(guestJobs.gridHolds or {}) do log(reason) end
             if guestJobs.vehicles>0 then log(guestJobs.vehicles.." vehicle spots left for the owner. No vehicle orders.") end
             local orderable,heldOutdoor,heldType=false,0,"elevator"
+            state.guestOrders={}
+            local earlier={}
+            for _,i in ipairs(progress.lastMissing) do if type(i)=="number" then earlier[i]=true end end
+            guestJobs.recheck={}
             for i,issue in pairs(state.issues) do
                 if repair.holdGuestOutdoor(bp.parts[i],issue) then
                     heldOutdoor+=1
@@ -5729,12 +5790,19 @@ local function paste(onlyLevel,request)
                         local label=id=="280" and "Elevator" or ("Outdoor "..id)
                         log(label.." #"..i.." held after "..issue.attempts.." attempts. Check the spot with the owner.")
                     end
-                elseif (issue.kind=="missing" or issue.kind=="partial") and not repair.ownerSupplies(bp.parts[i])
-                    and not repair.ownerVehicle(bp.parts[i]) then orderable=true end
+                elseif not podiumOnly and (issue.kind=="missing" or issue.kind=="partial" or issue.support)
+                    and not repair.ownerSupplies(bp.parts[i]) and not repair.ownerVehicle(bp.parts[i]) then
+                    state.guestOrders[i]=true
+                    if not issue.support then orderable=true end
+                    if progress.hasScan and not earlier[i] then table.insert(guestJobs.recheck,i) end
+                end
             end
             if #guestJobs==0 and (podiumOnly or not orderable) then
                 disarm()
-                if guestRemaining>0 and guestRemaining==guestJobs.onGrid then
+                if guestJobs.heightHeld>0 then
+                    detail.Text="Floor squares cannot be raised. Use CHECK SPOTS to see the next layers."
+                    inform("Podiums held by height | "..guestJobs.heightHeld.." | No orders sent.")
+                elseif guestRemaining>0 and guestRemaining==guestJobs.onGrid then
                     detail.Text="The editor snapped these squares to the grid. CHECK SPOTS shows the difference."
                     inform("Podiums off target | "..guestRemaining.." | No orders sent.")
                 elseif guestRemaining>0 then
@@ -5810,6 +5878,12 @@ local function paste(onlyLevel,request)
         and (not overlap or armed.overlap) and (not profile or armed.moves)
     if valid then
         local oldJobs=armed.guestJobs or {}
+        for i in pairs(state.guestOrders or {}) do
+            if not armed.guestOrders or not armed.guestOrders[i] then valid=false;break end
+        end
+        for i in pairs(armed.guestOrders or {}) do
+            if not state.guestOrders or not state.guestOrders[i] then valid=false;break end
+        end
         if #oldJobs~=#guestJobs or (#guestJobs>0 and os.clock()>=marksExpire) then valid=false end
         for j,job in ipairs(guestJobs) do
             if not repair.sameGuestJob(job,oldJobs[j]) then valid=false;break end
@@ -5835,7 +5909,7 @@ local function paste(onlyLevel,request)
         showFloors(bp,state)
         armed={trial=profile and profile.furnitureOnly,mixed=profile and profile.mixed,bp=bp,plot=own,origin=origin,overlap=overlap,approved=approved,podiumJobs=podiumJobs,
             matched=state.matched,moves=profile~=nil,tiles=tileBudget,onlyLevel=onlyLevel,ceilingJobs=ceilingJobs,
-            guestJobs=guestJobs,podiumOnly=podiumOnly,podiumButton=podiumButton}
+            guestJobs=guestJobs,guestOrders=state.guestOrders,podiumOnly=podiumOnly,podiumButton=podiumButton}
         local warning=(repeatPreview and "Plot changed. " or "")..(overlap and "Overlap risk. " or "")
         local ceilingPreview
         if ceilings>0 then
@@ -5903,12 +5977,22 @@ local function paste(onlyLevel,request)
                 inform(warning.."@"..repair.guest.owner.Name.." | Move "..#guestJobs.." of "..guestRemaining.." podiums?")
                 return
             end
-            local action=guestJobs.podiumCount.." purple podiums"
+            local action=guestJobs.heightHeld>0 and (guestJobs.heightHeld.." held by height") or
+                (guestJobs.podiumCount.." purple podiums")
             local offsets=#guestJobs-guestJobs.podiumCount
             if offsets>0 then action..=" | "..offsets.." amber height fixes" end
-            detail.Text=action.." | Other placements may cost currency."
+            detail.Text=action..(next(state.guestOrders) and " | Other placements may cost currency." or " | No purchases.")
             log(detail.Text.." No podium purchases.")
             if #guestJobs>0 then pasteButton.Text="CONFIRM + MOVE "..#guestJobs end
+        end
+        if guestJobs.recheck and #guestJobs.recheck>0 then
+            table.sort(guestJobs.recheck)
+            log("Previously matched, now missing or incomplete | "..table.concat(guestJobs.recheck,", ",1,math.min(32,#guestJobs.recheck)))
+            pasteButton.Text="CONFIRM REPAIR"
+            detail.Text=(guestJobs.heightHeld>0 and (guestJobs.heightHeld.." held by height. ") or "")..
+                "Check the plot has loaded. Repair may cost currency."
+            inform(warning.."@"..repair.guest.owner.Name.." | "..#guestJobs.recheck.." previously matched. Review before ordering.",true)
+            return
         end
         if profile and profile.furnitureOnly then
             if profile.mixed then

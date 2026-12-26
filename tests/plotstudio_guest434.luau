@@ -83,7 +83,9 @@ do
             {ItemId="124",Category="Shelves",GUID=guid,Storey=0})
         obj.Size,obj.boundsCf=Vector3.new(7.6,.6,10.05),box
         mock.new("Attachment","SnapPoint1",obj,{SlotWidth=6,SlotDepth=6})
-        local pos=CFrame.new(-72+15*((i-1)%10),.375,-78+12*math.floor((i-1)/10))
+        -- Supply each layer twice so the reviewed subset still matters.
+        local height=unpackCf(parts[(i-1)%30+1].cf).Y
+        local pos=CFrame.new(-72+15*((i-1)%10),height,-78+12*math.floor((i-1)/10))
         if i==1 then pos=unpackCf(parts[1].cf) end
         setPose(obj,origin*pos)
         podiums[guid]=obj
@@ -101,7 +103,8 @@ do
         and #move.calls==0 and #place.calls==0,status.Text)
     -- A source changed after preview. The second press must refresh,
     -- never approve a move from a position the user has not reviewed.
-    setPose(panelMarks[1].Adornee,origin*CFrame.new(-60,.375,0))
+    local changed=panelMarks[1].Adornee
+    setPose(changed,changed:GetPivot()+Vector3.new(3,0,0))
     tap()
     assert(armed and #panelMarks==29 and #move.calls==0 and #place.calls==0,status.Text)
     local selected,prior={},{}
@@ -117,6 +120,7 @@ do
     for _,args in ipairs(move.calls) do
         local guid=args[1]
         assert(selected[guid] and not used[guid] and args[8]==marker,"Moved an unapproved or repeated item")
+        assert(math.abs(prior[guid].Y-args[2].Y)<=.10,"Moved a spare to a different layer")
         used[guid]=true
     end
     local untouched=0

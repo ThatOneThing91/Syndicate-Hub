@@ -76,10 +76,16 @@ do
         local obj=mock.new("Model","Modern Large Floor Podium",shelves,
             {Category="Shelves",ItemId="124",GUID=guid,Storey=0})
         obj.Size=Vector3.new(7.6,.6,10.05)
-        obj.CFrame=origin*CFrame.new(45-18*((n-1)%6),.375,-72+15*math.floor((n-1)/6))
+        -- Two loose copies per elevation. The surplus 31st is a third
+        -- eligible source for the top layer during the second delivery.
+        local layer=math.min(14,math.floor((n-1)/2))
+        obj.CFrame=origin*CFrame.new(45-18*((n-1)%6),.375+.75*layer,-72+15*math.floor((n-1)/6))
         staged[guid]=obj
     end
     local move=mock.remote("MoveItem",function(guid,cf)
+        if staged[guid] and staged[guid]:GetAttribute("Category")=="Shelves" then
+            assert(math.abs(staged[guid]:GetPivot().Y-cf.Y)<=.10,"Guest podium changed elevation")
+        end
         if staged[guid] then staged[guid]:PivotTo(cf) end
     end)
     local place=mock.remote("PlaceItem",function(id,cat,cf,_,_,_,_,lv)

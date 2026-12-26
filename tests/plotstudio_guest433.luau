@@ -90,7 +90,10 @@ do
             obj.Size=Vector3.new(7.6,.6,10.05)
             obj.boundsCf=box
             mock.new("Attachment","SnapPoint1",obj,{SlotWidth=6,SlotDepth=6})
-            local pos=CFrame.new(-72+15*((i-1)%10),.375,-78+12*math.floor((i-1)/10))
+            -- Stage two sets at their respective layer heights, away from
+            -- the stacks. The resumed base is still 0.05 studs low.
+            local height=unpackCf(parts[(i-1)%30+1].cf).Y
+            local pos=CFrame.new(-72+15*((i-1)%10),height,-78+12*math.floor((i-1)/10))
             if resume and i==60 then pos=CFrame.new(43,.375,68)*facing end
             setPose(obj,origin*pos)
             staged[guid]=obj
@@ -101,6 +104,9 @@ do
         assert(armed and #panelMarks==30 and #move.calls==0 and #place.calls==0,status.Text)
         local approved,used={},{}
         for _,mark in ipairs(panelMarks) do approved[mark.Adornee:GetAttribute("GUID")]=true end
+        for _,job in ipairs(armed.guestJobs) do
+            assert(math.abs(job.pivot.Y-job.row.cf.Y)<=.10,"Preview chose a spare on a different layer")
+        end
         if resume then assert(approved.unit60,"Do not order a spare over a snapped first layer") end
         preview()
         if behavior=="quarter" or behavior=="bad-height" then

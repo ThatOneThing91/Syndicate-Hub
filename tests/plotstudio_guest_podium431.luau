@@ -64,6 +64,7 @@ do
     local move=mock.remote("MoveItem",function(guid,cf)
         if pending then early=true end
         if reject or not staged[guid] then return end
+        assert(math.abs(staged[guid]:GetPivot().Y-cf.Y)<=.10,"Guest podium changed elevation")
         pending=true
         local due=mock.time+.55
         mock.onWait=function()
@@ -112,7 +113,7 @@ do
     local upstairs=supply("124","otherLevel",CFrame.new(10,15.5,0),1)
     for i=0,13 do
         local guid="supply"..i
-        staged[guid]=supply("124",guid,CFrame.new((i%7)*12-36,.5,math.floor(i/7)*18-30))
+        staged[guid]=supply("124",guid,CFrame.new((i%7)*12-36,layer(i+1).Y,math.floor(i/7)*18-30))
     end
     tap()
     assert(armed and #move.calls==0 and #items.calls==1,"Staged podiums require confirmation")
@@ -180,13 +181,16 @@ do
     for _,obj in ipairs(shelves:GetChildren()) do obj:Destroy() end
     table.clear(move.calls)
     table.clear(staged)
+    -- Duplicate the top layer so all lower layers and the separate
+    -- ground square remain usable while that identity is ambiguous.
     for i=0,14 do
         local guid="batch"..i
-        staged[guid]=supply("124",guid,CFrame.new((i%5)*14-28,.5,math.floor(i/5)*15-33))
+        local y=i==0 and layer(14).Y or i==1 and single.Y or layer(i-1).Y
+        staged[guid]=supply("124",guid,CFrame.new((i%5)*14-28,y,math.floor(i/5)*15-33))
     end
     rebuild=true
     staged.batch1:SetAttribute("Storey",nil)
-    local duplicate=supply("124","batch0",CFrame.new(42,.5,-33))
+    local duplicate=supply("124","batch0",CFrame.new(42,layer(14).Y,-33))
     tap()
     assert(armed and #panelMarks==14 and #move.calls==0,status.Text)
     for _,mark in ipairs(panelMarks) do assert(mark.Adornee:GetAttribute("GUID")~="batch0") end
