@@ -226,7 +226,10 @@ local function fixture(options)
   if options.deactivateAfterBid then bidButton.Active=false end
   if options.onBid then options.onBid(counts.bids,ThisHubInstance.ActiveAuctionAreaGarage) end
  end}
- local RequestAuctionPause={FireServer=function() counts.pauses+=1 end}
+ local RequestAuctionPause={FireServer=function()
+  if options.onPause then options.onPause() end
+  counts.pauses+=1
+ end}
  function ThisHubInstance.EnsureBidPosition()
   counts.position+=1
   if options.onPosition then options.onPosition(State,ThisHubInstance) end
@@ -696,33 +699,77 @@ do
  end
  for _,kind in ipairs({'instance','name','id','idString','username'}) do
   local f=start()
-  f.advance(.75)
-  assert(not f.button.Active and f.counts.bids==1 and f.counts.pauses==0,
-   'inactive BID or expired receipt was mistaken for confirmation')
+  f.advance(.075)
+  assert(not f.button.Active and f.counts.bids==1 and f.counts.pauses==1,
+   'disabled BID stalled the pause until a late acknowledgement')
+  f.advance(.7)
   local winner=({instance=f.player,name=f.player.Name,id=f.player.UserId,idString=tostring(f.player.UserId),
    username='@'..f.player.Name:lower()})[kind]
   f.update(110,'Bidding',winner,120,f.garage);f.advance(.15)
-  assert(f.counts.pauses==1,'late winning update lost the pending pause: '..kind)
+  assert(f.counts.pauses==1,'late winning update duplicated the pause: '..kind)
   f.button.Active=true
   f.update(110,'Bidding',winner,120,f.garage);f.advance(.65)
   assert(f.counts.pauses==1 and f.counts.bids==1,'repeated a bid or pause while leading')
   f.stop()
  end
- print('PASS delayed local confirmation pauses once even if the accepted bid disabled its button')
+ print('PASS one pause with disabled BID and a delayed local confirmation in all supported formats')
 
  do
   local f=start({opening=100})
   f.update(110,'Bidding',nil,120,f.garage)
-  f.advance(.8)
-  assert(f.counts.bids==1 and f.counts.pauses==0,'workers repeated an unanswered bid too soon')
-  f.advance(.3)
-  assert(f.counts.bids==2 and f.counts.pauses==0,'an unanswered bid blocked retry or caused a pause')
+  f.advance(.08)
+  assert(f.counts.bids==1 and f.counts.pauses==1,'missing bidder identity stalled the pause')
+  f.advance(3)
+  assert(f.counts.bids==1 and f.counts.pauses==1 and not f.hub.AuctionCompletion,
+   'an unanswered bid repeated or counted as a win')
   f.update(110,'Bidding',f.player,120,f.garage)
   f.advance(.5)
-  assert(f.counts.bids==2 and f.counts.pauses==1,'retry discarded delayed player identity')
+  assert(f.counts.bids==1 and f.counts.pauses==1,'late same-price resolution duplicated an action')
   f.stop()
  end
- print('PASS pending bid waits before retry and accepts delayed same-price identity')
+ print('PASS active button and a delayed same-price identity never repeat a bid or pause')
+
+ do
+  local f=start({opening=100})
+  f.container.children={}
+  f.advance(.08)
+  assert(f.counts.pauses==1,'BID removal after the bid stranded its pause')
+  local replacement=object('TextButton','BidButton')
+  replacement.Parent=f.container
+  f.container.children={replacement}
+  f.advance(1.5)
+  assert(f.counts.bids==1 and f.counts.pauses==1,'replaced BID started a second bid')
+  f.stop()
+ end
+ print('PASS replacing the BID control in the same auction does not lose or repeat the pause')
+
+ do
+  local attempts=0
+  local f=start({opening=100,onPause=function()
+   attempts+=1
+   if attempts==1 then error('simulated pause transport failure') end
+  end})
+  f.advance(.4)
+  assert(attempts==1 and f.counts.bids==1 and f.counts.pauses==0,'failed pause retried too early')
+  f.advance(1.5)
+  assert(attempts==2 and f.counts.bids==1 and f.counts.pauses==1,'pause retry repeated the bid')
+  f.stop()
+ end
+ print('PASS a failed pause retries only the pause without bidding again')
+
+ do
+  local f=start({opening=100})
+  f.advance(.1)
+  assert(f.counts.bids==1 and f.counts.pauses==1)
+  f.update(120,'Bidding',f.otherPlayer,130,f.garage)
+  f.advance(.17)
+  assert(f.counts.bids==2 and f.counts.pauses==1,'outbid did not get a fresh window')
+  f.update(120,'Bidding',f.otherPlayer,130,f.garage)
+  f.advance(1.5)
+  assert(f.counts.bids==2 and f.counts.pauses==2,'an unchanged rival update repeated a bid or stopped the pause')
+  f.stop()
+ end
+ print('PASS a confirmed outbid after silent pause rearms exactly once, including duplicate rival reports')
 
  do
   local f=start()
@@ -746,20 +793,56 @@ do
  end
  print('PASS a pre-existing lead causes neither a self-bid nor a pause')
 
- for _,invalid in ipairs({'unconfirmed','noEvent','starting','unresolved','unknownName','rival','stale','tied',
-  'otherGarage','newSerial','newRun','stopped','minimum'}) do
-  -- With no bid feed, disable the separate price gate so the worker can still submit.
-  local f=start({opening=100,deactivateAfterBid=true,noBidUpdate=invalid=='noEvent',enabled=invalid~='noEvent'})
+ do
+  local f=fixture({opening=100})
+  f.toggle(true,f.garage)
+  f.update(110,'Bidding',nil,120,f.garage)
+  f.bid();f.pause();f.advance(.03)
+  f.update(110,'Bidding',f.otherPlayer,120,f.garage)
+  f.update(120,'Bidding',nil,130,f.garage)
+  f.advance(1.2)
+  assert(f.counts.bids==1 and f.counts.pauses==1,'late identity at the old price triggered a rebid')
+  f.update(120,'Bidding',f.otherPlayer,130,f.garage);f.advance(.2)
+  assert(f.counts.bids==2 and f.counts.pauses==2,'fresh rival at a higher price failed to rearm')
+  f.stop()
+ end
+ print('PASS resolving the previous price is not a new outbid')
+
+ do
+  local f=fixture({opening=100,enabled=false,farming=false})
+  f.hub.ActiveAuctionAreaGarage=nil
+  f.bid();f.pause();f.advance(.14)
+  assert(f.counts.bids==1 and f.counts.pauses==1,'manual auction without garage metadata stalled')
+  f.advance(1.5)
+  assert(f.counts.bids==1 and f.counts.pauses==1,'manual auction repeated the submission')
+  f.stop()
+ end
+ print('PASS manual auction with only the bidding panel still sends one bid and one pause')
+
+ for _,feed in ipairs({'unconfirmed','noEvent','starting','unresolved','unknownName','otherGarage'}) do
+  local f=start({opening=100,deactivateAfterBid=true,noBidUpdate=feed=='noEvent',enabled=feed~='noEvent'})
   local g=f.garage
-  if invalid=='unresolved' then f.update(110,'Bidding',nil,120,g)
-  elseif invalid=='unknownName' then f.update(110,'Bidding','TestPlayerTwo',120,g)
-  elseif invalid=='rival' then f.update(110,'Bidding',f.otherPlayer,120,g)
-  elseif invalid=='starting' then f.update(110,'Starting',f.player,120,g)
+  if feed=='unresolved' then f.update(110,'Bidding',nil,120,g)
+  elseif feed=='unknownName' then f.update(110,'Bidding','TestPlayerTwo',120,g)
+  elseif feed=='starting' then f.update(110,'Starting',f.player,120,g)
+  elseif feed=='otherGarage' then f.update(110,'Bidding',f.player,120,object('Model','Unrelated')) end
+  f.advance(.015)
+  assert(f.counts.pauses==0,'unrelated update prematurely triggered pause: '..feed)
+  f.advance(.07)
+  assert(f.counts.pauses==1 and f.counts.bids==1 and not f.hub.AuctionCompletion,'missing fallback: '..feed)
+  f.stop()
+ end
+ print('PASS no usable bidder update still pauses after the short guard without declaring a win')
+
+ for _,invalid in ipairs({'rival','stale','tied','newSerial','newRun','stopped','minimum','closed'}) do
+  local f=start()
+  local g=f.garage
+  if invalid=='rival' then f.update(110,'Bidding',f.otherPlayer,120,g)
   elseif invalid=='stale' or invalid=='tied' then
    f.update(120,'Bidding',f.otherPlayer,130,g)
    f.update(invalid=='stale' and 110 or 120,'Bidding',f.player,130,g)
-  elseif invalid=='otherGarage' then f.update(110,'Bidding',f.player,120,object('Model','Unrelated'))
-  elseif invalid~='unconfirmed' then
+  elseif invalid=='closed' then f.close(true)
+  else
    if invalid=='newSerial' then
     f.toggle(false,g);f.toggle(true,g);f.update(100,'Starting',nil,110,g)
    elseif invalid=='newRun' then f.runIds.Farming+=1
@@ -771,14 +854,14 @@ do
   assert(f.counts.pauses==0,'invalid confirmation authorized pause: '..invalid)
   f.stop()
  end
- print('PASS unconfirmed, rival, stale and unrelated bids cannot pause or escape lifecycle guards')
+ print('PASS a rival, stale bid or lifecycle change cancels the pending pause')
 
  do
   local f=start()
-  f.update(110,'Bidding',nil,120,f.garage);f.advance(.14)
+  f.update(110,'Bidding',nil,120,f.garage);f.advance(.004)
   assert(f.counts.pauses==0)
-  f.update(110,'Bidding',f.player,120,f.garage);f.advance(.15)
-  assert(f.counts.pauses==1,'same-price winner resolution was discarded')
+  f.update(110,'Bidding',f.player,120,f.garage);f.advance(.02)
+  assert(f.counts.pauses==1,'same-price winner resolution should pause before the timer')
   f.stop()
  end
  for _,kind in ipairs({'unknown','rival'}) do
@@ -795,8 +878,8 @@ do
   local f=start({opening=100})
   f.update(110,'Bidding',f.player,120,f.garage);f.advance(.5)
   assert(f.counts.bids==1 and f.counts.pauses==1,'first lead did not pause exactly once')
-  f.update(120,'Bidding',f.otherPlayer,130,f.garage);f.advance(.15)
-  assert(f.counts.bids==2 and f.counts.pauses==1,'rebid must wait for its own confirmation')
+  f.update(120,'Bidding',f.otherPlayer,130,f.garage);f.advance(.045)
+  assert(f.counts.bids==2 and f.counts.pauses==1,'rebid must get its own pause window')
   f.update(130,'Bidding',f.player,140,f.garage);f.advance(.5)
   assert(f.counts.bids==2 and f.counts.pauses==2,'regained lead failed to rearm a single pause')
   f.stop()
@@ -810,15 +893,15 @@ do
   local second=object('Model','Second garage',{StartingBid=100})
   f.toggle(false,f.garage);f.toggle(true,second)
   f.update(100,'Starting',nil,110,second)
-  f.button.Active=true;f.advance(.15)
+  f.button.Active=true;f.advance(.035)
   assert(f.counts.bids==2 and f.counts.pauses==1,'the next auction inherited a lead')
-  f.update(120,'Bidding',f.player,130,f.garage);f.advance(.15)
+  f.update(120,'Bidding',f.player,130,f.garage);f.advance(.025)
   assert(f.counts.pauses==1,'a late confirmation applied to another garage')
   f.update(110,'Bidding',f.player,120,second);f.advance(.15)
   assert(f.counts.pauses==2,'the next auction inherited a pause latch')
   f.stop()
  end
- print('PASS each auction needs its own confirmation even when the bidding panel stays open')
+ print('PASS each auction has its own bid and pause window even when the panel stays open')
 end
 
 do

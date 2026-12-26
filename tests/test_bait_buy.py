@@ -22,6 +22,9 @@ else:
 start = source.index("section(shop,'AUTO BUY BAIT')")
 end = source.index('\nend)\nif not baitInitOK', start)
 buyer = source[start:end]
+start = source.index('-- Isolate preset controller locals')
+end = source.index('end -- End isolated automation preset controller scope', start)
+presets = source[start:end] + 'end\n'
 
 harness = r'''
 local function signal()
@@ -69,12 +72,34 @@ local function make(options)
  local gui={Parent=true}
  local shop={}
  local function section() end
- local selectBait,enableBait
- local function dropdown(_,title,_,_,callback)
-  assert(title=='Bait to auto-buy');selectBait=callback
+ local selectBait,enableBait,applyAutomationPreset,applyAutomationPreset2
+ local resizeHooks={}
+ local toggleSetters=setmetatable({},{__index=function() return function() return true end end})
+ local function quickSellModeSetter() return true end
+ local function notify(message) error(message) end
+ local selection,active,enabledWith={},false,{}
+ local function dropdown(_,title,_,values,callback)
+  assert(title=='Bait to auto-buy')
+  selectBait=function(names) selection=table.clone(names);callback(names) end
+  return {
+   Get=function() return table.clone(selection) end,
+   SetOptions=function(_,newValues,names,refreshOpen)
+    assert(refreshOpen and table.concat(newValues,',')==table.concat(values,','))
+    selection=table.clone(names)
+   end,
+  }
  end
  local function toggle(_,title,_,_,callback)
-  assert(title=='Auto Buy Bait');enableBait=callback
+  assert(title=='Auto Buy Bait')
+  enableBait=function(value)
+   if active~=value then
+    active=value
+    if active then table.insert(enabledWith,table.concat(selection,',')) end
+    callback(value)
+   end
+   return true
+  end
+  toggleSetters[title]=enableBait
  end
  local function connect(event,callback) return event:Connect(callback) end
  local warnings={}
@@ -138,8 +163,11 @@ local function make(options)
  local events={FindFirstChild=function(_,name) assert(name=='FishingBait');return folderPresent and folder or nil end}
  local replicated={FindFirstChild=function(_,name) assert(name=='Events');return events end}
  local game={GetService=function(_,name) assert(name=='ReplicatedStorage');return replicated end}
-'''+buyer+r'''
+'''+buyer+'\n'+presets+r'''
  return {
+  preset=applyAutomationPreset,preset2=applyAutomationPreset2,
+  selection=function() return table.concat(selection,',') end,
+  enabled=function() return active end,enabledWith=enabledWith,
   select=function(names) selectBait(names) end,
   enable=function(value) enableBait(value) end,
   update=function(data) changedSignal:fire(data or snapshot()) end,
@@ -167,6 +195,32 @@ local function test(name,fn)
  fn();tests+=1;print('PASS '..name)
 end
 
+test('main preset replaces prior bait before enabling and restores disabled settings',function()
+ local e=make({stock={Worm=5,Minnow=8,Shrimp=3,Squid=3}})
+ e.select({'Worm','Minnow'});e.preset(true);e.preset(true)
+ assert(e.enabled() and e.selection()=='Shrimp,Squid')
+ assert(#e.enabledWith==1 and e.enabledWith[1]=='Shrimp,Squid')
+ e.untilDone(function() return e.confirmed('Shrimp')==3 and e.confirmed('Squid')==3 end)
+ e.preset(false);e.runFor(3)
+ assert(not e.enabled() and e.selection()=='Worm,Minnow')
+ assert(#e.calls.buy==6 and e.stock('Worm')==5 and e.stock('Minnow')==8)
+ e.close()
+end)
+test('main preset restores an active manual buyer independently of preset 2',function()
+ local e=make({stock={Minnow=2,Shrimp=1,Squid=1}})
+ e.select({'Minnow'});e.enable(true);e.preset2(true)
+ assert(e.enabled() and e.selection()=='Minnow')
+ e.preset(true);e.preset2(false);e.preset2(true)
+ assert(e.enabled() and e.selection()=='Shrimp,Squid')
+ e.untilDone(function() return e.confirmed('Shrimp')==1 and e.confirmed('Squid')==1 end)
+ assert(e.stock('Minnow')==2)
+ e.preset(false)
+ assert(e.enabled() and e.selection()=='Minnow')
+ e.untilDone(function() return e.confirmed('Minnow')==2 end)
+ e.preset2(false)
+ assert(e.enabled() and e.selection()=='Minnow' and e.calls.peak==1)
+ e.close()
+end)
 test('missed Changed plus failed initial GetState recovers without toggling',function()
  local e=make({stock={Squid=3},stateFailures=1})
  e.select({'Squid'});e.enable(true)

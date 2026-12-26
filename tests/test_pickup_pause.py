@@ -497,38 +497,92 @@ local function assertOutsideActualAuctionZone(f)
 end
 
 if fixture().hub.TryAuctionBid then
- test('a sent bid alone cannot pause or send the player outside or to Lost Found',function()
+ test('one bid pauses promptly even without an identified winner and late updates never duplicate it',function()
+  for _,destination in ipairs({'pickup','lostfound','none'}) do
+   local pickup,lostFound=destination=='pickup',destination=='lostfound'
+   for _,feed in ipairs({'silent','amount only','unknown winner'}) do
+    local f=fixture({enabled=pickup,lostFound=lostFound,activeZone=true,farming=false})
+    f.state.AutoBid=true;f.startWatcher();f.advance(.01)
+    if feed=='amount only' then
+     f.button.Active=false
+     f.bid(5000,nil)
+    elseif feed=='unknown winner' then
+     f.bid(5000,f.player,f.otherGarage)
+     f.bid(5000,f.player,nil,'Starting')
+     f.bid(5000,'Auctioneer')
+    end
+    f.advance(.04)
+    local bids,pauses,lost=f.counts()
+    assert(bids==1 and pauses==0 and lost==0 and #f.moves==0,'skipped the short winner check')
+    f.advance(.06)
+    bids,pauses,lost=f.counts()
+    assert(bids==1 and pauses==1,'missing prompt pause with '..feed..' feed and '..destination)
+    f.button.Active=true
+    if feed=='unknown winner' then f.bid(5000,'Auctioneer') end
+    f.advance(1.5)
+    bids,pauses,lost=f.counts()
+    assert(bids==1 and pauses==1 and lost==(lostFound and 1 or 0),'unanswered bid was repeated')
+    if pickup then assertOutsideActualAuctionZone(f)
+    elseif lostFound then assert(f.hub.IsLostFoundPauseHeld())
+    else assert(not f.hub.HasPauseDestination()) end
+    local moves=#f.moves
+    assert(moves==((pickup or lostFound) and 1 or 0),'unexpected number of stage moves')
+    f.bid(5000,f.player);f.advance(1.5)
+    bids,pauses,lost=f.counts()
+    assert(bids==1 and pauses==1 and lost==(lostFound and 1 or 0) and #f.moves==moves,
+     'late own acknowledgement repeated the bid, pause or staging')
+   end
+  end
+ end)
+
+ test('the fallback cannot pause after the auction closes, completes, or ceases to qualify',function()
+  for _,cancel in ipairs({
+   function(f) f.open(false) end,
+   function(f) f.complete() end,
+   function(f) f.state.AutoBid=false end,
+   function(f) f.state.PauseAuction=false end,
+   function(f) f.state.SelectedArea='Admin Event' end,
+  }) do
+   local f=fixture({activeZone=true,farming=false})
+   f.state.AutoBid=true;f.startWatcher();f.advance(.03)
+   cancel(f);f.advance(.5)
+   local bids,pauses,lost=f.counts()
+   assert(bids==1 and pauses==0 and lost==0 and #f.moves==0 and not f.hub.HasPauseDestination(),
+    'obsolete bid triggered another request or staged the player')
+  end
+ end)
+
+ test('a rival during the winner check cancels the first pause until a new bid',function()
   for _,pickup in ipairs({true,false}) do
    local f=fixture({enabled=pickup,lostFound=not pickup,activeZone=true,farming=false})
    f.state.AutoBid=true;f.startWatcher();f.advance(.03)
-   f.button.Active=false
-   f.bid(5000,f.player,f.otherGarage)
-   f.bid(5000,f.player,nil,'Starting')
-   f.bid(5000,nil)
-   f.advance(.65)
+   f.bid(5500,f.other);f.bid(5000,f.player);f.advance(.2)
    local bids,pauses,lost=f.counts()
-   assert(bids==1 and pauses==0 and lost==0,'unconfirmed bid triggered a pause or Lost Found')
-   assert(#f.moves==0 and not f.hub.HasPauseDestination(),'unconfirmed bid moved or queued the player')
-   f.bid(5500,f.player);f.advance(.2)
+   assert(bids==1 and pauses==0 and lost==0 and #f.moves==0 and not f.hub.HasPauseDestination(),
+    'paused or left while a confirmed rival was ahead')
+   f.advance(.1)
    bids,pauses,lost=f.counts()
-   assert(bids==1 and pauses==1 and lost==(pickup and 0 or 1),'late own lead did not authorize one pause')
+   assert(bids==2 and pauses==0,'expected exactly one fresh bid after the rival')
+   f.bid(6000,f.player);f.advance(1.5)
+   bids,pauses,lost=f.counts()
+   assert(bids==2 and pauses==1 and lost==(pickup and 0 or 1),'regained lead did not trigger one pause')
    assert(f.hub.HasPauseDestination())
    if pickup then assertOutsideActualAuctionZone(f) else assert(f.hub.IsLostFoundPauseHeld()) end
   end
  end)
 
- test('after an outbid each pickup or Lost Found pause requires fresh proof of regained lead',function()
+ test('after an outbid each pickup or Lost Found pause requires a fresh bid and winner check',function()
   for _,pickup in ipairs({true,false}) do
    local f=fixture({enabled=pickup,lostFound=not pickup,activeZone=true,farming=false})
    f.state.AutoBid=true;f.startWatcher();confirmFirstBid(f,.4)
    assert(f.hub.HasPauseDestination())
-   f.bid(5500,f.other);f.advance(.15)
+   f.bid(5500,f.other);f.advance(.03)
    local bids,pauses,lost=f.counts()
    assert(bids==2 and pauses==1 and lost==(pickup and 0 or 1),'rebid reused the first confirmation')
    assert(not f.hub.HasPauseDestination(),'the player left the bidding position before regaining the lead')
    assert((f.root.Position-f.auctionZone.Position).Magnitude<4,'rebid did not return to the auction')
    f.button.Active=false
-   f.bid(5000,f.player);f.bid(6000,f.player,f.otherGarage);f.advance(.15)
+   f.bid(5000,f.player);f.bid(6000,f.player,f.otherGarage);f.advance(.02)
    bids,pauses,lost=f.counts()
    assert(bids==2 and pauses==1 and lost==(pickup and 0 or 1),'stale update or neighboring auction triggered a pause')
    f.bid(6000,f.player);f.advance(.5)
@@ -549,13 +603,18 @@ if fixture().hub.TryAuctionBid then
    f.bid(5500,f.other);f.advance(.2)
    bids,pauses,lost=f.counts()
    assert(#f.moves==0 and lost==0 and pauses==1,'moved away after losing the lead')
-   f.advance(.2)
+   f.advance(.11)
    bids,pauses,lost=f.counts()
    assert(bids==2 and pauses==1 and not f.hub.HasPauseDestination(),'old pause label blocked rebidding')
-   f.bid(6000,f.player);f.advance(.25)
+   f.advance(.14)
    bids,pauses,lost=f.counts()
-   assert(bids==2 and pauses==2 and lost==(pickup and 0 or 1),'stale pause label swallowed the new pause')
+   assert(bids==2 and pauses==2 and lost==(pickup and 0 or 1),'stale pause label swallowed the rebid fallback')
    assert(f.hub.HasPauseDestination())
+   local moves=#f.moves
+   f.bid(6000,f.player);f.advance(1.5)
+   bids,pauses,lost=f.counts()
+   assert(bids==2 and pauses==2 and lost==(pickup and 0 or 1) and #f.moves==moves,
+    'late rebid acknowledgement repeated the pause or stage')
   end
  end)
 
