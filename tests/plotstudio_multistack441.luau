@@ -91,6 +91,7 @@ do
         moved[guid]=(moved[guid] or 0)+1
         pose(objects[guid],cf)
     end)
+    local action=repair.sell.button
     local function tap(count)
         local entry=repair.sell.count
         if count and entry.Text~=tostring(count) then
@@ -98,19 +99,27 @@ do
             local signal=entry:GetPropertyChangedSignal("Text")
             if signal.Fire then signal.Fire() end
         end
-        repair.sell.button.Activated.Fire()
+        action.Activated.Fire()
         assert(not busy,"Stack tool did not release the build lock")
     end
     local function preview(n,buy)
         local orders,moves=#place.calls,#move.calls
         tap(n)
         assert(#place.calls==orders and #move.calls==moves,"Preview sent a request")
-        assert(repair.sell.button.Text=="CONFIRM STACKS",status.Text.." | "..detail.Text)
+        local label=action==repair.stackButton and "CONFIRM MOVES" or "CONFIRM STACKS"
+        assert(armed and armed.stacks and action.Text==label,status.Text.." | "..detail.Text)
         if buy then
             local warning=(status.Text.." "..detail.Text):lower()
             assert(warning:find("cost") or warning:find("allowance"),warning)
         end
     end
+
+    -- A selected save must not override the default standing mode.
+    assert(repair.sell.custom,"Expected a standing start")
+    tap(1)
+    assert(not armed and #place.calls==0 and #move.calls==0,"Missing seed fell back to saved positions")
+    repair.sell.mode.Activated.Fire()
+    assert(not repair.sell.custom,"Saved mode unavailable")
 
     -- Changing the requested count, STOP and a lost allowance all cancel
     -- the earlier confirmation. The visible preview must survive refresh.
@@ -208,10 +217,27 @@ do
     local foot=mock.new("Part","LeftFoot",character)
     foot.CFrame,foot.Size=cf*CFrame.new(0,.8,0),Vector3.new(1,1,1)
     repair.sell.mode.Activated.Fire()
-    assert(repair.sell.custom,"CUSTOM was not selected")
+    assert(repair.sell.custom,"Standing mode unavailable")
+    action=repair.stackButton
+    assert(action.Visible~=false and action.Text=="MOVE PODIUMS","Guest move control unavailable")
     tap(3)
     assert(not armed and #place.calls==2 and #move.calls==43,"Offered a third column without enough loose spares")
     preview(2,true)
+    repair.sell.button.Activated.Fire()
+    assert(#place.calls==2 and #move.calls==43,"Stack Sell Area confirmed a Move Podiums preview")
+    stop()
+    preview(2,true)
+    local other=origin*CFrame.new(-22,baseY,-4)
+    character.HumanoidRootPart.CFrame=other*CFrame.new(0,3.3,0)
+    foot.CFrame=other*CFrame.new(0,.8,0)
+    tap()
+    assert(not armed and #place.calls==2 and #move.calls==43,"Confirmed a stack after stepping off the seed")
+    character.HumanoidRootPart.CFrame=cf*CFrame.new(0,3.3,0)
+    foot.CFrame=cf*CFrame.new(0,.8,0)
+    preview(2,true)
+    local confirmLabel=action.Text
+    updatePlotRows(true)
+    assert(action.Text==confirmLabel,"Plot refresh cancelled the guest move confirmation")
     assert(#targetMarks==2 and #panelMarks==29,"Expected two guides and 29 spares")
     for _,job in ipairs(armed.stacks.jobs) do
         assert(not protected[job.row.guid] and job.row.object~=seed,"Recycling a completed stack or the new anchor")

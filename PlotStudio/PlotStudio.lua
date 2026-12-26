@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.41 | Storage Hunters
+  PLOT COPIER V4.42 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local player=Players.LocalPlayer
 if not player then return end
 local playerGui=player:WaitForChild("PlayerGui")
-local VERSION="4.41"
+local VERSION="4.42"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -52,7 +52,7 @@ local function disarm()
     -- Invalidate the timer and confirmation even when a UI write fails.
     local oldArm,oldCheck=armed,checking
     armed,deletion,checking=nil,nil,nil
-    if repair.guest and repair.stackButton then repair.stackButton.Text="MOVE PODIUMS" end
+    if repair.stackButton then repair.stackButton.Text="MOVE PODIUMS" end
     if repair.guideButton then repair.guideButton.Text="GUIDE SHAPE" end
     clearMarks()
     repair.focus=nil
@@ -421,7 +421,7 @@ do
     -- Use the editor's own active BuildState. It owns the guest request
     -- format and lifetime. Never copy a session into a blueprint or log.
     local buildJob
-    local function guestEditor()
+    local function activeEditor(expectedOwner)
         if not buildJob or not buildJob.module.Parent then
             local scripts=player:FindFirstChild("PlayerScripts")
             local module=RS:FindFirstChild("BuildState",true)
@@ -443,13 +443,13 @@ do
         local editor=buildJob.editor
         if not editor or type(editor.GetBuildOwner)~="function" or type(editor.FireBuildEvent)~="function" then
             buildJob=nil
-            return nil,"BuildState helper unavailable. No guest request sent."
+            return nil,"BuildState helper unavailable. Reopen Build on the selected plot."
         end
         if not editor.isOpen then return nil,"BuildState is closed. Reopen Build on the selected plot." end
         local ok,owner=repair.runNow(editor.GetBuildOwner)
         if not ok then return nil,"Build owner check unavailable. Reopen Build and retry." end
-        if owner~=repair.guest.owner then
-            return nil,"Build owner changed. Reopen Build on @"..repair.guest.owner.Name.."'s plot."
+        if owner~=expectedOwner then
+            return nil,"Build owner changed. Reopen Build on @"..expectedOwner.Name.."'s plot."
         end
         return editor
     end
@@ -457,22 +457,35 @@ do
         local dst,why=repair.destination()
         if dst~=plot or why then return false,why end
         if repair.guest then
-            local editor,reason=guestEditor()
+            local editor,reason=activeEditor(repair.guest.owner)
             return editor~=nil,reason
         end
         return true
     end
+    function repair.ownerStackEditor(plot)
+        local dst,why=repair.destination()
+        if repair.guest or dst~=plot or why or ownPlot()~=plot then
+            return nil,why or "Open Build on your own plot first."
+        end
+        return activeEditor(player)
+    end
     function repair.fireBuild(event,...)
-        if not repair.guest then
+        local run=repair.stack and repair.stack.active
+        local editor,why
+        if run and run.moveOnly then
+            editor,why=repair.ownerStackEditor(run.plot)
+            if not editor or editor~=run.editor then error(why or "Build editor changed.",0) end
+        elseif repair.guest then
+            editor,why=activeEditor(repair.guest.owner)
+            if not editor then error(why,0) end
+        else
             event:FireServer(...)
             return
         end
-        local editor,why=guestEditor()
-        if not editor then error(why,0) end
         -- Forward nil slots unchanged. Never fall back to an owner request.
         local sent,result=repair.runNow(editor.FireBuildEvent,event,...)
         if not sent or result==false then
-            error("Guest Build event failed. Reopen Build and check the selected plot.",0)
+            error("Build event failed. Reopen Build and check the selected plot.",0)
         end
     end
     function repair.visit(plot)
@@ -1573,12 +1586,13 @@ local nameEntry=round(make("TextBox",{Position=UDim2.fromOffset(14,nameY),
     ClearTextOnFocus=false,Font=Enum.Font.Gotham,BorderSizePixel=0},win),7)
 do
     local sell=repair.sell
-    sell.mode=btn(win,"SAVED FIRST",W-187,nameY,82,31,function()
+    sell.custom=true
+    sell.mode=btn(win,"STAND HERE",W-187,nameY,82,31,function()
         if busy then return end
         disarm()
         sell.custom=not sell.custom
-        sell.mode.Text=sell.custom and "CUSTOM" or "SAVED FIRST"
-        inform(sell.custom and "Stand on a bottom square, then tap STACK SELL AREA." or
+        sell.mode.Text=sell.custom and "STAND HERE" or "SAVED FIRST"
+        inform(sell.custom and "Stand on a selling square for STACK SELL AREA or MOVE PODIUMS." or
             "Saved stacks first. With none saved, stand on a bottom square.")
     end)
     sell.mode.TextSize=10
@@ -1620,7 +1634,9 @@ updatePlotRows=function(force)
         ("BUILD FOR ▾  "..(repair.guest and "@"..repair.guest.owner.Name or "ME"))
     repair.selector.TextTruncate=Enum.TextTruncate.AtEnd
     if repair.stackButton then
-        repair.stackButton.Text=armed and armed.podiumButton and ("CONFIRM "..#armed.guestJobs) or "MOVE PODIUMS"
+        local moving=armed and ((armed.ownerRun and armed.ownerRun.moveOnly) or (armed.stacks and armed.podiumButton))
+        repair.stackButton.Text=moving and "CONFIRM MOVES" or
+            (armed and armed.podiumButton and armed.guestJobs and ("CONFIRM "..#armed.guestJobs) or "MOVE PODIUMS")
     end
     if repair.layoutTools then repair.layoutTools() end
     if repair.picking then table.insert(rows,{id=false,label="My plot"}) end
@@ -3577,6 +3593,7 @@ do
             local p,goal=bp.parts[t.i],t.goal
             if goal.error or goal.incompatible or p.wallIndex or p.wallUnresolved or
                 row.id~=tostring(p.id) or sourceLevel(row)~=goal.lv or not sameGeometry(p,row) then return false end
+            if selection and selection.custom and not repair.stack.finishMatches(p,row.object) then return false end
             local offset=unpackCf(p.boundsOffset)
             if offset and not sameFrame(offset,row.cf:ToObjectSpace(row.boundsCf)) then return false end
             if goal.slots and difference(goal.slots,project(goal.pivot,row.salePoints)) then return false end
@@ -3820,8 +3837,13 @@ function repair.podiumReport(bp,state)
     local styles={}
     local sources={saved=0,original=0,inferred=0}
     local verified,measured=0,0
+    local grouped,groupedMatched=0,0
     for i,p in ipairs(bp.parts) do
-        if repair.isPodium(p) then
+        if not repair.guest and p.grouped and p.kind=="Item" and p.category=="Shelves"
+            and repair.podiumNames[tostring(p.id)] then
+            grouped+=1
+            if state.matched[i] then groupedMatched+=1 end
+        elseif repair.isPodium(p) then
             saved+=1
             styles[tostring(p.id)]=true
             if state.matched[i] then matched+=1 end
@@ -3835,6 +3857,9 @@ function repair.podiumReport(bp,state)
             end
         end
     end
+    if grouped>0 then
+        log(string.format("Grouped podiums | %d/%d matched separately | excluded from loose spares",groupedMatched,grouped))
+    end
     if saved==0 then return end
     for _,row in ipairs(state.physical) do
         if row.category=="Shelves" and styles[row.id] then visible+=1 end
@@ -3844,6 +3869,9 @@ function repair.podiumReport(bp,state)
         label,matched,saved,visible,verified))
     log(string.format("Selling targets | %d saved | %d from original plot | %d inferred | %d model only | %d with dimensions",
         sources.saved,sources.original,sources.inferred,saved-sources.saved-sources.original-sources.inferred,measured))
+    if not repair.guest then
+        log("Visible includes stacked squares. Stand on a base and tap MOVE PODIUMS to check loose spares.")
+    end
     if measured<saved then log("Small cyan markers show centers only. Missing slot sizes cannot establish clearance.") end
     return saved-matched
 end
@@ -4795,7 +4823,7 @@ local function checkSpots()
         if jobs.vehicles>0 then log(jobs.vehicles.." vehicle spots left for the owner.") end
         detail.Text="Use MOVE PODIUMS to review selling squares."
     elseif profile and profile.furnitureOnly then detail.Text="Direct furniture trial available. Preview with PASTE / REPAIR."
-    elseif not profile then log("Moves off: "..reason) end
+    elseif not profile then log("Paste / Repair moves off: "..reason) end
     if c.blocked>0 then detail.Text=c.blocked.." blocked. See COPY LOG for walls, slabs and levels." end
     if c.floorNote then detail.Text=c.floorNote
     elseif state.count==#bp.parts and c.floorInfo then detail.Text=c.floorInfo end
@@ -6731,7 +6759,7 @@ local function paste(onlyLevel,request)
     local vertical=not repair.guest and onlyLevel==nil and repair.outdoors(bp,state)
     if vertical and n==0 then
         disarm()
-        if not profile then log("Moves off: "..reason) end
+        if not profile then log("Paste / Repair moves off: "..reason) end
         log("No eligible moves. No placements needed. NEXT SPOT is read-only.")
         repair.focusSpot(bp,own,origin,state,vertical,0)
         inform((profile and "No eligible moves" or "Moves off").." | 0 requests sent",true)
@@ -6799,7 +6827,7 @@ local function paste(onlyLevel,request)
             return
         end
         pasteButton.Text=overlap and "CONFIRM OVERLAP" or "CONFIRM REPAIR"
-        if not profile and not repair.guest then log("Moves off: "..reason) end
+        if not profile and not repair.guest then log("Paste / Repair moves off: "..reason) end
         detail.Text=profile and ("Move "..n.." items. Temporary placements may cost currency.") or
             "Moves off. Direct placement may cost currency. See COPY LOG for setup."
         for lv=1,4 do
@@ -6937,7 +6965,7 @@ local function requestPaste(level,podiumOnly)
         if level==nil then pasteButton.Text="PASTE / REPAIR" end
     end
 end
--- Use saved stack positions first or start a custom row under the player.
+-- Use the square underfoot unless the player explicitly chooses saved positions.
 -- The first existing square counts toward its column of fifteen.
 repair.stack={pending={}}
 do
@@ -7026,7 +7054,7 @@ do
             return Vector3.new(root.Position.X,bottom,root.Position.Z),nil,character,root,humanoid
         end
 
-        local function seedFrom(row,own,origin,ids)
+        local function seedFrom(row,own,origin,ids,moveOnly)
             if not stack.eligible(row) then return nil,"Stand on a flat selling platform on the selected plot." end
             if not row.guid or row.guid=="" or ids[row.guid]~=1 then
                 return nil,"This platform has no unique loaded ID yet. Let the plot finish loading."
@@ -7035,7 +7063,7 @@ do
             local p=bp and bp.parts[1]
             if not p or not canPlace(p) then return nil,problem or "This platform cannot be copied safely." end
             p.salePoints=repair.salePoints(row)
-            if not repair.guest and (not p.color or not p.material or type(p.finishParts)~="table" or #p.finishParts==0) then
+            if not repair.guest and not moveOnly and (not p.color or not p.material or type(p.finishParts)~="table" or #p.finishParts==0) then
                 return nil,"The platform's visible finish is still loading. Wait, then retry."
             end
             if not repair.guest then preserveUniformFinish(p,row.object) end
@@ -7046,7 +7074,7 @@ do
         end
         -- For custom rows, never substitute a distant square for the one
         -- the player is actually standing on.
-        function stack.selectSeed(physical,own,origin,feet)
+        function stack.selectSeed(physical,own,origin,feet,moveOnly)
             if not sameDestination(own,origin) then return nil,"The selected plot changed." end
             local why
             if not feet then feet,why=stack.feet() end
@@ -7070,7 +7098,26 @@ do
                     "Stand on the selling square you want to copy, then tap STACK SELL AREA."
             end
             local row=candidates[1]
-            return seedFrom(row,own,origin,idsIn(physical))
+            if not stack.eligible(row) then return nil,"Stand on a loose selling square on this plot." end
+            -- When resuming on the top of a partial stack, count the layers
+            -- below the player toward the same 15-square limit.
+            local top=row
+            if repair.podiumNames[row.id] then
+                local height=getStoreyHeight()
+                for _,other in ipairs(physical) do
+                    if other.category~="Shelves" or other.id~=top.id or other.cf.Y>=row.cf.Y-.01 then continue end
+                    local d=top.cf.Position-other.cf.Position
+                    if d.Y>=height-.1 or d.X*d.X+d.Z*d.Z>.1^2 or
+                        (top.lv~=nil and other.lv~=nil and top.lv~=other.lv) then continue end
+                    if math.abs(d.Y-.75*math.round(d.Y/.75))>.01 or rotationError(top.cf,other.cf)>.15 then
+                        return nil,"Check the layers under this square before stacking."
+                    end
+                    row=other
+                end
+            end
+            local result,problem=seedFrom(row,own,origin,idsIn(physical),moveOnly)
+            if result then result.standing=top.object end
+            return result,problem
         end
         function stack.column(seed,index)
             local axis=seed.world.RightVector
@@ -7104,7 +7151,7 @@ do
 
         local function finishMatches(p,object)
             local color,material,samples=extractFinish(object)
-            if finishDistance(p.color,color)>.015 then return false,"color" end
+            if (p.color or color) and finishDistance(p.color,color)>.015 then return false,"color" end
             if material~=p.material then return false,"material" end
             local wanted=p.finishParts or {}
             if #wanted~=#samples then return false,"visible finish parts" end
@@ -7123,6 +7170,7 @@ do
             end
             return true
         end
+        stack.finishMatches=finishMatches
         local function pointsMatch(p,row)
             if not p.salePoints then return not repair.salePoints(row) and not row.slotError end
             local points=repair.salePoints(row)
@@ -7293,7 +7341,7 @@ do
             end
             return row,why
         end
-        local function savedSeeds(bp,columns,count,plot,origin,state)
+        local function savedSeeds(bp,columns,count,plot,origin,state,moveOnly)
             if count>#columns then
                 return nil,"Save has "..#columns.." stacks of 15. Choose fewer or start a custom row."
             end
@@ -7312,7 +7360,7 @@ do
                 if not anchor then
                     return nil,"Place the bottom square for #"..indices[1].." first. Use CHECK SPOTS."
                 end
-                local seed,why=seedFrom(anchor,plot,origin,state.ids)
+                local seed,why=seedFrom(anchor,plot,origin,state.ids,moveOnly)
                 if not seed then return nil,why end
                 local targets,thickness={},halfExtent(anchor.boundsCf,anchor.size).Y*2
                 for layer=1,LAYERS do
@@ -7384,13 +7432,92 @@ do
             end
             return run
         end
+        -- Only loose squares on this storey may be used. Reserve existing
+        -- columns (including their bases) and the selected save's footprint.
+        local function reservedSquares(run,state)
+            local protected,seen,reserved={},{},{}
+            for _,job in ipairs(run.confirmed) do protected[job.row.object]=true end
+            local function key(localCf)
+                return math.round(localCf.X*4).."/"..math.round(localCf.Z*4)
+            end
+            local bp=chooseBase()
+            if bp then
+                for _,piece in ipairs(bp.parts) do
+                    if piece.category=="Shelves" and unpackCf(piece.cf) then
+                        reserved[key(unpackCf(piece.cf))]=true
+                    end
+                end
+            end
+            for _,row in ipairs(state.physical) do
+                if row.kind~="Item" or row.category~="Shelves" then continue end
+                local k=key(run.origin:ToObjectSpace(row.cf))
+                if reserved[k] then protected[row.object]=true end
+                if seen[k] then
+                    protected[seen[k]],protected[row.object]=true,true
+                else
+                    seen[k]=row.object
+                end
+            end
+            return protected
+        end
+        local function readySpare(job,row,state,protected)
+            if not row or protected[row.object] or not sameIdentity(job.part,row) or
+                not stack.eligible(row) or not repair.samePodiumHeight(job.column[1].target,row.cf) then return false end
+            return matches(job.part,row.cf,row,state.ids)
+        end
+        local function assignSpares(run,state)
+            local editor,why=repair.ownerStackEditor(run.plot)
+            if not editor then return nil,why end
+            if not remote("MoveItem") then return nil,"Open Build first. Move tool unavailable." end
+            if run.posts>0 and not remote("Item") then return nil,"Open Build first. Guide tool unavailable." end
+            run.editor,run.steps=editor,editorSteps()
+            local protected=reservedSquares(run,state)
+            local loose={}
+            for _,row in ipairs(state.physical) do
+                if row.category=="Shelves" and not protected[row.object] and row.guid and state.ids[row.guid]==1 then
+                    table.insert(loose,row)
+                end
+            end
+            table.sort(loose,function(a,b) return a.guid<b.guid end)
+            local found=0
+            for _,job in ipairs(run.orders) do
+                if job.post then continue end
+                for _,row in ipairs(loose) do
+                    if readySpare(job,row,state,protected) then
+                        job.source=row
+                        protected[row.object]=true
+                        found+=1
+                        break
+                    end
+                end
+                job.step=repair.guestGrid(run.origin:ToObjectSpace(job.target),run.steps)
+            end
+            if found~=run.planned then
+                return nil,string.format("%d/%d matching loose squares. Need %d more on this floor. No orders sent.",
+                    found,run.planned,run.planned-found)
+            end
+            return true
+        end
+        local function sourcesReady(run,state)
+            local protected=reservedSquares(run,state)
+            for _,job in ipairs(run.orders) do
+                if job.post or job.row then continue end
+                local row=state.rows[job.source.object]
+                if not row or row.guid~=job.source.guid or not samePose(row.cf,job.source.cf)
+                    or not readySpare(job,row,state,protected) then return false end
+            end
+            return true
+        end
         local function samePlan(a,b,state)
-            if not a or a.bp~=b.bp or a.count~=b.count or a.plot~=b.plot or not samePose(a.origin,b.origin)
+            if not a or a.moveOnly~=b.moveOnly or a.editor~=b.editor or a.seed.standing~=b.seed.standing or
+                a.bp~=b.bp or a.count~=b.count or a.plot~=b.plot or not samePose(a.origin,b.origin)
                 or a.character~=b.character or a.root~=b.root or a.seed.row.object~=b.seed.row.object or
                 not matches(a.seed.part,a.seed.world,b.seed.row,state.ids)
                 or #a.orders~=#b.orders or #a.confirmed~=#b.confirmed then return false end
             for i,old in ipairs(a.orders) do
                 local new=b.orders[i]
+                if old.source and (not new.source or old.source.object~=new.source.object or old.source.guid~=new.source.guid or
+                    not matches(old.part,old.source.cf,new.source,state.ids)) then return false end
                 if old.post~=new.post or old.layer~=new.layer or old.column.index~=new.column.index or
                     not samePose(old.target,new.target) or math.abs(old.part.size[2]-new.part.size[2])>.001 then
                     return false
@@ -7410,6 +7537,10 @@ do
             if cancel or not alive then return false,"Stopped." end
             if stack.active~=run or repair.guest or not sameDestination(run.plot,run.origin) or ownPlot()~=run.plot then
                 return false,"Your plot or its ownership changed."
+            end
+            if run.moveOnly then
+                local editor,why=repair.ownerStackEditor(run.plot)
+                if not editor or editor~=run.editor then return false,why or "Build editor changed." end
             end
             if run.bp and chooseBase()~=run.bp then return false,"Selected save changed." end
             if not run.bp and (player.Character~=run.character or not run.root:IsDescendantOf(run.character) or
@@ -7456,6 +7587,28 @@ do
             return nil,reason and ("Placement unconfirmed: "..reason..". Check the item before continuing.") or
                 "Placement unconfirmed. The game may have rejected it, reached a limit, or still be loading. No repeat was sent."
         end
+        local function moveSpare(run,job)
+            local source=job.source
+            local event=remote("MoveItem")
+            if not source or not event then return nil,"Move tool unavailable. Check Build." end
+            local ok=pcall(repair.fireBuild,event,source.guid,job.target,nil,job.step,false,nil,job.part.lv)
+            if not ok then return nil,"Move unconfirmed. Check Build and the highlighted square." end
+            run.sent+=1
+            for _=1,math.ceil(VERIFY_SECONDS/POLL) do
+                task.wait(POLL)
+                local state,why=scan(run)
+                if not state then return nil,why end
+                local landed,problem=arrival(job,state)
+                if landed then
+                    if landed.guid~=source.guid or state.ids[source.guid]~=1 then
+                        return nil,"Another square reached the target. Check the column."
+                    end
+                    return landed
+                end
+                if problem then return nil,"Check this layer. "..problem end
+            end
+            return nil,"Move unconfirmed. Check the guide and floor in Build. No replacement ordered."
+        end
         local function execute(run)
             for _,job in ipairs(run.orders) do
                 local state,why=scan(run)
@@ -7475,56 +7628,71 @@ do
                         end
                     end
                 end
+                if run.moveOnly and not sourcesReady(run,state) then
+                    return "Loose squares changed. Preview again before continuing."
+                end
                 local pending={part=job.part,post=job.post,beforeIds=state.ids,beforeObjects=state.objects}
                 local active,reason=stillHere(run)
                 if not active then return reason end
-                stack.pending[run.plot]=stack.pending[run.plot] or {}
-                table.insert(stack.pending[run.plot],pending)
                 inform(string.format("Stack %d/%d | %s",col.index,run.count,job.post and "checking guide" or
-                    ("checking square "..job.layer.."/15")))
-                local success,sent,issue=pcall(placeOne,job.part,run.origin,col.seed.storeyHeight,job.target)
-                if not success then return "Order unconfirmed. Check the target before retrying." end
-                if not sent then release(run.plot,pending);return issue or "Placement was not sent." end
-                run.sent+=1
-                job.row,why=verify(run,job,pending)
-                if not job.row then return why end
-                release(run.plot,pending)
+                    ((run.moveOnly and "moving square " or "checking square ")..job.layer.."/15")))
+                if run.moveOnly and not job.post then
+                    job.row,why=moveSpare(run,job)
+                    if not job.row then return why end
+                else
+                    stack.pending[run.plot]=stack.pending[run.plot] or {}
+                    table.insert(stack.pending[run.plot],pending)
+                    local success,sent,issue=pcall(placeOne,job.part,run.origin,col.seed.storeyHeight,job.target)
+                    if not success then return "Order unconfirmed. Check the target before retrying." end
+                    if not sent then release(run.plot,pending);return issue or "Placement was not sent." end
+                    run.sent+=1
+                    job.row,why=verify(run,job,pending)
+                    if not job.row then return why end
+                    release(run.plot,pending)
+                end
                 run.confirmed[#run.confirmed+1]=job
                 if job.post then run.guides+=1 else run.placed+=1 end
             end
             run.complete=true
             return "All requested squares verified."
         end
-        function stack.start()
+        function stack.start(moveOnly)
             if busy or checking then inform("Finish the active operation first.",true);return false end
             if not alive then return false end
+            moveOnly=moveOnly==true
             local previous=armed and armed.onlyLevel=="sell" and armed.ownerRun
-            local fresh=previous and os.clock()<marksExpire and #targetMarks==previous.count
+            local fresh=previous and previous.moveOnly==moveOnly and os.clock()<marksExpire
+                and #targetMarks==previous.count and #panelMarks==(moveOnly and previous.planned or 0)
             disarm()
-            if repair.guest or repair.banner() then inform("Choose your own plot first.",true);return false end
+            if repair.guest then inform("Choose your own plot first.",true);return false end
             local count,quantityIssue=repair.sell.quantity()
             if not count then inform(quantityIssue,true);return false end
-            local own=ownPlot()
+            local own,issue=repair.destination()
             local origin=own and plotFrame(own)
-            if not origin then inform("Your owned plot is unavailable.",true);return false end
+            if not origin or issue then inform(issue or "Your owned plot is unavailable.",true);return false end
             local state=inventory(scene(own))
             local bp=chooseBase()
             local columns=bp and not repair.sell.custom and repair.sell.columns(bp)
             local seeds,seed,reason,character,root,humanoid
             if columns and #columns>0 then
-                seeds,reason=savedSeeds(bp,columns,count,own,origin,state)
+                seeds,reason=savedSeeds(bp,columns,count,own,origin,state,moveOnly)
                 seed=seeds and seeds[1]
             else
                 bp=nil
                 local feet
                 feet,reason,character,root,humanoid=stack.feet()
-                if feet then seed,reason=stack.selectSeed(state.physical,own,origin,feet) end
+                if feet then seed,reason=stack.selectSeed(state.physical,own,origin,feet,moveOnly) end
             end
             if not seed then inform(reason,true);return false end
             local run,err=planStack(seed,count,state,seeds,bp)
             if not run then inform(err,true);return false end
             run.character,run.root,run.humanoid=character,root,humanoid
             if #run.orders==0 then inform(count.." stacks of 15 already complete. No orders sent.");return true end
+            run.moveOnly=moveOnly
+            if moveOnly then
+                local ready,problem=assignSpares(run,state)
+                if not ready then inform(problem,true);return false end
+            end
             if not fresh or not samePlan(previous,run,state) then
                 local floor=own.Base.Floor
                 for _,col in ipairs(run.columns) do
@@ -7537,10 +7705,25 @@ do
                 end
                 marksExpire=os.clock()+30
                 armed={onlyLevel="sell",ownerRun=run}
-                repair.sell.button.Text="CONFIRM STACKS"
-                detail.Text=string.format("May cost currency. Up to %d guides + %d squares. STOP cancels.",run.posts,run.planned)
+                if moveOnly then
+                    for _,job in ipairs(run.orders) do
+                        if job.post then continue end
+                        if not repair.highlight(own,job.source,COLORS.purple,run.planned) then
+                            disarm();inform("Cannot show all spares. Preview fewer stacks.",true);return false
+                        end
+                        log(string.format("Stack %d square %d | %s to %s",job.column.index,job.layer,
+                            repair.poseText(origin:ToObjectSpace(job.source.cf)),repair.poseText(origin:ToObjectSpace(job.target))))
+                    end
+                    repair.stackButton.Text="CONFIRM MOVES"
+                    detail.Text=string.format("Move %d purple squares. %s",run.planned,run.posts>0 and
+                        (run.posts.." yellow guides may cost currency.") or "No purchases.")
+                else
+                    repair.sell.button.Text="CONFIRM STACKS"
+                    detail.Text=string.format("May cost currency. Up to %d guides + %d squares. STOP cancels.",run.posts,run.planned)
+                end
                 log(detail.Text)
-                inform((previous and "Preview changed. " or "")..(bp and "Saved" or "Custom").." | "..count.." stacks of 15. Confirm?")
+                inform((previous and "Preview changed. " or "")..(bp and "Saved" or "Underfoot")..
+                    " | "..count.." × 15 | "..(moveOnly and "Move existing squares?" or "Build squares?"))
                 return true
             end
             cancel=false;busy=true
@@ -7553,8 +7736,9 @@ do
                 if alive then
                     if run.complete then inform("Verified "..run.count.." stacks of 15.")
                     else inform("STACK STOPPED | "..run.reason,not cancel) end
-                    detail.Text=string.format("%d new squares, %d reused, %d new guides. COPY LOG has the result.",
-                        run.placed,run.reused+1,run.guides)
+                    detail.Text=string.format("%d %s, %d existing squares, %d new guides.",
+                        run.placed,run.moveOnly and "moved" or "purchased",run.reused+1,run.guides)
+                    log(detail.Text)
                 end
             end)
             return true
@@ -7576,7 +7760,7 @@ do
         request.original=bp
         local columns=not sell.custom and sell.columns(bp) or {}
         if #columns>0 then
-            if #columns<count then return nil,"Save has "..#columns.." stacks of 15. Choose fewer or switch to CUSTOM." end
+            if #columns<count then return nil,"Save has "..#columns.." stacks of 15. Choose fewer or switch to STAND HERE." end
             request.stackColumns=columns
             return bp
         end
@@ -7603,7 +7787,7 @@ do
                 columns[j][layer]=#temp.parts
             end
         end
-        request.seed=seed.row.object
+        request.seed=seed.standing or seed.row.object
         request.stackColumns=columns
         return temp
     end
@@ -7797,8 +7981,9 @@ do
         end
         marksExpire=os.clock()+30
         run.markers=#targetMarks
-        armed={onlyLevel="sell",stacks=run}
-        sell.button.Text="CONFIRM STACKS"
+        armed={onlyLevel="sell",stacks=run,podiumButton=request.podiumOnly==true}
+        if armed.podiumButton then repair.stackButton.Text="CONFIRM MOVES"
+        else sell.button.Text="CONFIRM STACKS" end
         detail.Text=run.cost>0 and ("May cost owner's allowance. Buy "..run.cost.." yellow guides. STOP cancels.") or
             "Using existing guides. No purchases. STOP cancels."
         log(detail.Text)
@@ -7943,15 +8128,18 @@ do
         print(payload)
         inform("Diagnostic log copied or printed")
     end)
-    repair.stackButton=tool(5,"MOVE PODIUMS",function() requestPaste(nil,true) end,true)
+    repair.stackButton=tool(5,"MOVE PODIUMS",function()
+        if repair.guest then requestPaste(repair.sell.custom and "sell" or nil,true)
+        else repair.stack.start(true) end
+    end,true)
     repair.guideButton=tool(6,"GUIDE SHAPE",function() requestPaste("guide") end,true)
     function repair.layoutTools()
         local guest=repair.guest~=nil
         if guest==repair.toolsForGuest then return end
         repair.toolsForGuest=guest
-        local w=guest and math.floor((W-58)/6) or width
+        local w=guest and math.floor((W-58)/6) or math.floor((W-52)/5)
         repair.guideButton.Visible=guest
-        repair.stackButton.Visible=guest
+        repair.stackButton.Visible=true
         for i,button in ipairs(tools) do
             button.TextSize=guest and (W<500 and 8 or 10) or (W<460 and 9 or 11)
             button.Position=UDim2.fromOffset(14+(i-1)*(w+6),extraY+1)

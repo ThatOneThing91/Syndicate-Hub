@@ -43,6 +43,8 @@ do
         end
     end
     assert(repair.guest and repair.guest.plot==plot,status.Text)
+    repair.sell.mode.Activated.Fire() -- repair the saved positions, without a standing anchor
+    assert(not repair.sell.custom)
     local function tap() pasteButton.Activated.Fire() end
 
     local parts={}

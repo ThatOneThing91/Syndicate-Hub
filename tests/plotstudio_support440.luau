@@ -30,6 +30,8 @@ do
         return originalRequire(module)
     end
     repair.guest={owner=owner,plot=plot}
+    repair.sell.mode.Activated.Fire() -- repair the saved positions, without a standing anchor
+    assert(not repair.sell.custom)
     local function tap() repair.stackButton.Activated.Fire() end
     local box=CFrame.new(0,0,-1.225)
     local slot=CFrame.new(0,.3,0)

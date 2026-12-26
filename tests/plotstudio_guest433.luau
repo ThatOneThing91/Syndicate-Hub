@@ -40,6 +40,8 @@ do
         end
     end
     assert(repair.guest and repair.guest.plot==plot,status.Text)
+    repair.sell.mode.Activated.Fire() -- repair the saved positions, without a standing anchor
+    assert(not repair.sell.custom)
     local function preview() repair.stackButton.Activated.Fire() end
     local box=CFrame.new(0,0,-1.225)
     local slot=CFrame.new(0,.3,0)

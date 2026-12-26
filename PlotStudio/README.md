@@ -1,4 +1,4 @@
-# Plot Studio 4.41
+# Plot Studio 4.42
 
 ## Resume a partially built plot
 
@@ -25,26 +25,26 @@ Guest previews skip your personal move report. At step 5, look for **Checking gu
 
 On an empty plot, the confirmed transfer indexes the saved decks and supports before sending the first order. **Copy Log** shows when indexing finishes. The progress label uses the player's normal UI and a failed label update does not interrupt indexing. Closing the Build menu, changing owners or losing the allowance still stops guest orders. Keep the game's existing target selected throughout the transfer.
 
-### Move selling squares the owner placed
+### Move selling squares to saved positions on a friend's plot
 
-Guest repairs leave Modern and Wooden Large Floor Podium purchases to the owner. Use **Move Podiums** for an independent run with no purchases. You can also include podium moves in a regular repair.
+Guest repairs leave Modern and Wooden Large Floor Podium purchases to the owner. Select **Saved First** and use **Move Podiums** for an independent run with no purchases. For a new stack where you are standing, leave **Stand Here** selected and follow [Stack Sell Area](#stack-sell-area). You can also include podium moves in a regular repair.
 
 1. Check existing podiums before adding any. For a floor position, the owner can place a loose spare of the saved type on that floor, away from the target. Leave it ungrouped.
-2. Select the save and owner under **Build For** and open the game's **Build** menu. Tap **Move Podiums**.
+2. Select the save and owner under **Build For** and open the game's **Build** menu. Tap **Stand Here** to switch to **Saved First**, then tap **Move Podiums**.
 3. Check the purple highlights. An existing spare of the same type can look identical to a new one. Confirm only if every highlighted podium is intended to move. **Copy Log** lists the starting and saved positions.
 4. Tap the same button, now labeled **Confirm** with a count, within 30 seconds. **Stop** cancels the preview. Changes to a selected source or target require a fresh preview.
 
 Ordinary guest moves require a spare on the same storey within 0.10 studs of the saved height. A verified upright guide can make higher layers eligible on that storey. **Check Spots** marks the next held selling position in each column in cyan. **Paste / Repair** can still repair other pieces. It never flattens the saved stacks or buys replacement podiums.
 
-### Stack guest podiums along a tall guide
+### Place a guide separately for a saved guest stack
 
-1. Select the owner and save, open **Build** and check that the bottom square of each stack matches. Use **Move Podiums** to fill an empty base first. Keep the remaining loose spares away from the target.
+1. Choose **Saved First**, select the owner and save, open **Build** and check that the bottom square of each stack matches. Use **Move Podiums** to fill an empty base first. Keep the remaining loose spares away from the target.
 2. Tap **Guide Shape** to preview one tall Basic Cube for a stack that needs one. The yellow preview shows a 1 × 1 stud post with a vertical face through the bottom selling center. Its height comes from the measured housing and the saved layers. Plot Studio also recognizes a suitable upright cube already centered on the stack.
 3. Check the preview and the owner's allowance. **Buy 1 Guide?** can spend in-game currency and leaves the cube on the plot. Confirm within 30 seconds or tap **Stop**. This action buys only the guide. A missing response holds that order for review. Check **Copy Log** for the location before placing anything manually.
 4. Once the guide verifies, tap **Move Podiums**, review the purple spares and confirm. Plot Studio tries the saved positions from the bottom up. It checks the guide and resulting square after each move. If Build keeps a square on the floor, stop and check the first raised layer manually before ordering another guide.
 5. Repeat the guide preview for the next stack if needed. Each stack uses one guide across its layers. Added guides stay separate from the blueprint and its completion count.
 
-The guide gives the editor a side to snap against. Acceptance depends on the game's Build rules. **Guide Shape** is separate from **Move Podiums**, which remains purchase-free, and **Paste / Repair**, which can still order shapes that are part of the original save.
+The guide gives the editor a side to snap against. Acceptance depends on the game's Build rules. With **Saved First** on a guest plot, **Move Podiums** only moves existing pieces. **Paste / Repair** can still order shapes that are part of the original save.
 
 The preview offers up to 30 moves, starting with the lowest eligible positions. Saved positions can come from a grouped stack. Only separate, ungrouped items on the destination are eligible. Plot Studio checks the same unique item at its saved position and rotation before moving the next one. During **Move Podiums**, an unconfirmed move pauses further moves. If the game closes Build or changes the target, the transfer stops. A disappearing vehicle cannot interrupt a podium-only run.
 
@@ -82,17 +82,26 @@ For guest builds with up to 64 outstanding spots and no unresolved roof or extra
 
 ## Stack Sell Area
 
-One stack has **15 selling squares including the bottom square**. Each stack uses one tall guide. Eligible guides stay in place. A new guide is a tall Basic Cube with a side through the selling center. It stays on the plot after stacking.
+**Stand Here** is the default. A stack contains 15 selling squares including the bottom one. You can start without a save. A selected save cannot change the starting location while **Stand Here** is selected.
 
-1. On a guest plot, choose **Build For**, open the game's **Build** menu and check the owner and allowance. Ask the owner to put enough loose, matching podiums on the same storey. Leave them away from the destinations.
-2. Choose **Saved First** and select the base to use the saved columns of 15. Enter the number of columns under **Stacks**. For example, a save with two columns and both bottom squares already matched needs 28 more squares for two full stacks.
-3. For additional stacks, switch to **Custom** and stand on one bottom selling square. Set the number for this new row. The first column starts underfoot. Extra columns extend to the square's right, using its orientation and width. This mode also applies when there are no saved columns of 15. It leaves the original save unchanged.
-4. Tap **Stack Sell Area**. Review the locations and the cost warning. On guest plots, yellow indicates proposed guides, green indicates existing guides and purple marks the owner's selected spares. Confirm only if those pieces are available to move. **Stop** cancels a preview without spending anything.
-5. Tap **Confirm Stacks** within 30 seconds. Plot Studio verifies the base and guide before proceeding up a column, checking each result. Keep Build open. If a layer stays on the floor, check the first raised layer in Build before trying again.
+1. Open the game's **Build** menu on the intended plot. For another player's plot, select **Build For** and check the owner and allowance.
+2. Stand on a single flat selling square. For a partial column of Large Floor Podiums, stand on its top square. Plot Studio follows the aligned layers down to the bottom and counts them toward 15.
+3. Set **Stacks** to the number of columns. Extra columns extend to the right of the starting square, following its orientation. For two stacks starting with one bottom square, leave 29 matching loose squares on the same floor.
+4. Choose an action below. Check the preview while still standing on the starting square. A yellow post is a proposed guide that can cost in-game currency. Green marks an existing guide. Purple highlights the squares selected to move.
+5. Tap the same button to confirm within 30 seconds. **Stop** cancels a preview. Changing the anchor, count, action or selected spares requires another preview. Keep Build open until verification finishes.
 
-Guest runs only buy missing guides after confirmation and move existing squares. Use the Modern or Wooden Large Floor Podium. On your own plot, provide a bottom square at each saved location or one starting square for a custom row. Owner runs can also buy missing squares using the bottom square's type, finish and orientation. Check the purchase counts first.
+| Button | Your plot | Guest plot |
+| --- | --- | --- |
+| **Move Podiums** | Moves existing matching spares in the active Build editor. No chair diagnostic is needed. | Moves loose Modern or Wooden Large Floor Podiums supplied by the owner. |
+| **Stack Sell Area** | Can buy missing squares to match the base's type, orientation and finish. | Uses the owner's existing squares. |
 
-The count accepts 1–800 stacks, subject to available space, items, build limits and the 12,000-piece blueprint limit. For more stacks than the save contains, finish the saved columns first and start a separate custom row. **Guide Shape** and **Move Podiums** remain available separately for guest builds.
+**Move Podiums** never buys replacement squares. In **Stand Here** mode, either button can offer to buy one missing guide per column. To move a full stack from a single base, set **Stacks** to 1 and provide 14 loose squares of the same type and finish. Keep the loose squares ungrouped and away from the stack. Existing stacks and occupied saved selling positions are protected. If a preview reports too few spares, check their floor, finish and placement before adding more.
+
+Each column uses one tall Basic Cube with a side through the selling center. It stays on the plot. Plot Studio checks the base, guide and each layer from the bottom up. If the game leaves a square at its starting location, check that layer in Build. A refusal stops further moves and never triggers a replacement purchase.
+
+Tap **Stand Here** to switch to **Saved First** for saved positions. **Stack Sell Area** uses the selected save's columns of 15. On your own plot, provide the bottom square for each column. On a guest plot, **Move Podiums** in **Saved First** opens the separate saved-position repair tool. Use **Guide Shape** if a guide is missing. Switch back to **Stand Here** for a new row.
+
+The count accepts 1–800 stacks, subject to space, inventory, build limits and the 12,000-piece blueprint limit. The move report for **Paste / Repair** applies to general repairs. Its status does not disable the dedicated stack controls.
 
 ## Copy and repair saved bases
 

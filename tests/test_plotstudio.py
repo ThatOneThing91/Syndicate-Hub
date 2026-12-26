@@ -48,6 +48,10 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_upload441.luau")
         self.assertIn("Plot Studio upload checks passed", log)
 
+    def test_owner_move_stacks(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_movestacks442.luau")
+        self.assertIn("Owner move stack checks passed", log)
+
     def test_guest_multi_stacks(self):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_multistack441.luau")
         self.assertIn("Guest multi-stack checks passed", log)

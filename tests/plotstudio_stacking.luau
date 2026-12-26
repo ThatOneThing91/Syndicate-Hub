@@ -2,6 +2,7 @@
 -- provides no stock/capacity API: a refusal is an unconfirmed order, not success.
 local function runStackScenario(caseName)
     assert(repair.stack and repair.sell and repair.sell.button,"stacking feature is unavailable")
+    assert(repair.sell.custom,"Stacking must start from the square underfoot by default")
     mock.clear()
     disarm()
     current,selectedBase,selectedPlot=nil,nil,nil
@@ -253,10 +254,10 @@ local function runStackScenario(caseName)
         local count=saved and 28 or multi and 29 or 14
         f.onRequest=function(call,index) arrive(call,index) end
         if saved then
-            click("SAVED FIRST")
             start()
             assert(not armed and #orders.calls==0,"Custom mode used the saved layout with no square underfoot")
-            click("CUSTOM")
+            repair.sell.mode.Activated.Fire()
+            assert(not repair.sell.custom,"Could not switch to the saved positions")
         elseif caseName=="multi" then
             for _,invalid in ipairs({"0","1.5","100","9999"}) do
                 repair.sell.count.Text=invalid

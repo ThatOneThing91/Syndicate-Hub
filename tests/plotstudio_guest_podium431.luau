@@ -43,6 +43,8 @@ do
         end
     end
     assert(repair.guest and repair.guest.plot==plot and repair.stackButton.Text=="MOVE PODIUMS",status.Text)
+    repair.sell.mode.Activated.Fire() -- repair the saved positions, without a standing anchor
+    assert(not repair.sell.custom)
 
     local function podium(id,cf)
         return {kind="Item",category="Shelves",id=id,name=repair.podiumNames[id],
