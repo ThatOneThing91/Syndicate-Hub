@@ -28,6 +28,17 @@ class PlotStudioTests(unittest.TestCase):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guest.luau")
         self.assertIn("Plot Studio guest checks passed", log)
 
+    def test_save17_repairs(self):
+        for case, expected in [
+            ("modern", "Modern podium checks passed"),
+            ("vertical", "Vertical outdoor checks passed"),
+            ("cylinder", "Cylinder axis checks passed"),
+            ("chairs", "Mixed chair checks passed"),
+        ]:
+            with self.subTest(case=case):
+                log = self.run_luau("PlotStudio/PlotStudio.lua", f"tests/plotstudio_{case}428.luau")
+                self.assertIn(expected, log)
+
     def test_spots(self):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_geometry.luau")
         self.assertIn("Plot Studio geometry checks passed", log)

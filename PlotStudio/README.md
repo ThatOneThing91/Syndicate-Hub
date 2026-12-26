@@ -1,4 +1,13 @@
-# Plot Studio 4.27
+# Plot Studio 4.28
+
+## Resume a partially built plot
+
+Select the existing save and use **Check Spots**. Review the destination and the number of matches before confirming **Paste / Repair**. You can keep the same save.
+
+- Stacked Modern and Wooden Large Floor Podiums use their saved heights, starting with the lowest missing layer. A blocked or unconfirmed layer holds the rest of that column.
+- Basic Cylinders use the saved rotation between the model and its child part to determine which dimension is the length. If that rotation is unavailable, the saved dimensions stay in their original order.
+- On your own plot, the confirmation can offer chair and table corrections alongside missing placements. Placements may cost in-game currency. Only uniquely identified furniture shown in the preview is eligible for this trial, which stops at the first unverified move.
+- **Check Spots** can identify an outdoor object that landed several studs above or below its target. Moving outdoor objects still requires a verified move report. An unanswered order cannot establish whether the game rejected an item because of availability, cost or placement rules.
 
 ## Build on a friend's plot
 

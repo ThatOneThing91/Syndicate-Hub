@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.27 | Storage Hunters
+  PLOT COPIER V4.28 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.27"
+local VERSION="4.28"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -1292,10 +1292,12 @@ local function roofSettings(object)
     end
     return settings
 end
+repair.podiumNames={["114"]="Wooden Large Floor Podium",["124"]="Modern Large Floor Podium"}
 function repair.isPodium(p)
-    if p.kind~="Item" or p.category~="Shelves" or tostring(p.id)~="114" or
+    local name=repair.podiumNames[tostring(p.id)]
+    if p.kind~="Item" or p.category~="Shelves" or not name or
         p.deck or p.grouped or not validSize(p.size) then return false end
-    return p.name=="Wooden Large Floor Podium" or p.salePoints~=nil or p.legacyBounds or
+    return p.name==name or p.salePoints~=nil or p.legacyBounds or
         (p.name~=nil and math.abs(p.size[1]-7.6)<.02 and math.abs(p.size[2]-.6)<.02 and
             math.abs(p.size[3]-10.05)<.02)
 end
@@ -2144,6 +2146,10 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
     end
     -- Assign exact matches first. Nearby objects are diagnostics, never successes.
     local candidates,near,order,none={},{},{},{}
+    -- Outdoor items may snap down onto the plot. Look up to half a storey
+    -- vertically, but only in the same footprint. The bidirectional claims
+    -- below must still resolve one saved spot to one unique destination.
+    local outdoorReach=math.min(7.5,(tonumber(bp.storeyHeight) or 15)*.5)
     for i,p in ipairs(bp.parts) do
         if tick and i%128==0 and not tick("Matching pieces",i) then return end
         if not kinds[p.kind] or (p.kind=="Item" and not itemIds[tostring(p.id)]) then continue end
@@ -2151,19 +2157,24 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
         local desired=expectedCf(p,origin)
         if desired then
             local x,y,z=bucketCoord(desired.Position)
-            for dx=-1,1 do for dy=-1,1 do for dz=-1,1 do
+            local outdoor=p.category=="Outdoor" and p.kind=="Item" and not p.grouped and not p.legacyBounds
+            local vertical=outdoor and 2 or 1
+            for dx=-1,1 do for dy=-vertical,vertical do for dz=-1,1 do
                 local list=buckets[bucketKey(x+dx,y+dy,z+dz)]
                 if list then
                     for _,j in ipairs(list) do
                         local real=physical[j]
                         if not seen[j] and sameType(p,real) then
-                            seen[j]=true
                             local observed=observedCf(p,real)
                             local distance=(desired.Position-observed.Position).Magnitude
                             if distance<=(p.kind=="Roof" and 3 or 2) or
-                                (p.category=="Outdoor" and distance<=3 and
-                                (desired.X-observed.X)^2+(desired.Z-observed.Z)^2<=.2^2) or
+                                (p.category=="Outdoor" and (desired.X-observed.X)^2+(desired.Z-observed.Z)^2<=.2^2 and
+                                (distance<=3 or (outdoor and math.abs(desired.Y-observed.Y)<=outdoorReach and
+                                    real.category==p.category and real.lv==tonumber(p.lv) and not real.grouped and
+                                    real.guid and byGuid[real.guid]==j and sameGeometry(p,real) and
+                                    rotationError(desired,observed)<=ANGLE_EPS))) or
                                 (p.legacyBounds and (desired.Position-real.cf.Position).Magnitude<=POSITION_EPS) then
+                                seen[j]=true
                                 if not mismatch(p,desired,real) then
                                     edges[#edges+1]={index=j,distance=distance}
                                 elseif not separatePanel(p,desired,real) then
@@ -2290,6 +2301,9 @@ local function reconcile(bp,origin,physical,holds,plan,tick)
                 issue.row=row
                 issue.reason=mismatch(p,desired,row)
                 issue.distance=(desired.Position-actual.Position).Magnitude
+                if p.category=="Chairs" then
+                    issue.horizontal=math.sqrt((desired.X-actual.X)^2+(desired.Z-actual.Z)^2)
+                end
                 issue.angle=rotationError(desired,actual,p.kind=="Wall")
                 if p.category=="Outdoor" and math.abs(desired.Y-actual.Y)>POSITION_EPS then
                     issue.vertical=desired.Y-actual.Y
@@ -2408,7 +2422,17 @@ local function shapeSize(p)
         if nominal>0 and math.abs(nominal-n)<=tolerance then return nominal end
         return n
     end
-    return Vector3.new(dimension(p.size[1]),dimension(p.size[2]),dimension(p.size[3]))
+    local x,y,z=dimension(p.size[1]),dimension(p.size[2]),dimension(p.size[3])
+    -- A single cylinder child measures its length on X. Only change the
+    -- editor dimensions when its saved pose maps that axis to model Y.
+    -- Keep the original child geometry and pivot for arrival checks.
+    if id=="260" and not p.legacyBounds and y==z and x~=y then
+        local offset=unpackCf(p.boundsOffset)
+        if offset and math.abs(offset.RightVector.Y)>.9999 then
+            return Vector3.new(y,x,z)
+        end
+    end
+    return Vector3.new(x,y,z)
 end
 function repair.guidedStyle(p)
     if p.kind~="Roof" then return end
@@ -2513,7 +2537,8 @@ local function placeOne(part,origin,storey,stagingCf,wall,steps)
         -- with a guessed generic item.
         local step=.25
         if not stagingCf and not part.deck and not part.legacyBounds and
-            (part.category=="Outdoor" or part.category=="Lights") then
+            (part.category=="Outdoor" or part.category=="Lights" or
+                (part.category=="Shapes" and tostring(part.id)=="260")) then
             step=bestGrid(unpackCf(part.cf),step,steps)
         end
         repair.fireBuild(r,part.id,part.category,cf,color,material,step,optionalSize,lv)
@@ -2785,27 +2810,35 @@ do
     -- Old files have no selling measurements. Only fit a template when
     -- multiple live podiums agree in their own local coordinate systems.
     local function measure(physical)
-        local examples,objects={},{}
-        local choice,votes=nil,0
+        local byId,objects={},{}
         for _,row in ipairs(physical) do
             if row.kind~="Item" then continue end
             objects[row.object]=row
-            if row.category~="Shelves" and row.id~="114" then continue end
+            if row.category~="Shelves" and not repair.podiumNames[row.id] then continue end
             local points=repair.salePoints(row)
             if not points then continue end
             row.slots=project(row.cf,points)
-            if row.id~="114" or row.grouped or not row.slots or
-                not sameType({kind="Item",category="Shelves",id="114"},row) then continue end
+            if not repair.podiumNames[row.id] or row.grouped or not row.slots or
+                not sameType({kind="Item",category="Shelves",id=row.id},row) then continue end
+            -- Modern and Wooden podiums can have identical exterior sizes
+            -- without sharing a pivot or selling-point layout.
+            local examples=byId[row.id] or {}
+            byId[row.id]=examples
             local sample={offset=row.cf:ToObjectSpace(row.boundsCf),size=row.size,
                 points=points,slots=project(CFrame.identity,points),row=row}
             examples[#examples+1]=sample
-            if votes==0 then choice=sample end
-            votes+=alike(choice,sample) and 1 or -1
         end
-        local n=0
-        for _,sample in ipairs(examples) do if alike(choice,sample) then n+=1 end end
-        if n<2 or n*2<=#examples then choice=nil end
-        return objects,choice,#examples
+        for _,examples in pairs(byId) do
+            local choice,votes=nil,0
+            for _,sample in ipairs(examples) do
+                if votes==0 then choice=sample end
+                votes+=alike(choice,sample) and 1 or -1
+            end
+            local n=0
+            for _,sample in ipairs(examples) do if alike(choice,sample) then n+=1 end end
+            if n>=2 and n*2>#examples then examples.choice=choice end
+        end
+        return objects,byId
     end
     -- Flat rectangles intersect only when they overlap on all four axes.
     -- Edge contact, surface height differences, and housing overhang are
@@ -2892,11 +2925,13 @@ do
         end
         if not next(targets) then return bp,targets end
         plan.sourceSlots=plan.sourceSlots or originalPoints(bp,plot,targets)
-        local objects,sample,n=measure(physical)
+        local objects,byId=measure(physical)
         for _,row in pairs(objects) do if row.slots then add(live,row.slots,row) end end
         local effective=bp
         for i,goal in pairs(targets) do
             local p=bp.parts[i]
+            local examples=byId[tostring(p.id)]
+            local sample=examples and examples.choice
             local offset=unpackCf(p.boundsOffset)
             local compatible=sample and sameGeometry(p,sample.row)
             if p.slotError or (p.boundsOffset and not offset) then
@@ -2912,7 +2947,7 @@ do
             elseif compatible and (p.legacyBounds or offset and sameFrame(offset,sample.offset)) then
                 points=sample.points
                 goal.source="inferred"
-            elseif n>=2 and not sample then
+            elseif examples and #examples>=2 and not sample then
                 goal.error="inconsistent selling points"
             elseif compatible and offset then
                 goal.error="podium reference changed"
@@ -3014,10 +3049,35 @@ function repair.crowding(p,boxes)
 end
 function repair.podiumGroups(bp,state,origin)
     local levels,groups,indexed={},{},{}
+    -- A saved column needs its own order from the first paste. Include
+    -- existing and blocked layers so a gap cannot be skipped. Never derive
+    -- the spacing from housing thickness or change any saved height.
+    local columns={}
+    for i,p in ipairs(bp.parts) do
+        if not repair.isPodium(p) then continue end
+        local cf=repair.podiumPose(p)
+        if not cf then continue end
+        local lv=levelOf(p)
+        local key=table.concat({p.id,lv,math.round(cf.X*100),math.round(cf.Z*100)},"/")
+        local column=columns[key] or {level=lv,column=true}
+        columns[key]=column
+        local issue=state.issues[i]
+        if issue and issue.kind=="missing" then column.pending=true end
+        column[#column+1]={i=i,y=cf.Y,attempts=issue and issue.attempts or 0}
+    end
+    for _,column in pairs(columns) do
+        if #column<2 or not column.pending then continue end
+        table.sort(column,function(a,b) return a.y<b.y end)
+        if column[#column].y-column[1].y<.01 then continue end
+        for _,entry in ipairs(column) do indexed[entry.i]=column end
+        groups[#groups+1]=column
+        log(string.format("F%d podium column | %d layers | saved Y %.4f to %.4f | bottom up",
+            column.level+1,#column,column[1].y,column[#column].y))
+    end
     if #bp.parts-state.count>64 then return groups,indexed end
     for i,p in ipairs(bp.parts) do
         local issue=state.issues[i]
-        if not issue or issue.kind~="missing" or (issue.attempts or 0)<3 or not repair.isPodium(p) then continue end
+        if indexed[i] or not issue or issue.kind~="missing" or (issue.attempts or 0)<3 or not repair.isPodium(p) then continue end
         local lv,y=levelOf(p),unpackCf(p.cf).Y
         local set=levels[lv]
         if not set then set={low=y,high=y};levels[lv]=set end
@@ -3044,10 +3104,11 @@ function repair.podiumGroups(bp,state,origin)
         local byHeight={}
         for _,row in ipairs(set) do
             local height=split and set.high-row.y<=.01 and set.high or set.low
-            local group=byHeight[height]
+            local key=tostring(bp.parts[row.i].id).."/"..height
+            local group=byHeight[key]
             if not group then
                 group={level=lv,height=height}
-                byHeight[height]=group
+                byHeight[key]=group
                 table.insert(groups,group)
             end
             row.overlaps,row.area,row.neighbor=repair.crowding(bp.parts[row.i],boxes)
@@ -3056,6 +3117,7 @@ function repair.podiumGroups(bp,state,origin)
         end
     end
     for _,group in ipairs(groups) do
+        if group.column then continue end
         table.sort(group,function(a,b)
             if a.attempts~=b.attempts then return a.attempts<b.attempts end
             if a.overlaps~=b.overlaps then return a.overlaps<b.overlaps end
@@ -3070,11 +3132,13 @@ function repair.podiumGroups(bp,state,origin)
 end
 function repair.podiumReport(bp,state)
     local saved,matched,visible=0,0,0
+    local styles={}
     local sources={saved=0,original=0,inferred=0}
     local verified,measured=0,0
     for i,p in ipairs(bp.parts) do
         if repair.isPodium(p) then
             saved+=1
+            styles[tostring(p.id)]=true
             if state.matched[i] then matched+=1 end
             local goal=state.goals[i]
             if goal and goal.slots then
@@ -3088,10 +3152,11 @@ function repair.podiumReport(bp,state)
     end
     if saved==0 then return end
     for _,row in ipairs(state.physical) do
-        if row.category=="Shelves" and row.id=="114" then visible+=1 end
+        if row.category=="Shelves" and styles[row.id] then visible+=1 end
     end
-    log(string.format("Wooden Large Floor Podium | %d/%d matched | %d visible | %d selling poses checked and matched",
-        matched,saved,visible,verified))
+    local label=styles["114"] and styles["124"] and "Wooden and Modern Large Floor Podiums" or repair.podiumNames[next(styles)]
+    log(string.format("%s | %d/%d matched | %d visible | %d selling poses checked and matched",
+        label,matched,saved,visible,verified))
     log(string.format("Selling targets | %d saved | %d from original plot | %d inferred | %d model only | %d with dimensions",
         sources.saved,sources.original,sources.inferred,saved-sources.saved-sources.original-sources.inferred,measured))
     if measured<saved then log("Small cyan markers show centers only. Missing slot sizes cannot establish clearance.") end
@@ -3713,12 +3778,14 @@ end
 function repair.furnitureProfile(bp,state,reason)
     if repair.guest or not reason or not reason:find("No report.",1,true) or
         not remote("MoveItem") or next(state.extras) then return end
-    local found=false
+    local found,mixed=false,false
     for i,issue in pairs(state.issues) do
-        if issue.kind=="missing" or issue.kind=="partial" then return end
+        if issue.kind=="missing" or issue.kind=="partial" then mixed=true end
         if issue.kind=="off" and repair.looseFurniture(bp.parts[i]) then found=true end
     end
-    if found then return {n=7,guid=1,frame=2,level=7,paired=true,furnitureOnly=true} end
+    if found and (not mixed or state.count>0) then
+        return {n=7,guid=1,frame=2,level=7,paired=true,furnitureOnly=true,mixed=mixed}
+    end
 end
 local function moveNote(profile,bp,state,reason)
     local snapped,coarse=0,0
@@ -3922,8 +3989,10 @@ local function canMove(p,issue,profile)
     local row=issue.row
     if profile and profile.furnitureOnly and not repair.looseFurniture(p) then return false end
     if repair.looseFurniture(p) then
+        local alignedChair=p.category=="Chairs" and issue.horizontal and issue.horizontal<=.01
+            and issue.angle<=.15
         if p.legacyBounds or not sameGeometry(p,row) or row.lv~=tonumber(p.lv) or
-            not issue.distance or issue.distance>.51 or issue.reason~="position" or
+            not issue.distance or issue.distance>(alignedChair and .81 or .51) or issue.reason~="position" or
             issue.angle>ANGLE_EPS or wallReference(row.object) then return false end
     elseif not movable(p) then
         -- A ground light can be nudged horizontally. Do not stage lights,
@@ -4010,7 +4079,8 @@ local function deckTile(p,issue)
 end
 local function transfer(bp,own,origin,state,progress,path,profile,approved,tileBudget,onlyLevel)
     local baseline=state
-    local moveOnly=(profile and profile.furnitureOnly) or (onlyLevel==nil and repair.outdoors(bp,state))
+    local moveOnly=(profile and profile.furnitureOnly and not profile.mixed)
+        or (onlyLevel==nil and repair.outdoors(bp,state))
     local order,phases=orderedTargets(bp,onlyLevel)
     local roofIndex=onlyLevel=="roof" and approved.roofIndex
     if roofIndex then
@@ -4408,10 +4478,18 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             end
             -- A movable item that got no response takes the staging path
             -- after settling. An off-target item is never placed a second time.
+            local p=bp.parts[i]
+            if pass==2 and attempted[i] and phase.kind=="Item" and issue and issue.kind=="missing"
+                and (issue.attempts or 0)>=2 and (p.category=="Outdoor" or
+                    (p.category=="Shapes" and tostring(p.id)=="260")) then
+                -- Earlier runs plus this pass already tried the exact same
+                -- spot. A later preview may retry after a change in the editor.
+                continue
+            end
             if issue and issue.kind=="missing" and
                 (pass==1 or not attempted[i] or (not tileBudget[i] and
                     (phase.kind=="Floor" or state.count>baseline.count) and
-                    not openingCategory(bp.parts[i].category) and not (profile and movable(bp.parts[i])))) then
+                    not openingCategory(p.category) and not (profile and not profile.furnitureOnly and movable(p)))) then
                 targets[#targets+1]=i
             end
         end
@@ -4578,12 +4656,14 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
         for _,group in ipairs(podiumGroups) do
             if not active() then return end
             if not levelReady(group.level) then continue end
+            if group.column and pass==2 then continue end
             if pass==2 and not state.matched[group[1].i] then
                 log(string.format("Podium #%d unconfirmed at Y %.4f | %d others held at this height",
                     group[1].i,group[1].y,#group-1))
                 continue
             end
             local first,last=pass==1 and 1 or 2,pass==1 and 1 or #group
+            if group.column then last=#group end
             for j=first,last do
                 local entry=group[j]
                 local i=entry.i
@@ -4592,7 +4672,10 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
                 if not scan() then return end
                 if state.matched[i] then continue end
                 local issue=state.issues[i]
-                if not issue or issue.kind~="missing" then break end
+                if not issue or issue.kind~="missing" then
+                    if group.column then log("Held upper podiums at unresolved layer #"..i) end
+                    break
+                end
                 local extra,row=unknownArrival(p,true)
                 if extra then
                     log("Podium requests paused. Unmatched item "..tostring(row.id).." at "..
@@ -4797,7 +4880,8 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             for _,i in ipairs(order) do
                 if not active() then return false end
                 local issue=state.issues[i]
-                if moveOnly and (not issue or not issue.row or not approved[i] or approved[i]~=issue.row.guid) then continue end
+                if (moveOnly or profile.furnitureOnly) and
+                    (not issue or not issue.row or not approved[i] or approved[i]~=issue.row.guid) then continue end
                 if issue and (issue.gridSnap==true)==snaps and levelReady(levelOf(bp.parts[i])) and
                     canMove(bp.parts[i],issue,profile) and not fix(i,issue) then return false end
             end
@@ -4886,6 +4970,17 @@ local function transfer(bp,own,origin,state,progress,path,profile,approved,tileB
             return
         end
     end
+    if not repair.guest and (not profile or profile.furnitureOnly) and not cancel then
+        local outdoor=0
+        for i,issue in pairs(state.issues) do
+            if issue.kind=="off" and bp.parts[i].category=="Outdoor" then outdoor+=1 end
+        end
+        if outdoor>0 then
+            detail.Text=outdoor.." outdoor offsets need a verified move report. See COPY LOG."
+            log(detail.Text.." Run PlotStudio_Diagnostic, cancel one chair move, move the same chair and finish the report.")
+        end
+    end
+    if moveFailure then detail.Text=moveFailure end
     if moveOnly and not cancel and state.count<total then
         detail.Text=moveFailure or "Review unresolved items with CHECK SPOTS."
         inform(string.format("Move requests %d | %d verified | %d left",moveRequests,moved,total-state.count),true)
@@ -5137,10 +5232,11 @@ local function paste(onlyLevel,request)
         end
     end
     if valid and (armed.trial or false)~=(profile and profile.furnitureOnly or false) then valid=false end
+    if valid and profile and profile.furnitureOnly and armed.mixed~=profile.mixed then valid=false end
     if not valid then
         disarm()
         showFloors(bp,state)
-        armed={trial=profile and profile.furnitureOnly,bp=bp,plot=own,origin=origin,overlap=overlap,approved=approved,podiumJobs=podiumJobs,
+        armed={trial=profile and profile.furnitureOnly,mixed=profile and profile.mixed,bp=bp,plot=own,origin=origin,overlap=overlap,approved=approved,podiumJobs=podiumJobs,
             matched=state.matched,moves=profile~=nil,tiles=tileBudget,onlyLevel=onlyLevel,ceilingJobs=ceilingJobs}
         local warning=(repeatPreview and "Plot changed. " or "")..(overlap and "Overlap risk. " or "")
         local ceilingPreview
@@ -5191,6 +5287,11 @@ local function paste(onlyLevel,request)
             log(detail.Text)
         end
         if profile and profile.furnitureOnly then
+            if profile.mixed then
+                detail.Text="Placements may cost currency. Chair/table moves stop on the first unverified result."
+                inform(own.Name.." | "..summary.." | Repair and try "..n.." chair/table moves?",overlap)
+                return
+            end
             pasteButton.Text="TRY MOVES ("..n..")"
             detail.Text="Own plot only. No purchases. Stops on an unverified move."
             inform(own.Name.." | "..summary.." | Try "..n.." chair/table moves?")
