@@ -224,6 +224,7 @@ local function fixture(options)
   assert(kind==nil or kind=='PerfectBid','unexpected auction bid protocol')
   counts.bids+=1;table.insert(bidRecords,{kind=kind,garage=g,proof=proof,at=now,argumentCount=args.n})
   if options.deactivateAfterBid then bidButton.Active=false end
+  if options.onBid then options.onBid(counts.bids,ThisHubInstance.ActiveAuctionAreaGarage) end
  end}
  local RequestAuctionPause={FireServer=function() counts.pauses+=1 end}
  function ThisHubInstance.EnsureBidPosition()
@@ -250,8 +251,8 @@ local function fixture(options)
  local soldEvent={IsA=function(_,kind) return kind=='RemoteEvent' end,OnClientEvent=signal()}
  local pickupEvent={IsA=function(_,kind) return kind=='RemoteEvent' end,OnClientEvent=signal()}
  local wonEvent={IsA=function(_,kind) return kind=='RemoteEvent' end,OnClientEvent=signal()}
- local LocalPlayer={Name='TestPlayer',UserId=123,attributes={PerfectBidUnlocked=options.perfect==true}}
- function LocalPlayer:GetAttribute(name) return self.attributes[name] end
+ local LocalPlayer=object('Player','TestPlayer',{PerfectBidUnlocked=options.perfect==true})
+ LocalPlayer.UserId=123
  local otherPlayer=object('Player','OtherPlayer');otherPlayer.UserId=456
  local Players={FindFirstChild=function(_,name)
   if name==LocalPlayer.Name then return LocalPlayer elseif name==otherPlayer.Name then return otherPlayer end
@@ -366,9 +367,22 @@ local function fixture(options)
   now=function() return now end}
 end
 
+-- Keep sending and acknowledgement independent. Only scenarios that require
+-- an accepted bid get a delayed winning-bid update from this helper.
+local function acceptedFixture(options,firstAccepted)
+ local f=fixture(options)
+ f.toggle(true,f.garage)
+ options.onBid=function(number,garage)
+  if number<(firstAccepted or 1) then return end
+  local amount=200+number*10
+  f.task.delay(.03,f.update,amount,'Bidding',f.player,amount+10,garage)
+ end
+ return f
+end
+
 if fixture({opening=100}).hub.TryAuctionBid then
  for _,worker in ipairs({'bid','pause'}) do
-  local f=fixture({opening=100,perfect=true,farming=false})
+  local f=acceptedFixture({opening=100,perfect=true,farming=false})
   f[worker]();f.advance(.1)
   assert(f.counts.bids==0 and f.counts.pauses==0 and f.counts.position==0,
    worker..' submitted or moved while waiting for the perfect zone')
@@ -384,7 +398,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
  print('PASS both actual workers wait for the perfect zone and forward the exact game payload')
 
  for _,first in ipairs({'bid','pause'}) do
-  local f=fixture({opening=100,perfect=true})
+  local f=acceptedFixture({opening=100,perfect=true})
   f[first]();f[first=='bid' and 'pause' or 'bid']();f.advance(.1)
   assert(f.counts.bids==0 and f.counts.pauses==0)
   f.setPerfectProof(table.freeze({start=99,stamp=100+f.now()}));f.advance(.3)
@@ -394,7 +408,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
  print('PASS both worker start orders share one perfect bid and one pause')
 
  for _,first in ipairs({'bid','pause'}) do
-  local f=fixture({opening=100,perfect=true,deactivateAfterBid=true})
+  local f=acceptedFixture({opening=100,perfect=true,deactivateAfterBid=true})
   f[first]();f[first=='bid' and 'pause' or 'bid']();f.advance(.1)
   f.setPerfectProof(table.freeze({start=99,stamp=100+f.now()}));f.advance(.3)
   assert(not f.button.Active and f.counts.bids==1 and f.counts.pauses==1,
@@ -404,7 +418,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
  print('PASS both worker orders pause after the accepted bid disables its button')
 
  for _,approved in ipairs({false,true}) do
-  local f=fixture({opening=99,perfect=true,index=true})
+  local f=acceptedFixture({opening=99,perfect=true,index=true})
   if approved then
    f.hub.IndexApprovedGarage=f.garage
    f.hub.IndexApprovedSerial=f.hub.IndexAuctionSerial
@@ -447,8 +461,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
  -- BID can activate several frames before the zone is mounted and laid out.
  -- A premature ordinary bid disables BID, so this must be the very first send.
  for _,first in ipairs({'bid','pause','solo'}) do
-  local f=fixture({opening=100,perfect=true,deactivateAfterBid=true,pauseEnabled=first~='solo'})
-  f.toggle(true,f.garage)
+  local f=acceptedFixture({opening=100,perfect=true,deactivateAfterBid=true,pauseEnabled=first~='solo'})
   zoneMode(f,'missing')
   if first=='solo' then f.bid() else f[first]();f[first=='bid' and 'pause' or 'bid']() end
   f.advance(.14);zoneMode(f,'hidden');f.advance(.08);zoneMode(f,'zeroWidth');f.advance(.12)
@@ -466,8 +479,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
  print('PASS delayed perfect zone wins the first farming bid with or without Pause')
 
  for _,enabled in ipairs({true,false}) do
-  local f=fixture({perfect=true,opening=100,deactivateAfterBid=true})
-  f.toggle(true,f.garage)
+  local f=acceptedFixture({perfect=true,opening=100,deactivateAfterBid=true})
   zoneMode(f,'missing')
   local controller=object('ScreenGui','UIControllerGui',nil,{f.container,f.perfectZone})
   controller.Enabled=true;f.container.Parent=controller;f.perfectZone.Parent=controller
@@ -486,8 +498,8 @@ if fixture({opening=100}).hub.TryAuctionBid then
  print('PASS button grandparent mount works outside the bidding panel even with a hidden template')
 
  for _,mode in ipairs({'missing','hidden','zeroWidth','zeroHeight'}) do
-  local f=fixture({opening=100,perfect=true,deactivateAfterBid=true})
-  f.toggle(true,f.garage);zoneMode(f,mode);f.bid();f.pause()
+  local f=acceptedFixture({opening=100,perfect=true,deactivateAfterBid=true})
+  zoneMode(f,mode);f.bid();f.pause()
   f.advance(.11)
   local proof=table.freeze({start=100.01,stamp=100+f.now()})
   f.setPerfectProof(proof);f.advance(.17)
@@ -498,8 +510,8 @@ if fixture({opening=100}).hub.TryAuctionBid then
  print('PASS confirmed garage accepts a fresh client hit during layout without waiting for dimensions')
 
  do
-  local f=fixture({opening=100,perfect=true,deactivateAfterBid=true})
-  f.toggle(true,f.garage);zoneMode(f,'missing');f.bid();f.pause();f.advance(.28)
+  local f=acceptedFixture({opening=100,perfect=true,deactivateAfterBid=true})
+  zoneMode(f,'missing');f.bid();f.pause();f.advance(.28)
   zoneMode(f,'visible')
   local proof=table.freeze({start=100.08,stamp=100+f.now()})
   f.setPerfectProof(proof);f.advance(.03);f.setPerfectProof(nil);f.advance(.12)
@@ -510,8 +522,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
  print('PASS first frame of a late mounted zone counts even for a one-frame hit')
 
  do
-  local f=fixture({opening=100,perfect=true,deactivateAfterBid=true})
-  f.toggle(true,f.garage)
+  local f=acceptedFixture({opening=100,perfect=true,deactivateAfterBid=true})
   f.bid();f.pause();f.advance(1.65)
   assert(f.counts.bids==0,'visible bar fell back before the hit window')
   f.advance(.27)
@@ -522,8 +533,8 @@ if fixture({opening=100}).hub.TryAuctionBid then
  print('PASS visible bar with no hits has a bounded wait and one shared ordinary bid')
 
  do
-  local f=fixture({opening=100,perfect=true,deactivateAfterBid=true})
-  f.toggle(true,f.garage);zoneMode(f,'missing')
+  local f=acceptedFixture({opening=100,perfect=true,deactivateAfterBid=true})
+  zoneMode(f,'missing')
   f.pause();f.bid();f.advance(.43)
   f.update(110,'Bidding',f.otherPlayer,120,f.garage)
   f.setPerfectProof(table.freeze({start=100.05,stamp=100.42}));f.advance(.15)
@@ -553,7 +564,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
 
  for _,mode in ipairs({'hidden','missing','zeroWidth','zeroHeight'}) do
   for _,first in ipairs({'bid','pause'}) do
-   local f=fixture({opening=100,perfect=true,deactivateAfterBid=true})
+   local f=acceptedFixture({opening=100,perfect=true,deactivateAfterBid=true})
    zoneMode(f,mode)
    f.setPerfectProof(table.freeze({start=99,stamp=100}))
    f[first]();f[first=='bid' and 'pause' or 'bid']();f.advance(.69)
@@ -591,7 +602,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
 
  for _,guard in ipairs({'minimum','index','pickup','indexOverride'}) do
   local index=guard=='index' or guard=='indexOverride'
-  local f=fixture({opening=guard=='pickup' and 100 or 99,perfect=true,index=index})
+  local f=acceptedFixture({opening=guard=='pickup' and 100 or 99,perfect=true,index=index})
   zoneMode(f,'missing')
   if guard=='indexOverride' then
    f.hub.IndexApprovedGarage=f.garage
@@ -647,10 +658,10 @@ if fixture({opening=100}).hub.TryAuctionBid then
  print('PASS unknown garage allows time for a scoped perfect bid before ordinary fallback')
 
  for _,kind in ipairs({'instance','name','id'}) do
-  local f=fixture({opening=100,perfect=true})
-  f.toggle(true,f.garage);f.pause();f.advance(.02)
+  local f=acceptedFixture({opening=100,perfect=true},2)
+  f.pause();f.advance(.02)
   f.setPerfectProof(table.freeze({start=99,stamp=100+f.now()}));f.advance(.03)
-  assert(f.counts.bids==1 and f.counts.pauses==0,'first perfect bid did not precede pause delay')
+  assert(f.counts.bids==1 and f.counts.pauses==0,'unconfirmed perfect bid paused')
   local winner=kind=='instance' and f.otherPlayer or kind=='name' and f.otherPlayer.Name or f.otherPlayer.UserId
   f.update(110,'Bidding',winner,120,f.garage);f.setPerfectProof(nil);f.advance(.25)
   assert(f.counts.bids==1 and f.counts.pauses==0,'rival update reused the earlier winning-bid receipt: '..kind)
@@ -658,13 +669,13 @@ if fixture({opening=100}).hub.TryAuctionBid then
   assert(f.counts.bids==2 and f.counts.pauses==1,'fresh post-rival sample did not bid and pause: '..kind)
   f.stop()
  end
- print('PASS rival updates during the pause delay retire the old receipt until a fresh perfect bid')
+ print('PASS rival updates while awaiting confirmation retire the old receipt until a fresh perfect bid')
 
  do
-  local f=fixture({opening=100,perfect=true})
-  f.toggle(true,f.garage);f.bid();f.pause();f.advance(.02)
+  local f=acceptedFixture({opening=100,perfect=true},2)
+  f.bid();f.pause();f.advance(.02)
   f.setPerfectProof(table.freeze({start=99,stamp=100+f.now()}));f.advance(.03)
-  assert(f.counts.bids==1 and f.counts.pauses==0,'toggle regression did not reach the pause delay')
+  assert(f.counts.bids==1 and f.counts.pauses==0,'toggle regression did not reach the confirmation wait')
   assert(f.hub.SetAutoBid(false) and f.hub.SetAutoBid(true),'actual Auto Bid setter did not toggle')
   f.setPerfectProof(nil);f.advance(.25)
   assert(f.counts.bids==1 and f.counts.pauses==0,'rapid off/on resurrected the cancelled pause receipt')
@@ -672,7 +683,142 @@ if fixture({opening=100}).hub.TryAuctionBid then
   assert(f.counts.bids==2 and f.counts.pauses==1,'restart did not wait for and pause a fresh sent perfect bid')
   f.stop()
  end
- print('PASS actual Auto Bid off/on during the pause delay retires the cancelled receipt')
+ print('PASS actual Auto Bid off/on while awaiting confirmation retires the cancelled receipt')
+end
+
+do
+ local function start(options)
+  local f=fixture(options or {opening=100,deactivateAfterBid=true})
+  f.toggle(true,f.garage)
+  f.bid();f.pause();f.advance(.05)
+  assert(f.counts.bids==1 and f.counts.pauses==0,'submission alone authorized a pause')
+  return f
+ end
+ for _,kind in ipairs({'instance','name','id','idString','username'}) do
+  local f=start()
+  f.advance(.75)
+  assert(not f.button.Active and f.counts.bids==1 and f.counts.pauses==0,
+   'inactive BID or expired receipt was mistaken for confirmation')
+  local winner=({instance=f.player,name=f.player.Name,id=f.player.UserId,idString=tostring(f.player.UserId),
+   username='@'..f.player.Name:lower()})[kind]
+  f.update(110,'Bidding',winner,120,f.garage);f.advance(.15)
+  assert(f.counts.pauses==1,'late winning update lost the pending pause: '..kind)
+  f.button.Active=true
+  f.update(110,'Bidding',winner,120,f.garage);f.advance(.65)
+  assert(f.counts.pauses==1 and f.counts.bids==1,'repeated a bid or pause while leading')
+  f.stop()
+ end
+ print('PASS delayed local confirmation pauses once even if the accepted bid disabled its button')
+
+ do
+  local f=start({opening=100})
+  f.update(110,'Bidding',nil,120,f.garage)
+  f.advance(.8)
+  assert(f.counts.bids==1 and f.counts.pauses==0,'workers repeated an unanswered bid too soon')
+  f.advance(.3)
+  assert(f.counts.bids==2 and f.counts.pauses==0,'an unanswered bid blocked retry or caused a pause')
+  f.update(110,'Bidding',f.player,120,f.garage)
+  f.advance(.5)
+  assert(f.counts.bids==2 and f.counts.pauses==1,'retry discarded delayed player identity')
+  f.stop()
+ end
+ print('PASS pending bid waits before retry and accepts delayed same-price identity')
+
+ do
+  local f=start()
+  f.update(110,'Bidding',f.otherPlayer,120,f.garage)
+  f.advance(.1)
+  assert(f.counts.pauses==0)
+  f.update(120,'Bidding',f.player,130,f.garage)
+  f.advance(.3)
+  assert(f.counts.bids==1 and f.counts.pauses==1,'rival bid crossing a higher local bid stalled pause')
+  f.stop()
+ end
+ print('PASS a higher local response can supersede a rival update already in flight')
+
+ do
+  local f=fixture({opening=100})
+  f.toggle(true,f.garage)
+  f.update(110,'Bidding',f.player,120,f.garage)
+  f.bid();f.pause();f.advance(.7)
+  assert(f.counts.bids==0 and f.counts.pauses==0,'pre-existing lead was reused as an acknowledgement')
+  f.stop()
+ end
+ print('PASS a pre-existing lead causes neither a self-bid nor a pause')
+
+ for _,invalid in ipairs({'unconfirmed','noEvent','starting','unresolved','unknownName','rival','stale','tied',
+  'otherGarage','newSerial','newRun','stopped','minimum'}) do
+  -- With no bid feed, disable the separate price gate so the worker can still submit.
+  local f=start({opening=100,deactivateAfterBid=true,noBidUpdate=invalid=='noEvent',enabled=invalid~='noEvent'})
+  local g=f.garage
+  if invalid=='unresolved' then f.update(110,'Bidding',nil,120,g)
+  elseif invalid=='unknownName' then f.update(110,'Bidding','TestPlayerTwo',120,g)
+  elseif invalid=='rival' then f.update(110,'Bidding',f.otherPlayer,120,g)
+  elseif invalid=='starting' then f.update(110,'Starting',f.player,120,g)
+  elseif invalid=='stale' or invalid=='tied' then
+   f.update(120,'Bidding',f.otherPlayer,130,g)
+   f.update(invalid=='stale' and 110 or 120,'Bidding',f.player,130,g)
+  elseif invalid=='otherGarage' then f.update(110,'Bidding',f.player,120,object('Model','Unrelated'))
+  elseif invalid~='unconfirmed' then
+   if invalid=='newSerial' then
+    f.toggle(false,g);f.toggle(true,g);f.update(100,'Starting',nil,110,g)
+   elseif invalid=='newRun' then f.runIds.Farming+=1
+   elseif invalid=='stopped' then f.hub.SetAutoBid(false)
+   elseif invalid=='minimum' then f.state.MinimumStartingBid=101 end
+   f.update(110,'Bidding',f.player,120,g)
+  end
+  f.advance(.95)
+  assert(f.counts.pauses==0,'invalid confirmation authorized pause: '..invalid)
+  f.stop()
+ end
+ print('PASS unconfirmed, rival, stale and unrelated bids cannot pause or escape lifecycle guards')
+
+ do
+  local f=start()
+  f.update(110,'Bidding',nil,120,f.garage);f.advance(.14)
+  assert(f.counts.pauses==0)
+  f.update(110,'Bidding',f.player,120,f.garage);f.advance(.15)
+  assert(f.counts.pauses==1,'same-price winner resolution was discarded')
+  f.stop()
+ end
+ for _,kind in ipairs({'unknown','rival'}) do
+  local f=start()
+  f.update(110,'Bidding',f.player,120,f.garage)
+  f.update(120,'Bidding',kind=='rival' and f.otherPlayer or nil,130,f.garage)
+  f.advance(.6)
+  assert(f.counts.pauses==0,'a newer '..kind..' leader failed to revoke a pending pause')
+  f.stop()
+ end
+ print('PASS unresolved prices may gain an identity and newer updates invalidate a stale lead')
+
+ do
+  local f=start({opening=100})
+  f.update(110,'Bidding',f.player,120,f.garage);f.advance(.5)
+  assert(f.counts.bids==1 and f.counts.pauses==1,'first lead did not pause exactly once')
+  f.update(120,'Bidding',f.otherPlayer,130,f.garage);f.advance(.15)
+  assert(f.counts.bids==2 and f.counts.pauses==1,'rebid must wait for its own confirmation')
+  f.update(130,'Bidding',f.player,140,f.garage);f.advance(.5)
+  assert(f.counts.bids==2 and f.counts.pauses==2,'regained lead failed to rearm a single pause')
+  f.stop()
+ end
+ print('PASS losing a confirmed lead rearms bidding and regaining it pauses once')
+
+ do
+  local f=start()
+  f.update(110,'Bidding',f.player,120,f.garage);f.advance(.3)
+  assert(f.counts.pauses==1)
+  local second=object('Model','Second garage',{StartingBid=100})
+  f.toggle(false,f.garage);f.toggle(true,second)
+  f.update(100,'Starting',nil,110,second)
+  f.button.Active=true;f.advance(.15)
+  assert(f.counts.bids==2 and f.counts.pauses==1,'the next auction inherited a lead')
+  f.update(120,'Bidding',f.player,130,f.garage);f.advance(.15)
+  assert(f.counts.pauses==1,'a late confirmation applied to another garage')
+  f.update(110,'Bidding',f.player,120,second);f.advance(.15)
+  assert(f.counts.pauses==2,'the next auction inherited a pause latch')
+  f.stop()
+ end
+ print('PASS each auction needs its own confirmation even when the bidding panel stays open')
 end
 
 do
