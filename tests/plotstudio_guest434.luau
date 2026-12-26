@@ -66,7 +66,8 @@ do
     writeProgress(progress,path,{})
     local palm=mock.new("Model","Bottle Palm Tree",outdoor,
         {Category="Outdoor",ItemId="205",Storey=0,GUID="outside"})
-    palm.Size,palm.CFrame=Vector3.new(table.unpack(palmSize)),origin*CFrame.new(62.25,2.8844,-55.25)
+    -- Neither endpoint is on the available grid. The palm stays held.
+    palm.Size,palm.CFrame=Vector3.new(table.unpack(palmSize)),origin*CFrame.new(62.26,2.8844,-55.25)
     local second=mock.new("Model","Bottle Palm Tree",outdoor,
         {Category="Outdoor",ItemId="205",Storey=0,GUID="second"})
     second.Size,second.CFrame=palm.Size,origin*CFrame.new(62.75,2.8843,-19)

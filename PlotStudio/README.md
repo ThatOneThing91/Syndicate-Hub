@@ -1,4 +1,4 @@
-# Plot Studio 4.35
+# Plot Studio 4.36
 
 ## Resume a partially built plot
 
@@ -32,7 +32,7 @@ Guest repairs leave Modern and Wooden Large Floor Podium purchases to the owner.
 3. Check the purple highlights. An existing spare of the same type can look identical to a new one. Confirm only if every highlighted podium is intended to move. **Copy Log** lists the starting and saved positions.
 4. Tap the same button, now labeled **Confirm** with a count, within 30 seconds. **Stop** cancels the preview. Changes to a selected source or target require a fresh preview.
 
-Guest moves require the same storey and a source pivot within 0.10 studs of the saved height. This allows small floor offsets. If Build requires a selling square to stay on the floor, adding more floor spares cannot supply the upper layers. Those targets remain unresolved. **Check Spots** marks the next held selling position in each column in cyan. **Paste / Repair** can still repair other pieces. It never flattens the saved stacks or buys replacement podiums.
+Guest podium moves require the same storey and a source pivot within 0.10 studs of the saved height. This allows small floor offsets. If Build requires a selling square to stay on the floor, adding more floor spares cannot supply the upper layers. Those targets remain unresolved. **Check Spots** marks the next held selling position in each column in cyan. **Paste / Repair** can still repair other pieces. It never flattens the saved stacks or buys replacement podiums.
 
 The preview offers up to 30 moves, starting with the lowest eligible positions. Saved positions can come from a grouped stack. Only separate, ungrouped items on the destination are eligible. Plot Studio checks the same unique item at its saved position and rotation before moving the next one. An unconfirmed move pauses further moves. If the game closes Build or changes the target, the transfer stops. A disappearing vehicle cannot interrupt a podium-only run.
 
@@ -52,7 +52,11 @@ If a previous repair verified pieces that now appear missing, the regular guest 
 
 Guest repairs hold missing outdoor pieces, including elevators, after three unsuccessful placement attempts. If the owner places one later, the next preview checks it against the save. A failed height correction pauses moves. A fresh preview prioritizes other eligible corrections. **Copy Log** identifies targets whose nearest grid point falls outside the 0.10-stud tolerance.
 
-Saved chair and palm positions can come from a group. The guest repair can move an individually identified loose copy on the correct floor. Items grouped on the destination plot stay in place.
+Saved chair and palm positions can come from a group. The guest repair can move an individually identified loose copy on the correct floor. Items grouped on the destination plot stay in place. For chair 72, a missing floor tag is accepted only when the saved spot is on F1 and the upright, aligned chair rests near the plot base. A generic Furniture entry must have the same specific chair name as the saved item. **Copy Log** lists reasons for holding height corrections.
+
+When a Bottle Palm Tree is already on the grid and its saved horizontal coordinates fall between steps, **Keep palm X/Z** offers a height-only move. The preview logs the remaining horizontal distance. A palm farther than 0.10 studs from the saved position stays unresolved after a successful height change. Two possible palms at a single target stay untouched. A distant palm with a confirmed different floor no longer blocks a retry on the target floor.
+
+For guest builds with up to 64 outstanding spots and no unresolved roof or extra temporary copies, tap **Check Spots** and then **Next Spot** to cycle through remaining chair and outdoor targets, including vehicles. Cyan marks the target. Red identifies a uniquely matched displaced item when available. The guide makes no moves or purchases. **Copy Log** separates unresolved podiums, vehicles, chairs, other outdoor items and the remaining pieces.
 
 ## Stack selling squares
 
