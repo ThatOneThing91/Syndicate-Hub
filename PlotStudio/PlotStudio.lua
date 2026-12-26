@@ -1,5 +1,5 @@
 --[[
-  PLOT COPIER V4.24 | Storage Hunters
+  PLOT COPIER V4.25 | Storage Hunters
   Replaces the old Plot Studio interface (backed up in PlotStudio/Archive).
   Captures replicated builds as relative JSON blueprints.
   Local JSON: SyndicateHub/SavedBases/<name>.json
@@ -14,7 +14,7 @@ local UIS=game:GetService("UserInputService")
 local CoreGui=game:GetService("CoreGui")
 local player=Players.LocalPlayer
 if not player then return end
-local VERSION="4.24"
+local VERSION="4.25"
 local GUI_NAME="Syndicate_PlotCopier"
 local ENV=_G
 pcall(function() if type(getgenv)=="function" then ENV=getgenv() end end)
@@ -355,28 +355,44 @@ do
             if not raw or not raw:find("Building on",1,true) or not visible(obj) then continue end
             local t=raw:gsub("<[^>]*>",""):gsub("’","'"):gsub("%s+"," "):lower()
             if not t:match("^%s*building on ") then continue end
-            local who=t:match("^%s*building on @?([%w_]+)'s plot")
-            if not who or name then return "?",false end
+            local who=t:match("^%s*building on (.-)'s plot%f[%W]")
+            if not who or who=="" or name then return "?",false end
             name=who
             money=t:match("%$%s*([%d,%.]+)%s*[kmbt]?%s+left")
         end
         return name,money and money:find("[1-9]")~=nil
     end
+    -- The game can show a display name here even though BUILD FOR lists
+    -- usernames. An explicit @handle always means the account username.
+    local function matchesBanner(p,name)
+        if name:sub(1,1)=="@" then return p.Name:lower()==name:sub(2) end
+        return p.Name:lower()==name or p.DisplayName:lower():gsub("%s+"," ")==name
+    end
+    local function checkBanner(owner,name)
+        if name=="?" then return "Cannot identify the active Build plot." end
+        if not matchesBanner(owner,name) then
+            return "Build shows "..name..". Open Build on @"..owner.Name.."'s plot."
+        end
+        for _,p in ipairs(Players:GetPlayers()) do
+            if p~=owner and matchesBanner(p,name) then
+                return "More than one player matches "..name..". Build stopped."
+            end
+        end
+    end
     function repair.destination()
         local g=repair.guest
         local name,funds=repair.banner()
         if not g then
-            if name and name~=player.Name:lower() then return nil,"Exit guest build mode or select BUILD FOR." end
+            if name and checkBanner(player,name) then return nil,"Exit guest build mode or select BUILD FOR." end
             return ownPlot()
         end
         if not g.plot.Parent or g.plot.Parent~=workspace:FindFirstChild("_Plots") or
             g.owner.Parent~=Players or ownerInfo(g.plot)~=g.owner then
             return nil,"Player or plot changed. Select BUILD FOR again."
         end
-        if name~=g.owner.Name:lower() then return nil,"Open Build on @"..g.owner.Name.."'s plot with access." end
-        for _,p in ipairs(Players:GetPlayers()) do
-            if p~=g.owner and p.DisplayName:lower()==name then return nil,"Ambiguous build banner." end
-        end
+        if not name then return nil,"Open the game's Build menu on @"..g.owner.Name.."'s plot." end
+        local reason=checkBanner(g.owner,name)
+        if reason then return nil,reason end
         if not funds then return g.plot,"No positive build allowance shown for @"..g.owner.Name end
         return g.plot
     end

@@ -24,6 +24,10 @@ class PlotStudioTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return result.stdout
 
+    def test_guest(self):
+        log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_guest.luau")
+        self.assertIn("Plot Studio guest checks passed", log)
+
     def test_spots(self):
         log = self.run_luau("PlotStudio/PlotStudio.lua", "tests/plotstudio_geometry.luau")
         self.assertIn("Plot Studio geometry checks passed", log)

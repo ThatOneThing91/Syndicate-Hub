@@ -1,4 +1,10 @@
-# Plot Studio 4.17
+# Plot Studio 4.25
+
+## Build on a friend's plot
+
+Select a saved base and choose the owner's username under **Build For**. On their plot, open the game's **Build** menu. Keep it open and check that the banner shows the intended owner and a positive allowance. Tap **Paste / Repair** to preview, then check the destination and tap again to confirm.
+
+The banner can show a display name even when **Build For** lists a username. If a name matches multiple players, Plot Studio stops before placing anything. An explicit @handle must match the owner's username. If the target changes, reopen Build on the intended plot and preview again.
 
 ## Stack selling squares
 
