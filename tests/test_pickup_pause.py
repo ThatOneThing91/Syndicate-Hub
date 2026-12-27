@@ -540,6 +540,244 @@ local function assertOutsideActualAuctionZone(f)
 end
 
 if fixture().hub.TryAuctionBid then
+ local function label(f,parent,name,text)
+  local result=f.newNode(name,'TextLabel',parent)
+  result.Visible=true;result.Text=text
+  return result
+ end
+ local function bidPanel(f)
+  local caption=label(f,f.button,'Caption','BID')
+  local current=label(f,f.bidding,'Price','CURRENT $4,500.00')
+  return caption,current
+ end
+ -- The card can sit beside the bidding panel or inside it, with title,
+ -- bidder and amount rendered independently, even on different ticks.
+ local function highCard(f,nested,owner,amount)
+  local panel=f.newNode('Card','Frame',nested and f.bidding or f.controller);panel.Visible=true
+  local header,row=panel,panel
+  if nested then
+   header=f.newNode('Header','Frame',panel);header.Visible=true
+   row=f.newNode('Details','Frame',panel);row.Visible=true
+  end
+  local title=label(f,header,'Title',nested and 'HIGHEST BIDDER' or 'HIGHEST BID')
+  return {panel=panel,title=title,owner=label(f,row,'Username',owner),amount=label(f,row,'Amount',amount)}
+ end
+
+ test('the live highest bidder vetoes a stale WINNING caption before dispatch',function()
+  for _,nested in ipairs({true,false}) do
+   for _,server in ipairs({true,false}) do
+    for _,price in ipairs({'$5,000.00','$5,500.00'}) do
+     local f=fixture({activeZone=true,farming=false})
+     local caption,current=bidPanel(f)
+     local card=highCard(f,nested,'Connie','$4,500.00')
+     f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+     assert(#f.bidRecords==1)
+     if server then f.bid(5000,f.player) end
+     f.button.Active=false;caption.Text='WINNING';current.Text='CURRENT '..price
+     card.amount.Text=price;card.owner.Text=nested and '@OtherUser' or 'Greta'
+     f.advance(.65)
+     assert(#f.pauseTimes==0 and #f.resumeTimes==0 and #f.moves==0 and #f.bidRecords==1,
+      'a rival card was ignored in favor of a stale caption or earlier local event')
+     caption.Text='BID';f.button.Active=true;f.advance(.45)
+     assert(#f.bidRecords==2 and #f.pauseTimes==0,'the card veto did not rearm exactly one bid')
+    end
+   end
+  end
+ end)
+
+ test('a rival can take the lead before our own confirmation or after unanswered retries',function()
+  for _,late in ipairs({false,true}) do
+   local f=fixture({activeZone=true,farming=false,ignorePause=true})
+   local caption,current=bidPanel(f)
+   local card=highCard(f,false,'Connie','$4,500.00')
+   f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+   if late then
+    caption.Text='WINNING';current.Text='CURRENT $5,000.00'
+    card.owner.Text=f.player.Name;card.amount.Text='$5,000.00'
+    f.bid(5000,f.player);f.advance(4)
+   end
+   assert(#f.bidRecords==1 and #f.pauseTimes==(late and 3 or 0))
+   caption.Text='BID';current.Text='CURRENT $5,500.00'
+   card.amount.Text='$5,500.00';card.owner.Text='Greta';f.advance(.85)
+   assert(#f.bidRecords==2 and #f.pauseTimes==(late and 3 or 0) and #f.resumeTimes==0 and #f.moves==0,
+    'missed a fresh outbid or retried an old pause after the rival took over')
+  end
+ end)
+
+ test('a stale lower card, hidden rivals and unrelated labels do not override a new local event',function()
+  local f=fixture({activeZone=true,farming=false})
+  local caption,current=bidPanel(f)
+  highCard(f,true,'Greta','$4,500.00')
+  highCard(f,false,'Greta','$5,000.00').panel.Visible=false
+  highCard(f,true,'Greta','$5,500.00').title.Visible=false
+  highCard(f,false,'Greta','$6,000.00').title.Text='LAST SALE'
+  label(f,f.controller,'Chat','HIGHEST BID was $6,500.00 from OtherUser')
+  f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+  f.button.Active=false;caption.Text='WINNING';current.Text='CURRENT $5,000.00'
+  f.bid(5000,f.player);f.advance(0)
+  assert(#f.pauseTimes==1,'stale or unrelated labels blocked a verified local lead')
+  f.advance(.5)
+  assert(#f.resumeTimes==0 and #f.moves==1 and #f.bidRecords==1)
+  assertOutsideActualAuctionZone(f)
+ end)
+
+ test('a higher amount arriving before the bidder blocks a stale local card at dispatch',function()
+  for _,first in ipairs({'current','card','unnamed card'}) do
+   local f=fixture({activeZone=true,farming=false})
+   local caption,current=bidPanel(f)
+   local card=highCard(f,false,'Connie','$4,500.00')
+   f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+   assert(#f.bidRecords==1)
+   f.button.Active=false;caption.Text='WINNING';current.Text='CURRENT $5,000.00'
+   card.owner.Text=f.player.Name;card.amount.Text='$5,000.00'
+   f.bid(5000,f.player)
+   if first=='unnamed card' then card.owner.Text='' end
+   if first=='current' then current.Text='CURRENT $5,500.00' else card.amount.Text='$5,500.00' end
+   f.advance(.12)
+   assert(#f.pauseTimes==0 and #f.resumeTimes==0 and #f.moves==0,
+    'a higher '..first..' quote used the old name as proof of a new local bid')
+   current.Text='CURRENT $5,500.00';card.amount.Text='$5,500.00';card.owner.Text='Greta'
+   f.advance(.6)
+   assert(#f.pauseTimes==0 and #f.moves==0 and #f.bidRecords==1)
+   caption.Text='BID';f.button.Active=true;f.advance(.35)
+   assert(#f.bidRecords==2 and #f.pauseTimes==0,'the late card name failed to rearm bidding')
+  end
+ end)
+
+ test('a split rival update stays recorded if the card disappears before the pause heading arrives',function()
+  local f=fixture({activeZone=true,farming=false,ignorePause=true,ignoreResume=true})
+  local card=highCard(f,false,'Connie','$4,500.00')
+  f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+  f.button.Active=false;card.owner.Text=f.player.Name;card.amount.Text='$5,000.00'
+  f.bid(5000,f.player);f.advance(.05)
+  assert(#f.pauseTimes==1 and not f.pausePanel.Visible)
+  card.amount.Text='$5,500.00';f.advance(.1)
+  assert(#f.resumeTimes==0 and #f.moves==0)
+  card.owner.Text='Greta';f.advance(.18)
+  assert(#f.resumeTimes==0 and #f.moves==0 and #f.pauseTimes==1,'resumed before any acknowledgement')
+  card.panel.Visible=false;f.open(false);f.bidding.Visible=false
+  f.pausePanel.Visible=true;f.advance(.65)
+  assert(#f.resumeTimes==1 and #f.pauseTimes==1 and #f.moves==0 and #f.bidRecords==1,
+   'the late name following a price change was lost when the card closed')
+ end)
+
+ test('a rival card during the acknowledged pause prevents any departure or second pause',function()
+  for _,nested in ipairs({true,false}) do
+   local f=fixture({activeZone=true,enabled=false,lostFound=true,farming=false,ignoreResume=true})
+   local caption,current=bidPanel(f)
+   local card=highCard(f,nested,'Connie','$4,500.00')
+   f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+   f.button.Active=false;caption.Text='WINNING';current.Text='CURRENT $5,000.00'
+   card.owner.Text=f.player.Name;card.amount.Text='$5,000.00'
+   f.bid(5000,f.player);f.advance(.035)
+   assert(#f.pauseTimes==1 and f.pausePanel.Visible and #f.moves==0)
+   current.Text='CURRENT $5,500.00';card.amount.Text='$5,500.00';f.advance(.12)
+   assert(#f.moves==0 and #f.resumeTimes==0,'price alone authorized a departure or blind release')
+   card.owner.Text='Greta';f.advance(.65)
+   assert(#f.resumeTimes==1 and #f.pauseTimes==1 and #f.moves==0 and #f.bidRecords==1,
+    'a delayed card name was ignored or the pause was released repeatedly')
+   f.pausePanel.Visible=false;caption.Text='BID';f.button.Active=true;f.advance(.45)
+   assert(#f.bidRecords==2 and #f.moves==0 and #f.pauseTimes==1 and #f.resumeTimes==1)
+  end
+ end)
+
+ test('a continuous pause still monitors the card and the bid event after three seconds',function()
+  for _,destination in ipairs({'next','lostfound'}) do
+   for _,source in ipairs({'card','event'}) do
+    local f=fixture({activeZone=true,enabled=false,lostFound=destination=='lostfound',
+     farming=destination=='next',ignoreResume=true})
+    local card=source=='card' and highCard(f,false,'Connie','$4,500.00')
+    f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+    f.button.Active=false
+    if card then card.owner.Text=f.player.Name;card.amount.Text='$5,000.00' end
+    f.bid(5000,f.player);f.advance(3.1)
+    local moves=destination=='next' and 1 or 2
+    assert(f.hub.GetPauseDestination().kind==destination and #f.moves==moves and f.pausePanel.Visible)
+    assert(#f.resumeTimes==0 and #f.pauseTimes==1 and #f.bidRecords==1)
+    assert(f.metrics().scans==1,'checking the live pause kept rescanning the entire controller')
+    if card then
+     card.amount.Text='$5,500.00';f.advance(.12)
+     assert(#f.resumeTimes==0 and #f.moves==moves,'a higher quote alone forced a return')
+     card.owner.Text='Greta'
+    else
+     f.bid(5500,f.other);f.bid(5500,f.other)
+    end
+    f.advance(.25)
+    assert(#f.resumeTimes==1 and #f.moves==moves+1 and #f.bidRecords==1,
+     source..' outbid did not release once and return from '..destination..' while BID was inactive')
+    assert((f.root.Position-f.auctionZone.Position).Magnitude<4,'return missed the original AuctionZone')
+    f.advance(.8)
+    assert(#f.moves==moves+1 and #f.resumeTimes==1 and #f.pauseTimes==1 and #f.bidRecords==1,
+     'a persistent heading repeated the return, pause or bid')
+    f.pausePanel.Visible=false;f.button.Active=true;f.advance(.45)
+    assert(#f.bidRecords==2 and #f.moves==moves+1 and #f.resumeTimes==1 and #f.pauseTimes==1,
+     'restoring BID failed to issue one rebid from the original zone')
+   end
+  end
+ end)
+
+ test('a rival on the way out of the zone cancels the pending Lost and Found teleport',function()
+  local f=fixture({activeZone=true,enabled=false,lostFound=true,farming=false})
+  local card=highCard(f,false,'Connie','$4,500.00')
+  f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+  f.button.Active=false;card.owner.Text=f.player.Name;card.amount.Text='$5,000.00'
+  f.bid(5000,f.player);f.advance(.11)
+  assert(#f.moves==1 and f.pausePanel.Visible)
+  assertOutsideActualAuctionZone(f)
+  card.amount.Text='$5,500.00';f.advance(.22)
+  assert(#f.moves==1 and #f.resumeTimes==0,'an unresolved higher price failed to hold the second teleport')
+  card.owner.Text='Greta';f.advance(.55)
+  local bids,pauses,visits=f.counts()
+  assert(bids==1 and pauses==1 and visits==0 and #f.resumeTimes==1 and #f.moves==2,
+   'a rival during the exit left a queued visit or repeated the return')
+  assert((f.root.Position-f.auctionZone.Position).Magnitude<4)
+ end)
+
+ test('a closed panel needs both the NPC announcement and the matching garage amount in either order',function()
+  for _,chatFirst in ipairs({true,false}) do
+   local f=fixture({activeZone=true,farming=false,enabled=false,ignoreResume=true})
+   local npc=f.newNode('Auctioneer','Model',nil)
+   local function chat() f.hub.ObserveAnnouncedBid(npc,'$5,500.00 from Greta!','Chat') end
+   f.state.AutoBid=true;f.startWatcher();confirmFirstBid(f,.35)
+   f.button.Active=false;f.open(false);f.bidding.Visible=false
+   f.hub.ActiveAuctionAreaOpen=false;f.hub.ActiveAuctionAreaGarage=nil
+   f.hub.ClosedAuctionContext={garage=f.garage,serial=1}
+   if chatFirst then
+    chat();f.bid(5500,nil,f.otherGarage);f.hub.NoteAuctionBidUpdate(5500,'Bidding',nil,nil)
+   else
+    f.bid(5500,nil);f.hub.ObserveAnnouncedBid(npc,'$6,000.00 from Greta!','Chat')
+   end
+   f.advance(.12)
+   assert(#f.resumeTimes==0 and #f.pauseTimes==1 and f.pausePanel.Visible,'unmatched evidence released a pause')
+   if chatFirst then f.bid(5500,nil) else chat() end
+   f.advance(.6)
+   assert(#f.resumeTimes==1 and #f.pauseTimes==1 and #f.bidRecords==1 and #f.moves==0,
+    'the matching late announcement and garage update did not release the closed auction once')
+  end
+ end)
+
+ test('a newly visible manual pause after an acknowledged pause ends cannot be released by an old request',function()
+  local f=fixture({activeZone=true,farming=false,enabled=false,ignoreResume=true})
+  f.state.AutoBid=true;f.startWatcher();confirmFirstBid(f,.4)
+  assert(f.pausePanel.Visible and #f.pauseTimes==1)
+  f.button.Active=false;f.pausePanel.Visible=false;f.advance(.12)
+  f.pausePanel.Visible=true;f.advance(.15)
+  f.bid(5500,f.other);f.advance(.75)
+  assert(f.pausePanel.Visible and #f.resumeTimes==0 and #f.pauseTimes==1 and #f.bidRecords==1,
+   'a new manual heading inherited the earlier request')
+ end)
+
+ test('a first heading long after the final unanswered request belongs to a manual pause',function()
+  local f=fixture({activeZone=true,farming=false,ignorePause=true})
+  f.state.AutoBid=true;f.startWatcher();confirmFirstBid(f,5)
+  assert(#f.pauseTimes==3 and #f.moves==0)
+  f.button.Active=false;f.pausePanel.Visible=true;f.advance(.2)
+  assert(#f.moves==0 and not f.hub.HasPauseDestination(),'a stale request authorized movement')
+  f.bid(5500,f.other);f.advance(.55)
+  assert(f.pausePanel.Visible and #f.resumeTimes==0 and #f.pauseTimes==3 and #f.bidRecords==1,
+   'a stale request released an unrelated pause')
+ end)
+
  test('the accepted bid requests a pause at the end of its turn and only movement waits',function()
   local f=fixture({activeZone=true,farming=false})
   f.state.AutoBid=true;f.startWatcher();f.advance(.011)
