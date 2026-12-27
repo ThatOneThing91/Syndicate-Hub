@@ -57,6 +57,12 @@ rotation_frontend = block("toggle(farming,'Pause Auction'", "section(farming,'UN
 farming_start = source.index('\n\nCreateToggle(', source.index('CreateToggle(FarmingPage, "Auto Pickup Won Items",'))
 farming_toggle = source[farming_start:source.index('local function SetupTestsRuleBuilder()', farming_start)]
 stop_workers = block('ThisHubInstance.StopFarmingWorkers = function', '-- The game can reject an item')
+toggle_api = block('local function CreateToggle(parent, text, stateKey, callback)', 'local AutoBidStatusLabel')
+pause_registration = source[source.rindex('\nCreateToggle(', 0, source.index('"Waiting for your confirmed lead"')):
+                            source.index('CreateToggle(FarmingPage, "Rotate to Selected Auction"')]
+toggle_controls = block('local toggleSetters={}', 'local function action(p,name,desc,caption,callback)')
+frontend_binding = block('local function backendState(key,default)', "section(farming,'AUCTION ROUTING')")
+frontend_switches = block("toggle(farming,'Auto Bid'", "toggle(farming,'Rotate to Selected Auction'")
 
 harness = r'''
 local function typeof(value) return type(value)=='table' and value.ClassName and 'Instance' or type(value) end
@@ -352,10 +358,36 @@ local function fixture(options)
  -- transition gate without recreating the pause-label GUI in this harness.
  ThisHubInstance.IsPickupAuctionPaused=function() return pausedUI,true end
  ThisHubInstance.ObserveAuctionWinUI=function() end
+ -- Connect the real visible switch, headless state API and backend callbacks.
+ -- Only simulated UI primitives and click signals stand in for Roblox.
+ local controls={}
+ if options.menu then
+  State.AutoBid=false;State.PauseAuction=false
+  local HubEnvironment={__SyndicateTestGuiHeadless=true}
+  ThisHubInstance.ToggleCallbacks={};ThisHubInstance.State=State
+  local function New() return {} end
+  local UDim2={new=function() return {} end,fromOffset=function() return {} end}
+  local Color3={fromRGB=function() return {} end}
+  local Backend=ThisHubInstance
+  local gui={Parent=true,Enabled=true}
+  local root={Visible=true}
+  local farming=FarmingPage
+  local rowSpecs,toggleDraws={},{}
+  local function row(_,name,description)
+   local r={name=name};rowSpecs[r]={description={Text=description}}
+   controls[name]=rowSpecs[r]
+   return r
+  end
+  local function button()return {Activated=signal()} end
+  local function frame()return {} end
+  local function connect(event,callback)event:Connect(callback)end
+  local function notify(message)error(message)end
+'''+toggle_api+pause_registration+toggle_controls+frontend_binding+frontend_switches+r'''
+ end
  if options.opening~=nil then
   updateEvent.OnClientEvent:Fire(options.opening,'Starting',nil,options.opening+10,garage)
  end
- return {state=State,hub=ThisHubInstance,garage=garage,outline=outline,container=container,button=bidButton,
+ return {state=State,hub=ThisHubInstance,garage=garage,outline=outline,container=container,button=bidButton,controls=controls,
   player=LocalPlayer,otherPlayer=otherPlayer,perfectZone=perfectZone,bidRecords=bidRecords,
   setPerfectProof=function(value) perfectProof=value end,
   counts=counts,notifications=notifications,records=enterRecords,advance=advance,run=run,task=task,
@@ -408,6 +440,38 @@ local function acceptedFixture(options,firstAccepted)
 end
 
 if fixture({opening=100}).hub.TryAuctionBid then
+ for _,first in ipairs({'Pause Auction','Auto Bid'}) do
+  for _,ignored in ipairs({false,true}) do
+   local f=fixture({menu=true,opening=100,ignorePause=ignored,holdPause=true,farming=false})
+   f.toggle(true,f.garage)
+   local pause=f.controls['Pause Auction']
+   local original=pause.description.Text
+   assert(not f.state.AutoBid and not f.state.PauseAuction)
+   f.controls[first].control.Activated:Fire()
+   f.advance(.05)
+   if first=='Auto Bid' then
+    assert(f.counts.bids==1 and f.counts.pauses==0)
+    f.button.Active=false;f.update(110,'Bidding',f.player,120,f.garage);f.advance(1)
+    assert(f.counts.pauses==0)
+    pause.control.Activated:Fire()
+   else
+    assert(f.counts.bids==0)
+    f.controls['Auto Bid'].control.Activated:Fire();f.advance(.04)
+    f.button.Active=false;f.update(110,'Bidding',f.player,120,f.garage)
+   end
+   f.advance(.4)
+   assert(f.state.AutoBid and f.state.PauseAuction and f.counts.bids==1 and f.counts.pauses==1,
+    'visible controls did not send one bid and one pause in order '..first)
+   assert(pause.description.Text:find(ignored and 'Pause sent' or 'Pause confirmed',1,true),pause.description.Text)
+   f.advance(3.5)
+   assert(f.counts.pauses==(ignored and 3 or 1) and f.counts.bids==1)
+   if ignored then assert(pause.description.Text:find('did not confirm',1,true),pause.description.Text) end
+   pause.control.Activated:Fire();f.advance(.4)
+   assert(not f.state.PauseAuction and f.state.AutoBid and pause.description.Text==original)
+   f.stop()
+  end
+ end
+ print('PASS menu clicks in both orders drive the real pause callback, bounded retries and live status')
  for _,worker in ipairs({'bid','pause'}) do
   local f=acceptedFixture({opening=100,perfect=true,farming=false})
   f[worker]();f.advance(.1)
@@ -419,7 +483,7 @@ if fixture({opening=100}).hub.TryAuctionBid then
   local sent=f.bidRecords[1]
   assert(sent.kind=='PerfectBid' and sent.garage==f.garage and sent.proof==proof,
    worker..' changed the live timing proof or used the wrong garage/protocol')
-  assert(f.counts.pauses==(worker=='pause' and 1 or 0),worker..' pause ordering changed')
+  assert(f.counts.pauses==1,worker..' failed to pair the perfect bid with the enabled pause')
   f.stop()
  end
  print('PASS both actual workers wait for the perfect zone and forward the exact game payload')
