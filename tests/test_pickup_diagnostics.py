@@ -127,7 +127,9 @@ local bid={serial=7,garage=active.garage,latestAmount=400,leaderSource='unknown'
 active.hub.AuctionBidContext=bid
 assert(active.hub.GetPickupDiagnostics():find('Bid leader=unknown | source=unknown | amount=400 | last pause amount=none',1,true))
 bid.leader={Name='PRIVATE-BIDDER'};bid.leaderSource='username';bid.pauseAmount=350
+bid.pauseAttempts=2;bid.pauseStatus='unconfirmed, waiting for result'
 local rival=active.hub.GetPickupDiagnostics()
+assert(rival:find('Pause requests=2 | status=unconfirmed, waiting for result',1,true))
 assert(rival:find('Bid leader=other | source=username | amount=400 | last pause amount=350',1,true))
 assert(not rival:find('PRIVATE',1,true))
 bid.serial=6

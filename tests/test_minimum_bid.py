@@ -43,6 +43,7 @@ bid = block('local AutoBidLoopRunning', 'ThisHubInstance.SetAutoBid = function')
 auto_control = block('ThisHubInstance.SetAutoBid = function(value)',
                      'ThisHubInstance.ToggleAutoBid = function()')
 pause = block('ThisHubInstance.IsAuctionPauseSupported = function()', '\nStartPauseAuctionWatcher()')
+next_garage = block('local function GetNextGarageAfter(currentGarage)', 'local function TeleportToSelectedLostFound(')
 leave = block('ThisHubInstance.IndexSkipUntil = setmetatable', 'local function FarmGarage(')
 wait = block('local function WaitForAuctionFinished(', 'local NetWorthRejectedGarages =')
 route = block('ThisHubInstance.FindFarmableAuction = function', 'ThisHubInstance.FormatAuctionOption =')
@@ -68,7 +69,7 @@ end
 local function object(class,name,attributes,children)
  local value={ClassName=class,Name=name or class,attributes=attributes or {},children=children or {},Parent=true,Visible=true,Active=true}
  function value:IsA(kind) return kind==self.ClassName or kind=='GuiButton' and self.ClassName=='TextButton'
-  or kind=='GuiObject' and (self.ClassName=='Frame' or self.ClassName=='TextButton') end
+  or kind=='GuiObject' and (self.ClassName=='Frame' or self.ClassName=='TextButton' or self.ClassName=='TextLabel') end
  function value:GetAttribute(key) return self.attributes[key] end
  function value:GetChildren() return self.children end
  function value:GetDescendants()
@@ -216,7 +217,7 @@ local function fixture(options)
  local function UpdateAutoBidStatus() end
  local function TeleportToBidEntrySquare() end
  local function TeleportToSelectedLostFound() end
- local function GetRoot() return nil end
+ local function GetRoot() return options.root end
  local function WasNetWorthRejected() return false end
  local BidEvent={FireServer=function(_,...)
   local args=table.pack(...)
@@ -229,9 +230,19 @@ local function fixture(options)
  local RequestAuctionPause={FireServer=function()
   if options.onPause then options.onPause() end
   counts.pauses+=1
+  if not options.ignorePause then
+   pausedUI=true
+   task.delay(.06,function() pausedUI=false end)
+  end
  end}
- function ThisHubInstance.EnsureBidPosition()
+ function ThisHubInstance.EnsureBidPosition(forBid)
   counts.position+=1
+  -- The geometry suite exercises the real return to the auction zone.
+  local stage=ThisHubInstance.NextAuctionPauseStage
+  if forBid and stage and stage.rebidRequested then
+   ThisHubInstance.ConsumePauseForRebid(stage)
+   ThisHubInstance.NextAuctionPauseStage=nil
+  end
   if options.onPosition then options.onPosition(State,ThisHubInstance) end
  end
  function ThisHubInstance.SetToggle(key,value) State[key]=value end
@@ -323,10 +334,10 @@ local function fixture(options)
   elseif key=='RotateUnavailableAuctions' then rotationToggle=callback
   else error('unexpected lifecycle toggle '..key) end
  end
-'''+core+completion+events+rotation+gate+bid+auto_control+pause+sold_pickup+won_notification+leave+wait+route+actual_farm_garage+farm+stop_workers+pickup_toggle+farming_toggle+rotation_toggle+r'''
+'''+core+completion+events+rotation+gate+bid+auto_control+next_garage+pause+sold_pickup+won_notification+leave+wait+route+actual_farm_garage+farm+stop_workers+pickup_toggle+farming_toggle+rotation_toggle+r'''
  -- Pause visibility is an independent UI observation; exercise the real
  -- transition gate without recreating the pause-label GUI in this harness.
- ThisHubInstance.IsPickupAuctionPaused=function() return pausedUI end
+ ThisHubInstance.IsPickupAuctionPaused=function() return pausedUI,true end
  ThisHubInstance.ObserveAuctionWinUI=function() end
  if options.opening~=nil then
   updateEvent.OnClientEvent:Fire(options.opening,'Starting',nil,options.opening+10,garage)
@@ -712,6 +723,87 @@ do
   f.stop()
  end
  print('PASS one pause with disabled BID and a delayed local confirmation in all supported formats')
+
+ for _,order in ipairs({'chat first','price first'}) do
+  local f=start({opening=10000,deactivateAfterBid=true,ignorePause=true})
+  local npc=object('Model','Auctioneer')
+  local function announce(amount,raw,name)
+   if order=='price first' then f.update(amount,'Bidding',nil,amount+1000,f.garage) end
+   f.chat(npc,'<b>$'..raw..'.00</b> from '..name..'!','Chat')
+   if order=='chat first' then f.update(amount,'Bidding',nil,amount+1000,f.garage) end
+  end
+  announce(12000,'12,000',f.player.Name)
+  f.advance(.18)
+  assert(f.counts.bids==1 and f.counts.pauses==1 and not f.hub.HasPauseDestination())
+  announce(13000,'13,000','Greta')
+  f.button.Active=true;f.advance(.7)
+  assert(f.counts.bids==2 and f.counts.pauses==1 and not f.hub.HasPauseDestination(),
+   'NPC outbid did not cancel pending pause before the next bid')
+  announce(14000,'14,000',f.player.Name)
+  f.advance(.2)
+  assert(f.counts.bids==2 and f.counts.pauses==2 and not f.hub.HasPauseDestination())
+  f.pausedUI(true);f.advance(2)
+  assert(f.counts.bids==2 and f.counts.pauses==2 and f.hub.AuctionBidContext.pauseAmount==14000,
+   'the regained lead did not get a separate confirmed pause')
+  f.stop()
+ end
+ print('PASS auctioneer, price and NPC outbid callbacks in both orders rearm only the fresh bid')
+
+ do
+  local f=start({opening=10000,deactivateAfterBid=true})
+  local npc=object('Model','Auctioneer')
+  local line='$12,000.00 from '..f.player.Name..'!'
+  f.chat(npc,line,'Chat');f.advance(.9)
+  f.update(12000,'Bidding',nil,13000,f.garage)
+  f.chat(object('Model','Greta'),line,'Chat');f.chat(npc,line,'Other')
+  f.chat(npc,line..' trailing','Chat')
+  f.chat(npc,'$14,000.00 from '..f.player.Name..'!','Chat')
+  f.advance(1)
+  assert(f.counts.pauses==0 and f.counts.bids==1,'stale, unrelated or malformed auctioneer announcement authorized a pause')
+  f.stop()
+ end
+ print('PASS uncorroborated or stale announcements do not authorize movement')
+
+ do
+  local target=object('Model','Preferred')
+  local moved
+  local f=fixture({opening=25000,ignorePause=true,root={},area='Christmas',garageName='Christmas Garage 4',
+   entries={{name='Christmas Garage 3',garage=target,index=3,price=65,available=true,affordable=true}},
+   onTeleport=function(g) moved=g;return true end})
+  f.toggle(true,f.garage)
+  local price=object('TextLabel','Price')
+  price.Parent=f.container;table.insert(f.container.children,price)
+  f.button.Text='BID';price.Text='CURRENT $27,500.00 → NEXT $30,000.00'
+  f.update(27500,'Bidding','Connie',30000,f.garage)
+  f.bid();f.pause();f.farm();f.advance(.05)
+  f.button.Active=false;f.button.Text='WINNING'
+  price.Text='CURRENT $30,000.00 → NEXT $32,500.00'
+  f.advance(.35)
+  assert(f.counts.bids==1 and f.counts.pauses==1 and not moved and f.counts.entries==0)
+  f.pausedUI(true);f.advance(1.5)
+  assert(moved==target and f.counts.teleports==1 and f.counts.entries==0,
+   'did not stage once at the next fallback garage while keeping its prompt idle')
+  f.close(true);f.advance(.5)
+  assert(f.counts.entries==0 and f.hub.PickupTransitionBlocked(),'live pause allowed overlap after panel closure')
+  f.sold();f.pausedUI(false);f.advance(.2)
+  assert(f.counts.entries==1 and f.records[1].garage==target and f.counts.pauses==1 and f.counts.bids==1,
+   'the completed auction did not hand off promptly to the selected next garage')
+  f.stop()
+ end
+ print('PASS $30,000 WINNING panel, confirmed pause, single staging move and next garage only after sale')
+
+ do
+  local f=fixture({enabled=false})
+  f.hub.ActiveAuctionAreaOpen=false;f.hub.ActiveAuctionAreaGarage=nil
+  f.bid();f.pause();f.advance(.2)
+  assert(f.counts.bids==0,'farm bid was sent before the garage loaded')
+  f.toggle(true,f.garage);f.advance(.15)
+  assert(f.counts.bids==1)
+  f.update(110,'Bidding',f.player,120,f.garage);f.advance(.2)
+  assert(f.counts.pauses==1,'late area-open event lost the first pause')
+  f.stop()
+ end
+ print('PASS the farm waits for garage identity when its bidding panel loads first')
 
  do
   local f=start({opening=100})
