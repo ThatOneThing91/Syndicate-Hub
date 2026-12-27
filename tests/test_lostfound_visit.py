@@ -66,6 +66,14 @@ local function fixture(options)
   return result
  end
  function methods:IsA(class) return self.ClassName==class or class=='BasePart' and self.ClassName=='Part' end
+ function methods:IsDescendantOf(ancestor)
+  local parent=self.Parent
+  while parent do
+   if parent==ancestor then return true end
+   parent=parent.Parent
+  end
+  return false
+ end
  function methods:GetChildren() return self.children end
  function methods:FindFirstChild(name,recursive)
   for _,child in ipairs(self.children) do if child.Name==name then return child end end
@@ -77,18 +85,22 @@ local function fixture(options)
  end
  local workspace=node('Workspace','Workspace')
  local areas=node('Areas','Folder',workspace)
- for i,name in ipairs({'Selected Area','Manual Auction Area','Changed Area','Admin Event'}) do
-  local area=node(name,'Folder',areas)
+ local function addBox(area,at)
   local box=node('Lost and Found Box','Part',area)
-  box.CFrame=frame(i*100);box.Position=box.CFrame.Position
-  node('LostFoundPrompt','ProximityPrompt',box)
+  box.CFrame=at;box.Position=at.Position
+  local prompt=node('LostFoundPrompt','ProximityPrompt',box)
+  prompt.MaxActivationDistance=10
+  return box
+ end
+ for i,name in ipairs({'Selected Area','Manual Auction Area','Changed Area','Admin Event'}) do
+  addBox(node(name,'Folder',areas),frame(i*100))
  end
  local debris=node('_Debris','Folder',workspace)
  local garages=node('Garages','Folder',debris)
  local garage=node('Admin Storage Unit 1','Model',garages)
  local AreaAuctions={['Admin Event']={'Admin Storage Unit 1'}}
  local moves={}
- local root=setmetatable({_cf=frame(0)}, {
+ local root=setmetatable({_cf=frame(0),Parent=node('Character','Model',workspace)}, {
   __index=function(self,key) return key=='Position' and self._cf.Position or key=='CFrame' and self._cf end,
   __newindex=function(self,key,value) if key=='CFrame' then rawset(self,'_cf',value);table.insert(moves,value.Position) else rawset(self,key,value) end end,
  })
@@ -130,6 +142,17 @@ local function fixture(options)
  __CHECKER__
  return {state=State,runIds=RunIds,hub=ThisHubInstance,queries=queries,claims=claims,moves=moves,
   teleport=TeleportToSelectedLostFound,check=function() task.spawn(CheckLostAndFound,RunIds.LostFound) end,
+  root=root,
+  walk=function(dx,dy,dz)
+   -- Simulate physics on the same character, separate from scripted teleports.
+   root._cf=root.CFrame+vector(dx,dy or 0,dz or 0)
+  end,
+  removeBox=function(areaName,replace)
+   local area=areas:FindFirstChild(areaName)
+   local box=area:FindFirstChild('Lost and Found Box')
+   table.remove(area.children,table.find(area.children,box));box.Parent=nil
+   if replace then return addBox(area,box.CFrame) end
+  end,
   advance=advance,setDelay=function(value) delay=value end,setOwns=function(value) ownsItems=value end,
   setPickupBusy=function(value) pickupBusy=value end,setPaused=function(value) paused=value end,
   setClaimDelay=function(value) claimDelay=value end,setEmpty=function(value) empty=value end,
@@ -320,6 +343,80 @@ test('confirmed paused box remains claimable but a pending pause destination doe
  f.check();f.advance(.1);assert(f.queries[1]=='Admin Storage' and f.claims[1].area=='Admin Storage')
  f.setDelay(.5);f.check();f.advance(.1);f.setPaused(false);f.advance(.6)
  assert(#f.queries==2 and #f.claims==1,'resumed bidding must cancel an outstanding paused-box query')
+end)
+local function pausedVisit(f)
+ f.panel.Visible=true
+ f.hub.ActiveAuctionAreaOpen=true;f.hub.ActiveAuctionAreaGarage=f.garage
+ f.setPaused(true)
+ assert(f.teleport('Manual Auction Area',true))
+ local destination=f.hub.LostFoundDestination
+ f.hub.PauseLostFoundVisit={kind='lostfound',garage=f.garage,serial=f.hub.IndexAuctionSerial,
+  root=f.root,pending=false,observedPaused=true,destination=destination}
+ assert(f.hub.CanClaimLostFound(),'a newly reached paused box was not claimable')
+ return destination
+end
+test('small movements at the paused box are allowed but leaving it stops further queries',function()
+ local f=fixture({pickup=false})
+ local visit=pausedVisit(f)
+ f.walk(3)
+ assert(f.hub.CanClaimLostFound(),'nearby movement lost the box visit')
+ f.check();f.advance(.1)
+ assert(#f.queries==1 and #f.claims==1 and visit.claimPassFinished)
+ f.walk(50)
+ assert(not f.hub.CanClaimLostFound(),'the same character was still considered at a distant box')
+ assert(f.hub.GetLostFoundArea()==f.state.SelectedArea and not f.hub.LostFoundDestination,
+  'the distant visit still routed claims to the old auction area')
+ f.check();f.advance(.6)
+ assert(#f.queries==1 and #f.claims==1 and #f.moves==1,'a stale paused visit queried, claimed or teleported again')
+end)
+test('walking away during a paused query prevents its late response from claiming anything',function()
+ local f=fixture({pickup=false})
+ local visit=pausedVisit(f)
+ f.setDelay(.5);f.check();f.advance(.1)
+ assert(#f.queries==1 and #f.claims==0)
+ f.walk(0,0,50);f.advance(.6)
+ assert(f.claimAttempts()==0 and not visit.claimPassFinished and not f.hub.LostFoundClaimPass,
+  'an old response claimed items or completed a visit after leaving the box')
+ assert(not f.hub.CanClaimLostFound(),'a visible pause label overrode the actual location')
+end)
+test('removing or replacing a paused box at identical coordinates invalidates its pending query',function()
+ for _,replace in ipairs({false,true}) do
+  local f=fixture({pickup=false})
+  local visit=pausedVisit(f)
+  f.setDelay(.5);f.check();f.advance(.1)
+  assert(#f.queries==1)
+  f.removeBox('Manual Auction Area',replace)
+  f.advance(.6)
+  assert(not f.hub.CanClaimLostFound() and f.claimAttempts()==0 and not visit.claimPassFinished,
+   'a missing or replaced box inherited the old visit')
+  if replace then
+   local fresh=pausedVisit(f)
+   assert(fresh~=visit)
+   f.setDelay(0);f.check();f.advance(.1)
+   assert(fresh.claimPassFinished and #f.claims==1,'a new visit could not use the replacement box')
+  end
+ end
+end)
+test('an old paused query cannot finish or clear a newer visit to the same box',function()
+ local f=fixture({pickup=false})
+ local old=pausedVisit(f)
+ f.setDelay(.5);f.check();f.advance(.1)
+ f.walk(50)
+ assert(not f.hub.CanClaimLostFound())
+ local fresh=pausedVisit(f)
+ assert(old~=fresh)
+ f.setDelay(1);f.check();f.advance(.1)
+ assert(#f.queries==2 and f.hub.LostFoundClaimPass)
+ local latestPass=f.hub.LostFoundClaimPass
+ f.hub.RetireLostFoundVisit(old)
+ assert(not f.hub.AtLostFound(old) and f.hub.AtLostFound(fresh) and f.hub.LostFoundClaimPass==latestPass,
+  'retiring an obsolete visit cleared the active visit to the same box')
+ f.advance(.4)
+ assert(#f.claims==0 and not old.claimPassFinished and not fresh.claimPassFinished
+  and f.hub.LostFoundDestination==fresh and f.hub.LostFoundClaimPass==latestPass,
+  'the old response overwrote or completed the new visit')
+ f.advance(.6)
+ assert(#f.claims==1 and fresh.claimPassFinished and not old.claimPassFinished and not f.hub.LostFoundClaimPass)
 end)
 test('pickup collection and pending box travel gate claims until arrival',function()
  local f=fixture();f.complete();f.hub.ClosedAuctionContext={garage=f.garage,serial=1}

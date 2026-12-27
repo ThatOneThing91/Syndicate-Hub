@@ -38,6 +38,10 @@ else:
 start = source.index('-- Auto pickup pause staging:')
 end = source.index('-- End auto pickup pause staging.', start)
 helpers = source[start:end]
+box_checks = ''
+if 'ThisHubInstance.AtLostFound = function(' in source:
+    start = source.index('ThisHubInstance.AtLostFound = function(')
+    box_checks = source[start:source.index('ThisHubInstance.GetLostFoundArea = function(', start)]
 visibility = ''
 if 'ThisHubInstance.AuctionGuiVisible = function(' in source:
     start = source.index('ThisHubInstance.AuctionGuiVisible = function(')
@@ -358,10 +362,14 @@ local function fixture(options)
   if not options.ignorePause then pausePanel.Visible=true end
   return true
  end
- local function TeleportToSelectedLostFound()
+ local box=node('Lost and Found Box','Part',world)
+ box.CFrame=frame(vector(200,0,200))
+ local function TeleportToSelectedLostFound(area)
   if not State.LostFoundUnloader or options.noLostFound then return false end
   lostFoundCount+=1
-  currentRoot.CFrame=frame(vector(200,3,200))
+  currentRoot.CFrame=frame(box.Position+vector(0,3,0))
+  ThisHubInstance.LostFoundDestination={area=area,serial=ThisHubInstance.IndexAuctionSerial,
+   selectedArea=State.SelectedArea,runId=RunIds.LostFound,root=currentRoot,part=box,box=box,radius=9}
   return true
  end
  local function GetRoot() return currentRoot end
@@ -406,7 +414,7 @@ local function fixture(options)
   pickupCancels+=1
   if ThisHubInstance.ClearPickupPauseStage then ThisHubInstance.ClearPickupPauseStage() end
  end
-'''+visibility+minimum_bid+next_garage+helpers+'\n'+ensure+'\n'+shared_bid+'\n'+watcher+'\n'+toggle_registrations+r'''
+'''+visibility+minimum_bid+next_garage+box_checks+helpers+'\n'+ensure+'\n'+shared_bid+'\n'+watcher+'\n'+toggle_registrations+r'''
  if ThisHubInstance.NoteAuctionBidContext then
   ThisHubInstance.NoteAuctionBidContext(garage,ThisHubInstance.IndexAuctionSerial)
  end
@@ -592,7 +600,7 @@ if fixture().hub.TryAuctionBid then
     'panel closure alone triggered departure or another pause request')
    f.pausePanel.Visible=true;f.advance(.25)
    local bids,pauses,lost=f.counts()
-   assert(bids==1 and pauses==1 and lost==(pickup and 0 or 1) and #f.moves==1,
+   assert(bids==1 and pauses==1 and lost==(pickup and 0 or 1) and #f.moves==(pickup and 1 or 2),
     'late acknowledgement was lost when bidding closed')
    if pickup then assertOutsideActualAuctionZone(f) else assert(f.hub.IsLostFoundPauseHeld()) end
   end
@@ -662,7 +670,7 @@ if fixture().hub.TryAuctionBid then
     elseif lostFound then assert(f.hub.IsLostFoundPauseHeld())
     else assert(not f.hub.HasPauseDestination()) end
     local moves=#f.moves
-    assert(moves==((pickup or lostFound) and 1 or 0),'unexpected number of stage moves')
+    assert(moves==(pickup and 1 or lostFound and 2 or 0),'unexpected number of stage moves')
     f.bid(5000,f.player);f.advance(1.5)
     bids,pauses,lost=f.counts()
     assert(bids==1 and pauses==1 and lost==(lostFound and 1 or 0) and #f.moves==moves,
@@ -718,7 +726,7 @@ if fixture().hub.TryAuctionBid then
     'heading already visible before dispatch was mistaken for an acknowledgement')
    f.pausePanel.Visible=false;f.advance(.05)
    assert(#f.moves==0 and not f.hub.HasPauseDestination(),'hiding the stale heading authorized movement')
-   f.pausePanel.Visible=true;f.advance(.08)
+   f.pausePanel.Visible=true;f.advance(.18)
    bids,pauses,lost=f.counts()
    assert(bids==1 and pauses==1 and lost==(pickup and 0 or 1) and f.hub.HasPauseDestination(),
     'the fresh heading after a stale one failed to authorize departure')
@@ -868,7 +876,7 @@ if fixture().hub.TryAuctionBid then
    assert(bids==2 and pauses==2 and lost==0 and #f.moves==0 and not f.hub.HasPauseDestination(),
     'an acknowledgement held over from before the rebid authorized a move')
    f.pausePanel.Visible=false;f.advance(.05)
-   f.pausePanel.Visible=true;f.advance(.08)
+   f.pausePanel.Visible=true;f.advance(.18)
    bids,pauses,lost=f.counts()
    assert(bids==2 and pauses==2 and lost==(pickup and 0 or 1),'fresh heading did not confirm the rebid pause')
    assert(f.hub.HasPauseDestination())
@@ -966,6 +974,94 @@ test('Lost Found rebid uses the actual zone without enabling AutoPickup',functio
  f.open(false);f.startWatcher();f.advance(.1);assert(f.hub.IsLostFoundPauseHeld())
  f.open(true);f.bid(6000,f.other);assert(f.allowed());assert(f.ensure(true))
  assert((f.root.Position-f.auctionZone.Position).Magnitude<4 and f.hub.PickupPauseStage==nil)
+end)
+
+local function boxTrip(rotation)
+ local f=fixture({activeZone=true,entryRemoved=true,enabled=false,lostFound=true,
+  farming=false,pauseToggle=false,paused=true,zoneRotation=rotation})
+ f.root._cf=frame(f.auctionZone.Position+vector(0,3,0))
+ f.open(false);f.startWatcher();f.advance(.03)
+ assert(#f.moves==1 and f.hub.PauseLostFoundVisit.pending and not f.hub.LostFoundDestination,
+  'long teleport bypassed the exit check')
+ assertOutsideActualAuctionZone(f)
+ return f
+end
+
+test('paused box trip clears a rotated zone on separate ticks before confirming arrival',function()
+ local f=boxTrip({math.pi/2,.55,0})
+ f.advance(.05)
+ assert(#f.moves==1 and f.hub.PauseLostFoundVisit.pending)
+ f.advance(.25)
+ local stage=f.hub.PauseLostFoundVisit
+ assert(#f.moves==2 and not stage.pending and f.hub.AtLostFound(stage.destination))
+ assert(f.root.Position.X==200 and f.hub.ActiveAuctionAreaOpen and f.hub.IndexAuctionSerial==1,
+  'checking the exit changed server-owned auction state')
+ f.advance(2);assert(#f.moves==2)
+end)
+
+test('a rebound into the same auction before or just after box arrival retries the exit',function()
+ for _,afterBox in ipairs({false,true}) do
+  local f=boxTrip()
+  if afterBox then f.advance(.2);assert(f.hub.AtLostFound(f.hub.LostFoundDestination)) end
+  f.root._cf=frame(f.auctionZone.Position+vector(0,3,0))
+  f.advance(.06)
+  assert(not f.hub.LostFoundDestination and f.hub.PauseLostFoundVisit.pending)
+  assert(#f.moves==(afterBox and 2 or 1),'immediate teleport loop after server correction')
+  f.advance(.86)
+  local bids,pauses,lost=f.counts()
+  assert(bids==0 and pauses==0 and lost==(afterBox and 2 or 1) and f.hub.AtLostFound(f.hub.LostFoundDestination))
+  local moves=#f.moves;f.advance(2);assert(#f.moves==moves,'box trip did not settle')
+ end
+end)
+
+test('one remaining character contact holds the long teleport until the zone clears',function()
+ local f=boxTrip()
+ f.player.Character={};f.auctionZone.CanTouch=true
+ local limb={IsDescendantOf=function(_,object) return object==f.player.Character end}
+ f.auctionZone.GetTouchingParts=function() return {limb} end
+ f.advance(.25)
+ assert(not f.hub.LostFoundDestination and #f.moves==1,'teleported while a limb was still touching the floor')
+ f.auctionZone.GetTouchingParts=function() return {} end
+ f.advance(.2)
+ assert(f.hub.AtLostFound(f.hub.LostFoundDestination) and #f.moves==2)
+end)
+
+test('Auto Pickup steps farther out if a limb is still inside, then stops checking',function()
+ local f=fixture({activeZone=true,paused=true,pauseToggle=false})
+ f.open(false)
+ f.player.Character={};f.auctionZone.CanTouch=true
+ local checks=0
+ local limb={IsDescendantOf=function(_,object) return object==f.player.Character end}
+ f.auctionZone.GetTouchingParts=function() checks+=1;return checks==1 and {limb} or {} end
+ f.startWatcher();f.advance(1.5)
+ assert(#f.moves==2 and checks==2,'the edge touch should trigger one extra step and a single recheck')
+ local _,first=projectedBoundaryDistance(f.auctionZone,f.moves[1])
+ local _,second=projectedBoundaryDistance(f.auctionZone,f.moves[2])
+ assert(second>first+.9 and not f.hub.LostFoundDestination)
+end)
+
+test('leaving the box retires only that visit and a lingering heading cannot pull you back',function()
+ local f=boxTrip();f.advance(.2)
+ local visit=f.hub.LostFoundDestination;assert(f.hub.AtLostFound(visit))
+ f.root._cf=frame(vector(243,3,200));f.advance(1)
+ assert(not f.hub.LostFoundDestination and f.hub.PauseLostFoundVisit.departed
+  and f.hub.PickupPauseStatus=='Left Lost & Found' and #f.moves==2)
+ f.open(true);f.bid(6500,f.other);assert(f.allowed() and f.ensure(true))
+ assert((f.root.Position-f.auctionZone.Position).Magnitude<4)
+ f.advance(.4);assert(#f.moves==3 and not f.hub.LostFoundDestination)
+end)
+
+test('outbid, completion, new auction and toggle off cancel a box trip between legs',function()
+ for _,cancel in ipairs({
+  function(f) f.open(true);f.bid(5500,f.other);assert(f.allowed() and f.ensure(true)) end,
+  function(f) f.complete() end,
+  function(f) f.hub.IndexAuctionSerial+=1;f.hub.ActiveAuctionAreaGarage=f.otherGarage end,
+  function(f) f.toggle('LostFoundUnloader',false) end,
+  function(f) f.destroy() end
+ }) do
+  local f=boxTrip();cancel(f);local moves=#f.moves;f.advance(.9)
+  assert(#f.moves==moves and not f.hub.LostFoundDestination,'cancelled pause moved to the box')
+ end
 end)
 
 test('a neighboring AuctionZone is never used and a newly streamed own zone is retried',function()
@@ -1255,7 +1351,7 @@ if fixture().startWatcher then
   waiting.complete();waiting.options.noEntry=false;waiting.options.noDestination=false;waiting.advance(.1)
   assert(waiting.hub.PickupPauseStage==nil and #waiting.moves==0,'completed auction retried an obsolete move')
   local off=fixture({enabled=false,lostFound=true});off.state.AutoBid=true
-  off.startWatcher();confirmFirstBid(off,.2)
+  off.startWatcher();confirmFirstBid(off,.3)
   local bids,pauses,lost=off.counts()
   assert(bids==1 and pauses==1 and lost==1 and off.hub.PickupPauseStage==nil,'disabled option changed pause behavior')
  end)
@@ -1357,7 +1453,7 @@ if fixture().startWatcher and fixture().hub.ObservePickupPausedUI then
 
  test('Lost Found alone holds its box independently of Farming and AutoBid',function()
   local f=fixture({enabled=false,lostFound=true,farming=false,pauseToggle=false,paused=true})
-  f.open(false);f.startWatcher();f.advance(.1)
+  f.open(false);f.startWatcher();f.advance(.2)
   local bids,pauses,lost=f.counts();assert(lost==1 and bids==0 and pauses==0)
   assert(f.root.Position.X==200 and f.hub.IsLostFoundPauseHeld() and f.hub.PickupPauseStage==nil)
   assert(f.ensure());f.open(true);assert(not f.allowed() and not f.ensure(true))
@@ -1469,7 +1565,7 @@ if fixture().hasToggle('AutoPickupWonItems') then
    local f=fixture({enabled=false,farming=false,pauseToggle=false,paused=true})
    f.open(false);f.bidding.Visible=false;f.startWatcher();f.advance(1)
    assert(f.metrics().spawned==0)
-   f.toggle(key,true);f.advance(.1)
+   f.toggle(key,true);f.advance(.2)
    local m=f.metrics();local bids,pauses,lost=f.counts()
    assert(m.spawned==1 and m.queued==1 and m.scans>0,'late enable did not wake pause detection')
    assert(bids==0 and pauses==0 and not f.state.Farming and not f.state.AutoBid)
