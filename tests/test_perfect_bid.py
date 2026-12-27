@@ -472,6 +472,47 @@ local function wiredReaderFixture()
  return f,r,calls
 end
 
+test('pause mode samples once after positioning and takes a genuine hit on the first frame',function()
+ local f,r,calls=wiredReaderFixture()
+ f.context.quickBid=true
+ f.onPrepare=function() assert(f.reads==0);f.advance(.01) end
+ local receipt=f.try()
+ assert(receipt and receipt.mode=='perfect' and f.prepares==1 and f.reads==1 and r.pressCalls==1)
+ assert(#calls==1 and calls[1].n==3 and calls[1][1]=='PerfectBid' and calls[1][2]==f.garage and calls[1][3]==r.proof)
+end)
+
+test('pause mode bids normally on the first frame when the perfect hit is unavailable',function()
+ for _,change in ipairs({
+  function(f,r) r.proof=nil end,
+  function(f,r) f.context.zone=nil;r.gameClient=nil end,
+  function(f,r) r.unlocked=nil end,
+  function(f,r) r.proof={start=99,stamp=99.6} end,
+  function(f,r) r.proof={start=101,stamp=101} end,
+  function(f,r) r.onPress=function() error('meter unavailable') end end,
+  function(f,r) f.onRead=function() error('reader failed') end end,
+ }) do
+  local f,r,calls=wiredReaderFixture()
+  f.context.quickBid=true;change(f,r)
+  local receipt=f.try()
+  assert(receipt and receipt.at==100 and receipt.mode=='normal' and f.prepares==1 and f.reads==1)
+  assert(#calls==1 and calls[1].n==0)
+  assert(not f.try() and #calls==1,'second worker sent a duplicate bid')
+ end
+end)
+
+test('pause mode cancels a stale auction or held departure even on a perfect miss',function()
+ for _,change in ipairs({
+  function(f) f.serial+=1 end, function(f) f.garage={} end,
+  function(f) f.enabled=false end, function(f) f.allowed=false end,
+  function(f) f.held=true end, function(f) f.driver.Reset() end,
+ }) do
+  local f,r,calls=wiredReaderFixture()
+  f.context.quickBid=true
+  r.onPress=function() change(f);return nil end
+  assert(not f.try() and #calls==0)
+ end
+end)
+
 test('locked account or explicitly disabled garage bids normally immediately',function()
  for _,locked in ipairs({true,false}) do
   local f,r,calls=wiredReaderFixture()
