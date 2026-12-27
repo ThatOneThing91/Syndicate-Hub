@@ -39,9 +39,11 @@ start = source.index('-- Auto pickup pause staging:')
 end = source.index('-- End auto pickup pause staging.', start)
 helpers = source[start:end]
 box_checks = ''
+box_teleport = ''
 if 'ThisHubInstance.AtLostFound = function(' in source:
     start = source.index('ThisHubInstance.AtLostFound = function(')
     box_checks = source[start:source.index('ThisHubInstance.GetLostFoundArea = function(', start)]
+    box_teleport = source[source.index('local function TeleportToSelectedLostFound('):start]
 visibility = ''
 if 'ThisHubInstance.AuctionGuiVisible = function(' in source:
     start = source.index('ThisHubInstance.AuctionGuiVisible = function(')
@@ -386,17 +388,35 @@ local function fixture(options)
    if not options.ignoreResume then pausePanel.Visible=false end
   else error('expected explicit boolean for RequestAuctionPause') end
  end}
- local box=node('Lost and Found Box','Part',world)
- box.CFrame=frame(vector(200,0,200))
- local function TeleportToSelectedLostFound(area)
-  if not State.LostFoundUnloader or options.noLostFound then return false end
-  lostFoundCount+=1
-  currentRoot.CFrame=frame(box.Position+vector(0,3,0))
-  ThisHubInstance.LostFoundDestination={area=area,serial=ThisHubInstance.IndexAuctionSerial,
-   selectedArea=State.SelectedArea,runId=RunIds.LostFound,root=currentRoot,part=box,box=box,radius=9}
-  return true
- end
  local function GetRoot() return currentRoot end
+ local areas=node('Areas','Folder',world)
+ local area=node(options.area or State.SelectedArea,'Folder',areas)
+ State.SelectedArea=area.Name
+ local box=node('Lost and Found Box','Part',options.nestedBox and node('Buildings','Folder',area) or area)
+ box.CFrame=setmetatable(frame(vector(200,0,200)),{__add=function(cf,delta) return frame(cf.Position+delta) end})
+ node('LostFoundPrompt','ProximityPrompt',box).MaxActivationDistance=9
+ if options.noLostFound then box.Parent=nil end
+ local TeleportToSelectedLostFound
+ do
+  local function build()
+'''+(box_teleport or r'''
+   local function TeleportToSelectedLostFound(name)
+    if not State.LostFoundUnloader or not box.Parent then return false end
+    currentRoot.CFrame=box.CFrame+vector(0,3,0)
+    ThisHubInstance.LostFoundDestination={area=name,serial=ThisHubInstance.IndexAuctionSerial,
+     selectedArea=State.SelectedArea,runId=RunIds.LostFound,root=currentRoot,part=box,box=box,radius=9}
+    return true
+   end
+''')+r'''
+   return TeleportToSelectedLostFound
+  end
+  local teleport=build()
+  TeleportToSelectedLostFound=function(...)
+   local moved=teleport(...)
+   if moved then lostFoundCount+=1 end
+   return moved
+  end
+ end
  local function GetGarageEntry(g) return not options.noEntry and g:FindFirstChild('EntrySquare',true) end
  local function GetGarageDestination(g)
   if options.noDestination then return nil end
@@ -444,6 +464,7 @@ local function fixture(options)
  end
  return {hub=ThisHubInstance,state=State,runIds=RunIds,garage=garage,otherGarage=otherGarage,
   root=root,entry=entry,entryContainer=entryContainer,auctionZone=auctionZone,prompt=prompt,button=button,moves=moves,teleports=teleports,other=other,player=LocalPlayer,options=options,
+  area=area,box=box,
   perfectZone=perfectZone,bidRecords=bidRecords,setPerfectProof=function(value) perfectProof=value end,
   pauseTimes=pauseTimes,resumeTimes=resumeTimes,requests=requests,searches=searches,otherEntry=otherEntry,
   stage=function(g,serial) return ThisHubInstance.StagePickupPauseOutside(g or garage,serial or 1) end,
@@ -654,6 +675,154 @@ if fixture().hub.TryAuctionBid then
   local title=label(f,header,'Title',nested and 'HIGHEST BIDDER' or 'HIGHEST BID')
   return {panel=panel,title=title,owner=label(f,row,'Username',owner),amount=label(f,row,'Amount',amount)}
  end
+
+ local function assertBoxArrival(f,reason)
+  f.advance(2)
+  local bids,pauses,visits=f.counts()
+  local stage=f.hub.GetPauseDestination()
+  assert(bids==1 and pauses==1 and #f.resumeTimes==0 and visits==1 and #f.moves==2,reason)
+  assert(stage and stage.kind=='lostfound' and not stage.pending and f.hub.AtLostFound(stage.destination),
+   'the box visit was not confirmed after the exit')
+ end
+
+ test('a missing zone after a confirmed pause cannot strand the player on the way to the box',function()
+  for _,when in ipairs({'before exit','after exit','late stream','cancel'}) do
+   local f=fixture({activeZone=true,zoneUnavailable=when~='after exit',entryRemoved=true,
+    enabled=false,lostFound=true,farming=false})
+   f.state.AutoBid=true;f.startWatcher();f.advance(.13)
+   assert(table.concat(f.requests,',')=='bid,pause' and f.hub.PauseLostFoundVisit.pending)
+   if when=='after exit' then
+    assert(#f.moves==1);f.auctionZone.Parent=nil
+   elseif when=='late stream' then
+    assert(#f.moves==0);f.auctionZone.Parent=f.garage
+   elseif when=='cancel' then
+    f.toggle('LostFoundUnloader',false)
+   end
+   f.advance(1.5)
+   local bids,pauses,visits=f.counts()
+   assert(bids==1 and pauses==1 and visits==(when=='cancel' and 0 or 1))
+   if when=='cancel' then assert(#f.moves==0 and not f.hub.LostFoundDestination)
+   else
+    assert(#f.moves==(when=='before exit' and 1 or 2) and f.hub.AtLostFound(f.hub.LostFoundDestination))
+    assert(f.hub.GetAuctionPauseStatus():find('Waiting at Lost & Found',1,true))
+   end
+  end
+ end)
+
+ test('the actual Christmas box lookup handles a nested box without visiting Advent',function()
+  for _,folder in ipairs({'Buildings','Advent','Advent Garage 5'}) do
+   local f=fixture({activeZone=true,enabled=false,lostFound=true,area='Christmas',nestedBox=true})
+   f.box.Parent.Name=folder
+   f.state.AutoBid=true;f.startWatcher()
+   if folder=='Buildings' then
+    assertBoxArrival(f,'never reached the nested Christmas box')
+    assert(f.hub.LostFoundDestination.box==f.box and f.hub.LostFoundDestination.area=='Christmas')
+   else
+    f.advance(1)
+    assert(#f.moves==1 and not f.hub.LostFoundDestination,'Christmas borrowed an Advent box')
+   end
+  end
+ end)
+
+ for _,timing in ipairs({'before exit','between exit and box'}) do
+  test('a local portrait '..timing..' resolves the first rise after the bidding panel closes',function()
+   local f=fixture({activeZone=true,farming=true,enabled=false,lostFound=true,ignorePause=true})
+   bidPanel(f)
+   local card=highCard(f,false,'Greta','$4,500.00')
+   if timing=='between exit and box' then
+    -- The account can be a sibling of the header containing title and price.
+    local header=f.newNode('Header','Frame',card.panel);header.Visible=true
+    f.reparent(card.title,header);f.reparent(card.amount,header)
+   end
+   f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+   assert(table.concat(f.requests,',')=='bid,pause')
+   f.button.Active=false;f.open(false);f.bidding.Visible=false
+   f.pausePanel.Visible=true
+   if timing=='between exit and box' then
+    f.advance(.12)
+    assert(#f.moves==1 and f.hub.GetPauseDestination().pending,'did not catch the exit before teleport')
+    assertOutsideActualAuctionZone(f)
+   end
+   card.owner.Text=f.player.Name;card.amount.Text='$5,000.00'
+   assertBoxArrival(f,'the matching local portrait could not clear the hold without a visible WINNING button')
+  end)
+ end
+
+ for _,timing in ipairs({'before','after'}) do
+  test('the first price rise matches a local auctioneer line '..timing..' the bidding panel closes',function()
+   local f=fixture({activeZone=true,farming=false,enabled=false,lostFound=true})
+   local _,current=bidPanel(f)
+   local npc=f.newNode('Auctioneer','Model',nil)
+   local function chat(price)
+    f.hub.ObserveAnnouncedBid(npc,price..' from '..f.player.Name..'!','Chat')
+   end
+   f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+   f.button.Active=false
+   if timing=='before' then chat('$5,000.00') end
+   current.Text='CURRENT $5,000.00';f.advance(.04)
+   f.open(false);f.bidding.Visible=false
+   if timing=='after' then
+    chat('$5,500.00');f.advance(.15)
+    assert(#f.moves==0 and #f.resumeTimes==0,'a mismatched local announcement resolved the quote')
+    chat('$5,000.00')
+   end
+   assertBoxArrival(f,'a matching local price and auctioneer line could not complete the box trip')
+  end)
+ end
+
+ test('an obsolete lower portrait cannot block the new WINNING amount on a paused box trip',function()
+  local f=fixture({activeZone=true,farming=false,enabled=false,lostFound=true})
+  local caption,current=bidPanel(f)
+  highCard(f,false,'Greta','$4,500.00')
+  f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+  f.button.Active=false;caption.Text='WINNING';current.Text='CURRENT $5,000.00'
+  assertBoxArrival(f,'the obsolete $4,500 portrait vetoed a new $5,000 WINNING price')
+ end)
+
+ test('losing the pause heading during exit retains the pre-bid price but respects a genuine later outbid',function()
+  for _,outbid in ipairs({false,true}) do
+   local f=fixture({activeZone=true,farming=false,enabled=false,lostFound=true})
+   f.bid(100,f.other)
+   f.state.AutoBid=true;f.startWatcher();f.advance(.13)
+   assert(#f.moves==1 and f.pausePanel.Visible and f.hub.GetPauseDestination().pending)
+   assertOutsideActualAuctionZone(f)
+   f.button.Active=false;f.pausePanel.Visible=false;f.advance(.025)
+   if outbid then
+    f.bid(200,f.other);f.advance(2)
+    local bids,pauses,visits=f.counts()
+    assert(bids==1 and pauses==1 and #f.resumeTimes==0 and visits==0,
+     'a newer rival after the heading vanished did not cancel the pending teleport')
+   else
+    assertBoxArrival(f,'the historical bidder became current again when the heading vanished')
+   end
+  end
+ end)
+
+ test('a split price and name after the exit can finish only the same pending box trip',function()
+  for _,source in ipairs({'own name','own card','rival'}) do
+   local f=fixture({activeZone=true,farming=false,enabled=false,lostFound=true})
+   bidPanel(f)
+   local card=highCard(f,false,'Greta','$4,500.00')
+   f.state.AutoBid=true;f.startWatcher();f.advance(.13)
+   assert(#f.moves==1 and f.hub.PauseLostFoundVisit.pending)
+   f.button.Active=false;f.pausePanel.Visible=false;f.bidding.Visible=false;f.open(false)
+   f.advance(.025);f.bid(5000,nil);f.advance(.12)
+   assert(#f.moves==1,'an unconfirmed higher quote allowed the second move')
+   if source=='own card' then
+    card.amount.Text='$5,000.00';card.owner.Text=f.player.Name
+   else
+    local name=source=='rival' and 'Greta' or f.player.Name
+    f.hub.ObserveAnnouncedBid(f.newNode('Auctioneer','Model',nil),'$5,000.00 from '..name..'!','Chat')
+   end
+   if source=='rival' then
+    f.advance(1)
+    assert(#f.moves==1 and not f.hub.LostFoundDestination and #f.resumeTimes==0)
+   else
+    assertBoxArrival(f,'the confirmed lead was lost with the pause heading')
+   end
+   assert(not f.hub.AuctionBidContext.pauseRequest,'the retired heading kept an active request')
+  end
+ end)
 
  test('an unchanged pre-bid portrait alone is historical but a later higher portrait still releases the pause',function()
   for _,pickup in ipairs({true,false}) do
