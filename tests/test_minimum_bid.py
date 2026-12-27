@@ -163,7 +163,7 @@ local function fixture(options)
  local function IsVehicleFull() return false end
  local function StartFarmingVehicleFullMonitor() end
  local PauseWatcherStarted=false
- local counts={bids=0,pauses=0,leaves=0,entries=0,position=0,teleports=0,pickupCancels=0,pendingPickupCancels=0}
+ local counts={bids=0,pauses=0,resumes=0,leaves=0,entries=0,position=0,teleports=0,pickupCancels=0,pendingPickupCancels=0}
  local bidRecords={}
  local perfectProof
  local notifications={}
@@ -227,12 +227,25 @@ local function fixture(options)
   if options.deactivateAfterBid then bidButton.Active=false end
   if options.onBid then options.onBid(counts.bids,ThisHubInstance.ActiveAuctionAreaGarage) end
  end}
- local RequestAuctionPause={FireServer=function()
+ local RequestAuctionPause={FireServer=function(_,shouldPause)
+  assert(type(shouldPause)=='boolean')
+  if not shouldPause then
+   counts.resumes+=1
+   if not options.ignoreResume then
+    pausedUI=false
+    if options.disableWhilePaused then bidButton.Active=true end
+   end
+   return
+  end
   if options.onPause then options.onPause() end
   counts.pauses+=1
   if not options.ignorePause then
    pausedUI=true
-   task.delay(.06,function() pausedUI=false end)
+   if options.disableWhilePaused then bidButton.Active=false end
+   if not options.holdPause then
+    local attempt=counts.pauses
+    task.delay(.12,function() if counts.pauses==attempt then pausedUI=false end end)
+   end
   end
  end}
  function ThisHubInstance.EnsureBidPosition(forBid)
@@ -941,24 +954,107 @@ do
     f.update(amount,name,instance,amount+10,g)
    end
    report(110,f.player)
+   f.advance(0)
+   assert(f.counts.pauses==1,'confirmed lead waited for a polling interval')
    f.advance(.04)
-   assert(f.counts.pauses==0,'did not recheck brief lead')
+   assert(not f.hub.HasPauseDestination(),'brief lead authorized an early departure')
    report(120,f.otherPlayer)
    f.advance(.03)
    report(110,f.player)
    f.advance(.6)
-   assert(f.counts.pauses==0 and f.counts.bids==2,'late rival paused or lost rebid: '..identity..' '..scope)
+   assert(f.counts.pauses==1 and f.counts.resumes==1 and f.counts.bids==2 and not f.hub.HasPauseDestination(),
+    'crossed pause was not released for a fresh bid: '..identity..' '..scope)
    report(130,f.player)
-   f.advance(.02)
-   assert(f.counts.pauses==0,'instant pause on delayed acknowledgement')
+   f.advance(0)
+   assert(f.counts.pauses==2,'regained lead was not paused in the same turn')
    report(130,f.player);f.advance(.1)
-   assert(f.counts.pauses==1 and f.counts.bids==2,'recovered lead did not pause: '..identity..' '..scope)
+   assert(f.counts.pauses==2 and f.counts.bids==2,'duplicate pause on recovered lead: '..identity..' '..scope)
    report(140,f.otherPlayer);f.advance(.5)
-   assert(f.counts.pauses==1 and f.counts.bids==3,'post-pause rival failed to rearm: '..identity..' '..scope)
+   assert(f.counts.pauses==2 and f.counts.resumes==2 and f.counts.bids==3,'post-pause rival failed to rearm: '..identity..' '..scope)
    f.stop()
   end
  end
  print('PASS delayed rivals cancel a brief lead for username, handle, player and ID with or without garage metadata')
+
+ for _,phase in ipairs({'before send','in flight','on retry','on heading'}) do
+  local f=start({opening=100,ignorePause=true})
+  local price=object('TextLabel','Price')
+  price.Parent=f.container;table.insert(f.container.children,price)
+  f.button.Text='WINNING';price.Text='CURRENT $110.00'
+  f.update(110,'Bidding',f.player,120,f.garage)
+  if phase~='before send' then
+   f.advance(0)
+   assert(f.counts.pauses==1)
+  end
+  if phase=='on heading' then
+   f.pausedUI(true)
+   table.remove(f.container.children,1) -- Price outlives BID for a frame.
+  end
+  if phase=='on retry' then f.advance(.493) end
+  price.Text='CURRENT $120.00'
+  f.advance(phase=='on retry' and .08 or .03)
+  local bid=f.hub.AuctionBidContext
+  assert(bid.latestAmount==120 and not bid.leader and not f.hub.HasPauseDestination(),
+   'visible higher price was ignored '..phase)
+  f.close(true);f.pausedUI(true)
+  f.update(110,'Bidding',f.player,120,f.garage);f.advance(.6)
+  local sent=phase=='before send' and 0 or 1
+  assert(f.counts.pauses==sent and f.counts.resumes==0 and f.counts.bids==1 and not f.hub.HasPauseDestination(),
+   'unknown higher quote triggered an action '..phase)
+  f.update(120,'Bidding',f.otherPlayer,130,f.garage);f.advance(.35)
+  assert(f.counts.resumes==sent and not f.hub.HasPauseDestination(),
+   'closed panel did not distinguish a manual pause from an outstanding request '..phase)
+  f.stop()
+ end
+ print('PASS a higher quote blocks initial dispatch, retries and movement even after the panel closes')
+
+ do
+  local f=start({opening=100,holdPause=true,disableWhilePaused=true})
+  f.update(110,'Bidding',f.player,120,f.garage)
+  f.advance(0)
+  assert(f.counts.pauses==1 and not f.button.Active)
+  f.update(120,'Bidding',f.otherPlayer,130,f.garage)
+  f.advance(.04)
+  assert(f.counts.resumes==1 and f.button.Active and f.counts.bids==1 and not f.hub.HasPauseDestination())
+  f.advance(.3)
+  assert(f.counts.bids==2 and f.counts.pauses==1)
+  f.update(130,'Bidding',f.player,140,f.garage);f.advance(0)
+  assert(f.counts.pauses==2 and not f.button.Active and not f.hub.HasPauseDestination())
+  f.advance(.25)
+  assert(f.counts.resumes==1 and f.counts.bids==2 and f.hub.AuctionBidContext.pauseAmount==130)
+  f.stop()
+ end
+ print('PASS crossed pause restores BID, rebids once and pauses only on a fresh confirmed lead')
+
+ do
+  local f=start({opening=100,ignorePause=true})
+  f.update(110,'Bidding',f.player,120,f.garage);f.advance(0)
+  f.update(120,'Bidding',f.otherPlayer,130,f.garage);f.advance(.5)
+  assert(f.counts.pauses==1 and f.counts.bids==2 and f.counts.resumes==0)
+  f.pausedUI(true);f.advance(.25)
+  assert(f.counts.resumes==1 and not f.hub.HasPauseDestination(),
+   'a new bid receipt erased the outstanding pause that crossed the rival bid')
+  f.pausedUI(true);f.advance(.25)
+  assert(f.counts.resumes==1,'released an unrelated subsequent pause')
+  f.stop()
+ end
+ print('PASS a newer submission cannot erase ownership of a crossed request or release a subsequent manual pause')
+
+ do
+  local f=start({opening=100})
+  local npc=object('Model','Auctioneer')
+  local price=object('TextLabel','Price')
+  price.Parent=f.container;price.Text='CURRENT $110.00';table.insert(f.container.children,price)
+  f.button.Text='WINNING'
+  f.update(110,'Bidding',f.player,120,f.garage)
+  f.chat(npc,'$120.00 from Greta!','Chat');f.advance(.1)
+  assert(f.counts.pauses==0 and f.counts.bids==1,'ignored an imminent rival announcement')
+  price.Text='CURRENT $120.00';f.button.Text='BID';f.advance(.8)
+  assert(f.counts.pauses==0 and f.counts.bids==2 and f.counts.resumes==0,
+   'corroborated auctioneer line failed to cancel the old lead and allow one rebid')
+  f.stop()
+ end
+ print('PASS a pending higher auctioneer announcement blocks pause until its price can be verified')
 
  for _,bad in ipairs({'prefix','not a player','wrong player','starting','different garage','new price'}) do
   local f=start()
@@ -969,7 +1065,6 @@ do
   elseif bad=='different garage' then f.update(110,f.player.Name,nil,120,object('Model','Wrong garage'))
   elseif bad=='new price' then
    f.update(110,f.player.Name,nil,120,f.garage)
-   f.advance(.04)
    f.update(120,'Bidding',nil,130,f.garage)
   end
   f.advance(1)
@@ -1016,8 +1111,8 @@ do
   local f=start()
   f.update(110,'Bidding',nil,120,f.garage);f.advance(.004)
   assert(f.counts.pauses==0)
-  f.update(110,'Bidding',f.player,120,f.garage);f.advance(.02)
-  assert(f.counts.pauses==0,'same-price winner resolution bypassed the settling window')
+  f.update(110,'Bidding',f.player,120,f.garage);f.advance(0)
+  assert(f.counts.pauses==1 and not f.hub.HasPauseDestination(),'same-price resolution waited to pause or moved early')
   f.advance(.1)
   assert(f.counts.pauses==1,'delayed resolution never paused')
   f.stop()
