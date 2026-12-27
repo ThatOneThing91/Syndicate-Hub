@@ -378,6 +378,10 @@ local function fixture(options)
   -- Neither dispatch guarantees a server acknowledgement. Preserve the
   -- heading when simulating a delayed response to a release request.
   if shouldPause==true then
+   if options.failPause then
+    options.pauseErrors=(options.pauseErrors or 0)+1
+    error('pause transport unavailable')
+   end
    pauseCount+=1
    table.insert(requests,'pause')
    table.insert(pauseTimes,now)
@@ -591,7 +595,7 @@ if fixture().hub.TryAuctionBid then
    local status=f.hub.GetAuctionPauseStatus():lower()
    assert(status:find('pause',1,true) and status:find('sent',1,true)
     and f.hub.AuctionBidContext.pauseAttempts==1,'status did not report the immediate pause request')
-   f.startAutoBid();f.advance(.42)
+   f.startAutoBid();f.advance(.05)
    assert(table.concat(f.requests,',')=='bid,pause' and #f.moves==0,'the two workers duplicated dispatch')
    f.pausePanel.Visible=true;f.advance(.045)
    assert(#f.moves==0,'movement skipped the short pause acknowledgement check')
@@ -636,8 +640,8 @@ if fixture().hub.TryAuctionBid then
   assert(table.concat(f.requests,',')=='bid,pause')
  end)
 
- test('a silent bid and missing pause heading retry only pause and report the final status',function()
-  local f=fixture({activeZone=true,farming=false,ignorePause=true})
+ test('without pickup or the unloader a silent bid retries only pause and reports the final status',function()
+  local f=fixture({activeZone=true,farming=false,enabled=false,lostFound=false,ignorePause=true})
   f.state.AutoBid=true;f.startAutoBid();f.startWatcher();f.advance(.48)
   assert(table.concat(f.requests,',')=='bid,pause' and f.hub.GetAuctionPauseStatus():find('1/3',1,true))
   f.advance(.08)
@@ -676,13 +680,237 @@ if fixture().hub.TryAuctionBid then
   return {panel=panel,title=title,owner=label(f,row,'Username',owner),amount=label(f,row,'Amount',amount)}
  end
 
- local function assertBoxArrival(f,reason)
-  f.advance(2)
+ local function assertBoxArrival(f,reason,seconds)
+  f.advance(seconds or 2)
   local bids,pauses,visits=f.counts()
   local stage=f.hub.GetPauseDestination()
   assert(bids==1 and pauses==1 and #f.resumeTimes==0 and visits==1 and #f.moves==2,reason)
   assert(stage and stage.kind=='lostfound' and not stage.pending and f.hub.AtLostFound(stage.destination),
    'the box visit was not confirmed after the exit')
+ end
+
+ local exitModes={'pickup','both','lostfound'}
+ local function exitFixture(mode,options)
+  options.enabled=mode~='lostfound'
+  options.lostFound=mode~='pickup'
+  options.activeZone=true
+  return fixture(options)
+ end
+ local function assertPickupExit(f,reason)
+  local bids,pauses,visits=f.counts()
+  local stage=f.hub.GetPauseDestination()
+  assert(bids==1 and pauses==1 and visits==0 and #f.moves==1 and #f.resumeTimes==0 and #f.searches==0,reason)
+  assert(stage and stage.kind=='outside' and not f.hub.PauseLostFoundVisit and not f.hub.LostFoundDestination,reason)
+  assertOutsideActualAuctionZone(f)
+ end
+
+ for _,panel in ipairs({'LEAVE','no caption','closed'}) do
+  test('the first unnamed price still reaches Lost and Found within 600 ms with '..panel..' bidding UI',function()
+   for _,farming in ipairs({true,false}) do
+    for _,cardState in ipairs({'missing','stale','ambiguous'}) do
+     local f=fixture({activeZone=true,enabled=false,lostFound=true,farming=farming,ignorePause=true})
+     local caption,current=bidPanel(f)
+     local card=cardState~='missing' and highCard(f,false,'Greta','$4,500.00')
+     f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+     assert(table.concat(f.requests,',')=='bid,pause')
+     f.button.Active=panel=='LEAVE';caption.Text=panel=='LEAVE' and 'LEAVE' or ''
+     current.Text='CURRENT $5,000.00'
+     if panel=='closed' then f.open(false);f.bidding.Visible=false;f.bid(5000,nil) end
+     if cardState=='ambiguous' then
+      card.amount.Text='$5,000.00';label(f,card.panel,'OtherName','Connie')
+     end
+     f.advance(.025)
+     assert(#f.moves==0 and not f.hub.HasPauseDestination(),'left on the quote before a pause heading')
+     f.pausePanel.Visible=true;f.advance(.045)
+     assert(#f.moves==0,'skipped the safety check after the heading appeared')
+     assertBoxArrival(f,'the first quote with '..cardState..' owner information stranded the player',.555)
+     assert(f.hub.AuctionBidContext.leader~=f.player,'travel fabricated a winning bidder')
+     assert(not projectedBoundaryDistance(f.auctionZone,f.moves[1]),'the first step stayed inside the zone')
+     assert(#f.searches==0,'the unloader selected another garage instead of its box')
+    end
+   end
+  end)
+ end
+
+ test('the first unnamed amount arriving after the exit cannot strand the player before the box',function()
+  for _,farming in ipairs({true,false}) do
+   for _,hideHeading in ipairs({true,false}) do
+    local f=fixture({activeZone=true,enabled=false,lostFound=true,farming=farming})
+    bidPanel(f)
+    f.state.AutoBid=true;f.startWatcher();f.advance(.12)
+    assert(#f.moves==1 and f.hub.PauseLostFoundVisit.pending)
+    assertOutsideActualAuctionZone(f)
+    f.button.Active=false;f.open(false);f.bidding.Visible=false
+    if hideHeading then f.pausePanel.Visible=false end
+    f.bid(5000,nil)
+    assertBoxArrival(f,'the pending trip stopped on a delayed first quote',.48)
+   end
+  end
+ end)
+
+ test('a pending rival announcement holds the first unnamed price until matched or expired',function()
+  for _,matched in ipairs({true,false}) do
+   local f=fixture({activeZone=true,enabled=false,lostFound=true,farming=false})
+   local caption,current=bidPanel(f)
+   f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+   f.button.Active=false;caption.Text='LEAVE';current.Text='CURRENT $5,000.00'
+   f.hub.ObserveAnnouncedBid(f.newNode('Auctioneer','Model',nil),'$5,500.00 from Greta!','Chat')
+   f.advance(.55)
+   assert(#f.moves==0 and #f.resumeTimes==0,'left or resumed while the rival announcement was unverified')
+   if matched then
+    f.bid(5500,nil);f.advance(.55)
+    assert(table.concat(f.requests,',')=='bid,pause,resume' and #f.moves==0 and not f.hub.LostFoundDestination,
+     'matching the announced rival did not release the pause and cancel the box trip')
+   else
+    assertBoxArrival(f,'an uncorroborated announcement held the box trip indefinitely',.8)
+   end
+  end
+ end)
+
+ test('a rival identified at the first price during exit cancels the box trip',function()
+  local f=fixture({activeZone=true,enabled=false,lostFound=true,farming=false})
+  f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+  f.button.Active=false;f.bid(5000,nil)
+  for _=1,45 do f.advance(.01);if #f.moves>0 then break end end
+  assert(#f.moves==1 and f.hub.PauseLostFoundVisit.pending,'first quote prevented the initial exit')
+  assertOutsideActualAuctionZone(f)
+  f.bid(5000,f.other);f.bid(5000,f.other);f.advance(.8)
+  local _,_,visits=f.counts()
+  assert(table.concat(f.requests,',')=='bid,pause,resume' and visits==0 and not f.hub.LostFoundDestination,
+   'a real rival was ignored during the exit')
+  assert(#f.moves==2 and (f.root.Position-f.auctionZone.Position).Magnitude<4,'failed to return once')
+ end)
+
+ test('a sent pause starts the selected exit within 200 ms even without a heading or bidder',function()
+  for _,mode in ipairs(exitModes) do
+   for _,farming in ipairs({true,false}) do
+    local f=exitFixture(mode,{farming=farming,ignorePause=true})
+    f.state.AutoBid=true;f.startWatcher();f.startAutoBid();f.advance(.11)
+    assert(table.concat(f.requests,',')=='bid,pause' and #f.moves==0 and not f.pausePanel.Visible,
+     'the exit skipped the brief opportunity to detect an outbid')
+    local sent=f.hub.GetAuctionPauseStatus()
+    assert(sent:lower():find('sent',1,true) and not sent:find('1/3',1,true),'stuck at waiting for game')
+    assert((sent:find('Lost & Found',1,true)~=nil)==(mode=='lostfound'),'wrong destination after dispatch: '..mode)
+    f.advance(.09)
+    assert(#f.moves==1,'the sent request left the player inside the auction square: '..mode)
+    assertOutsideActualAuctionZone(f)
+    if mode=='lostfound' then
+     assert(f.hub.IsLostFoundPauseHeld() and not f.hub.PickupPauseStage)
+     assertBoxArrival(f,'the unloader never reached its box without a pause heading',.28)
+    else
+     assertPickupExit(f,'pickup did not take the outside position: '..mode)
+    end
+    f.advance(3)
+    if mode=='lostfound' then
+     assertBoxArrival(f,'an absent heading triggered more bids, repeated trips, or a blind resume',0)
+     assert(#f.searches==0)
+    else
+     assertPickupExit(f,'an absent heading triggered a duplicate move, bid or release: '..mode)
+    end
+    local status=f.hub.GetAuctionPauseStatus()
+    local expected=mode=='lostfound' and 'Waiting at Lost & Found' or 'Waiting outside'
+    assert(status:find(expected,1,true) and not status:find('confirmed',1,true),
+     'no-banner travel should show the location without pretending the game confirmed the pause')
+   end
+  end
+ end)
+
+ test('a missed heading cannot strand an accepted bid after the bidding panel and area close',function()
+  local f=fixture({activeZone=true,enabled=false,lostFound=true,ignorePause=true})
+  f.state.AutoBid=true;f.startWatcher();f.advance(.01)
+  f.bid(5000,f.player);f.open(false);f.bidding.Visible=false
+  f.hub.ClosedAuctionContext={garage=f.garage,serial=1}
+  f.hub.ActiveAuctionAreaOpen=false;f.hub.ActiveAuctionAreaGarage=nil
+  assertBoxArrival(f,'the box exit depended on an open bidding panel',.48)
+ end)
+
+ test('a brief heading carries the exit through the short outbid check',function()
+  local f=fixture({activeZone=true,enabled=false,lostFound=true})
+  f.state.AutoBid=true;f.startWatcher();f.advance(.045)
+  assert(f.hub.AuctionBidContext.pauseRequest.pauseObservation and #f.moves==0)
+  f.pausePanel.Visible=false;f.bidding.Visible=false;f.open(false)
+  assertBoxArrival(f,'the first rendered pause was discarded before the exit',.45)
+ end)
+
+ test('a failing UI observer cannot skip the Lost and Found movement worker',function()
+  for _,method in ipairs({'ObserveAuctionWinUI','ObservePickupBiddingUI','ObservePostAuctionCompletion',
+    'ObservePickupPausedUI','ReadAuctionBidderCard'}) do
+   local f=fixture({activeZone=true,enabled=false,lostFound=true,ignorePause=true})
+   f.hub[method]=function() error('retired UI') end
+   f.state.AutoBid=true;f.startWatcher()
+   assertBoxArrival(f,'a failed '..method..' prevented movement',.5)
+   assert(f.hub.PausePollError,'failed observer missing from pickup diagnostics')
+  end
+ end)
+
+ test('transparent templates do not hide a fresh scripted pause',function()
+  for _,kind in ipairs({'text','canvas'}) do
+   local f=fixture({activeZone=true,enabled=false,lostFound=true,ignorePause=true,paused=true})
+   local group=f.newNode('PauseFade','CanvasGroup',f.controller)
+   f.reparent(f.pausePanel,group)
+   if kind=='text' then f.pauseLabel.TextTransparency=1 else group.GroupTransparency=1 end
+   f.state.AutoBid=true;f.startWatcher();f.advance(.04)
+   assert(not f.hub.IsPickupAuctionPaused(),'a transparent template was read as an old pause')
+   group.GroupTransparency=0;f.pauseLabel.TextTransparency=0
+   assertBoxArrival(f,'the fade-in did not confirm the pause',.5)
+   assert(f.hub.GetAuctionPauseStatus():find('confirmed',1,true))
+  end
+ end)
+
+ test('pause headings with punctuation or countdowns are detected without matching unrelated text',function()
+  local f=fixture({activeZone=true,enabled=false,lostFound=true,paused=true})
+  for _,title in ipairs({'Auction Paused!','YOUR AUCTION IS PAUSED','AUCTION PAUSED (15s)','Resume Auction'}) do
+   f.pauseLabel.Text=title;assert(f.hub.IsPickupAuctionPaused(),title)
+  end
+  for _,title in ipairs({'Pause Auction','Auction paused in another area','Auction resuming','Not auction paused'}) do
+   f.pauseLabel.Text=title;assert(not f.hub.IsPickupAuctionPaused(),title)
+  end
+ end)
+
+ test('scripted pauses with both options enabled stay outside even if the heading arrives after departure',function()
+  for _,delayed in ipairs({false,true}) do
+   local f=exitFixture('both',{farming=true,ignorePause=delayed})
+   f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+   f.button.Active=false;f.bid(5000,nil)
+   if delayed then
+    f.advance(.18)
+    assertPickupExit(f,'both options selected the box before the delayed heading')
+    f.pausePanel.Visible=true
+   end
+   f.advance(delayed and .40 or .58)
+   assertPickupExit(f,'the fresh heading gave Lost and Found priority over pickup')
+   f.bid(5000,f.player);f.advance(1.5)
+   assertPickupExit(f,'a late winner update replaced the outside position with a box trip')
+  end
+ end)
+
+ for _,mode in ipairs(exitModes) do
+  test(mode..' exit requires a successful pause send and stops for a confirmed outbid',function()
+   for _,reason in ipairs({'disabled','failed','rival'}) do
+    local f=exitFixture(mode,{farming=false,ignorePause=true,pauseToggle=reason~='disabled',failPause=reason=='failed'})
+    f.state.AutoBid=true;f.startAutoBid();f.startWatcher();f.advance(.011)
+    f.button.Active=false
+    if reason=='rival' then f.bid(5000,f.other) end
+    f.advance(3.5)
+    assert(#f.bidRecords==1 and #f.pauseTimes==(reason=='rival' and 1 or 0)
+     and #f.resumeTimes==0 and #f.moves==0 and not f.hub.HasPauseDestination(),
+     'the fallback moved or blindly resumed after '..reason)
+    if reason=='failed' then assert(f.options.pauseErrors and f.options.pauseErrors<=3) end
+   end
+  end)
+  test(mode..' exit cannot use an old heading or a different garage',function()
+   for _,reason in ipairs({'old','different garage'}) do
+    local f=exitFixture(mode,{farming=false,ignorePause=true,paused=reason=='old'})
+    f.state.AutoBid=true;f.startWatcher();f.advance(.011)
+    f.button.Active=false;f.bid(5000,nil)
+    if reason=='different garage' then
+     f.hub.ActiveAuctionAreaGarage=f.otherGarage;f.hub.IndexAuctionSerial+=1;f.pausePanel.Visible=true
+    end
+    f.advance(.8)
+    assert(#f.moves==0 and #f.resumeTimes==0 and not f.hub.HasPauseDestination(),
+      'an unverified heading authorized a move: '..reason)
+   end
+  end)
  end
 
  test('a missing zone after a confirmed pause cannot strand the player on the way to the box',function()
@@ -706,6 +934,45 @@ if fixture().hub.TryAuctionBid then
     assert(#f.moves==(when=='before exit' and 1 or 2) and f.hub.AtLostFound(f.hub.LostFoundDestination))
     assert(f.hub.GetAuctionPauseStatus():find('Waiting at Lost & Found',1,true))
    end
+  end
+ end)
+
+ test('enabling the destination immediately after the send follows the active preset',function()
+  for _,route in ipairs({'box','outside','both'}) do
+   for _,eager in ipairs({true,false}) do
+    local f=fixture({activeZone=true,enabled=false,lostFound=false,ignorePause=true,farming=false,eagerSpawn=eager})
+    f.state.AutoBid=true;f.startWatcher();f.advance(.025)
+    assert(table.concat(f.requests,',')=='bid,pause' and #f.moves==0)
+    if route~='outside' then f.toggle('LostFoundUnloader',true) end
+    if route~='box' then f.toggle('AutoPickupWonItems',true) end
+    f.button.Active=false;f.open(false);f.advance(.48)
+    local bids,pauses,visits=f.counts()
+    assert(bids==1 and pauses==1 and visits==(route=='box' and 1 or 0))
+    assert(#f.moves==(route=='box' and 2 or 1))
+    if route=='box' then assert(f.hub.AtLostFound(f.hub.LostFoundDestination)) else assertOutsideActualAuctionZone(f) end
+   end
+  end
+ end)
+
+ test('turning on pickup while exiting cancels the pending box hop',function()
+  for _,ignore in ipairs({true,false}) do
+   local f=fixture({activeZone=true,enabled=false,lostFound=true,farming=false,ignorePause=ignore})
+   f.state.AutoBid=true;f.startWatcher();f.advance(.16)
+   assert(#f.moves==1 and f.hub.PauseLostFoundVisit.pending)
+   f.toggle('AutoPickupWonItems',true);f.advance(.8)
+   local bids,pauses,visits=f.counts()
+   assert(bids==1 and pauses==1 and visits==0 and f.hub.IsPickupPauseStaged())
+   assertOutsideActualAuctionZone(f)
+   assert(not f.hub.PauseLostFoundVisit)
+  end
+ end)
+
+ test('stopping the chosen option before an unacknowledged exit cancels travel',function()
+  for _,pickup in ipairs({true,false}) do
+   local f=fixture({activeZone=true,enabled=pickup,lostFound=not pickup,farming=false,ignorePause=true})
+   f.state.AutoBid=true;f.startWatcher();f.advance(.08)
+   f.toggle(pickup and 'AutoPickupWonItems' or 'LostFoundUnloader',false);f.advance(.8)
+   assert(#f.moves==0 and not f.hub.HasPauseDestination())
   end
  end)
 
@@ -763,7 +1030,8 @@ if fixture().hub.TryAuctionBid then
    f.open(false);f.bidding.Visible=false
    if timing=='after' then
     chat('$5,500.00');f.advance(.15)
-    assert(#f.moves==0 and #f.resumeTimes==0,'a mismatched local announcement resolved the quote')
+    assert(f.hub.AuctionBidContext.leader~=f.player and #f.resumeTimes==0,
+     'a mismatched local announcement resolved the quote')
     chat('$5,000.00')
    end
    assertBoxArrival(f,'a matching local price and auctioneer line could not complete the box trip')
@@ -806,8 +1074,8 @@ if fixture().hub.TryAuctionBid then
    f.state.AutoBid=true;f.startWatcher();f.advance(.13)
    assert(#f.moves==1 and f.hub.PauseLostFoundVisit.pending)
    f.button.Active=false;f.pausePanel.Visible=false;f.bidding.Visible=false;f.open(false)
-   f.advance(.025);f.bid(5000,nil);f.advance(.12)
-   assert(#f.moves==1,'an unconfirmed higher quote allowed the second move')
+   f.advance(.025);f.bid(5000,nil);f.advance(.01)
+   assert(#f.moves==1,'the second move skipped the exit check')
    if source=='own card' then
     card.amount.Text='$5,000.00';card.owner.Text=f.player.Name
    else
@@ -906,7 +1174,8 @@ if fixture().hub.TryAuctionBid then
    renderLayout(f,card,caption,layout)
    f.bid(5000,nil);f.advance(.32)
    assert(f.hub.AuctionBidContext.leader~=f.player and #f.pauseTimes==1 and #f.resumeTimes==0
-    and #f.moves==0 and #f.bidRecords==1,'invented a local bidder from '..layout)
+    and #f.moves==1 and #f.bidRecords==1,'wrong exit or invented a local bidder from '..layout)
+   assertOutsideActualAuctionZone(f)
   end
  end)
 
@@ -922,7 +1191,7 @@ if fixture().hub.TryAuctionBid then
    f.advance(.12);card.owner.Text=f.player.Name;f.bid(amount,f.player);f.advance(.6)
    assert(f.hub.AuctionBidContext.leader==f.other and #f.pauseTimes==1 and #f.resumeTimes==1 and #f.moves==0
     and #f.bidRecords==1,'the changing card masked a real rival update')
-   f.options.ignorePause=true;f.button.Active=true;caption.Text='BID';f.advance(.4)
+   f.options.ignorePause=true;f.button.Active=true;caption.Text='BID';f.advance(.1)
    assert(#f.bidRecords==2 and #f.pauseTimes==2 and #f.resumeTimes==1 and #f.moves==0)
   end
  end)
@@ -934,8 +1203,9 @@ if fixture().hub.TryAuctionBid then
   f.state.AutoBid=true;f.startWatcher();f.advance(.011)
   f.button.Active=false;caption.Text='WINNING';card.owner.Text=f.player.Name
   f.advance(.42)
-  assert(#f.bidRecords==1 and #f.pauseTimes==1 and f.hub.AuctionBidContext.leader~=f.player and #f.moves==0 and #f.resumeTimes==0,
+  assert(#f.bidRecords==1 and #f.pauseTimes==1 and f.hub.AuctionBidContext.leader~=f.player and #f.moves==1 and #f.resumeTimes==0,
    'the visible pre-bid amount was mistaken for a new local win')
+  assertOutsideActualAuctionZone(f)
  end)
 
  test('enabling Pause Auction late takes over the confirmed Auto Bid while BID is disabled',function()
@@ -1004,7 +1274,7 @@ if fixture().hub.TryAuctionBid then
   end
  end)
 
- test('WINNING cannot bypass missing pause acknowledgement or an outbid even without prices',function()
+ test('a caption alone cannot confirm a missing pause or override an outbid even without prices',function()
   for _,kind in ipairs({'clean','announcement','event','flicker','active','replaced','no initial BID','LEAVE'}) do
    local f=fixture({activeZone=true,farming=false,
     ignorePause=kind~='clean' and kind~='announcement' and kind~='event'})
@@ -1028,11 +1298,12 @@ if fixture().hub.TryAuctionBid then
     caption.Text='BID'
    end
    f.advance(.45)
-   local expected=kind=='clean' and 1 or 0
+   local expected=(kind=='event' or kind=='announcement') and 0 or 1
    assert(#f.bidRecords==1 and #f.pauseTimes==1 and #f.moves==expected and #f.resumeTimes==(kind=='event' and 1 or 0),
     'wrong caption-only outcome for '..kind)
-   if kind=='clean' then
+   if expected==1 then
     assertOutsideActualAuctionZone(f)
+    if kind~='clean' then assert(not f.hub.GetAuctionPauseStatus():find('confirmed',1,true)) end
    elseif kind=='announcement' then
     f.bid(5500,nil);f.advance(.5)
     assert(#f.pauseTimes==1 and #f.resumeTimes==1 and #f.moves==0,'confirmed rival was ignored after the pending line expired')
@@ -1071,7 +1342,7 @@ if fixture().hub.TryAuctionBid then
      f.advance(.65)
      assert(#f.pauseTimes==1 and #f.resumeTimes<=1 and #f.moves==0 and #f.bidRecords==1,
       'a rival card was ignored in favor of a stale caption or earlier local event')
-     f.options.ignorePause=true;caption.Text='BID';f.button.Active=true;f.advance(.45)
+     f.options.ignorePause=true;caption.Text='BID';f.button.Active=true;f.advance(.1)
      assert(#f.bidRecords==2 and #f.pauseTimes==2 and #f.resumeTimes==1 and #f.moves==0,
       'the rival card did not release the pause and rearm exactly one bid')
     end
@@ -1081,7 +1352,7 @@ if fixture().hub.TryAuctionBid then
 
  test('a rival can take the lead before our own confirmation or after unanswered retries',function()
   for _,late in ipairs({false,true}) do
-   local f=fixture({activeZone=true,farming=false,ignorePause=true})
+   local f=fixture({activeZone=true,enabled=false,farming=false,ignorePause=true})
    local caption,current=bidPanel(f)
    local card=highCard(f,false,'Connie','$4,500.00')
    f.state.AutoBid=true;f.startWatcher();f.advance(.011)
@@ -1113,6 +1384,8 @@ if fixture().hub.TryAuctionBid then
    f.advance(.45)
    local expected=higher and 0 or 1
    assert(#f.bidRecords==1 and #f.pauseTimes==1 and #f.moves==expected and #f.resumeTimes==0)
+   assert((f.hub.AuctionBidContext.leader==f.player)==(not higher),
+    'the local lead was inferred from a conflicting CURRENT field and bidder card')
    f.hub.NoteAuctionBidContext(f.otherGarage,2)
    assert(f.hub.LastPauseResult:find('1 requests',1,true) and not f.hub.LastPauseResult:find('Alias'))
   end
@@ -1153,7 +1426,7 @@ if fixture().hub.TryAuctionBid then
    current.Text='CURRENT $5,500.00';card.amount.Text='$5,500.00';card.owner.Text='Greta'
    f.advance(.6)
    assert(#f.pauseTimes==1 and #f.resumeTimes==1 and #f.moves==0 and #f.bidRecords==1)
-   f.options.ignorePause=true;caption.Text='BID';f.button.Active=true;f.advance(.35)
+   f.options.ignorePause=true;caption.Text='BID';f.button.Active=true;f.advance(.1)
    assert(#f.bidRecords==2 and #f.pauseTimes==2 and #f.resumeTimes==1 and #f.moves==0,'the late card name failed to rearm bidding')
   end
  end)
@@ -1190,7 +1463,7 @@ if fixture().hub.TryAuctionBid then
    card.owner.Text='Greta';f.advance(.65)
    assert(#f.resumeTimes==1 and #f.pauseTimes==1 and #f.moves==0 and #f.bidRecords==1,
     'a delayed card name was ignored or the pause was released repeatedly')
-   f.options.ignorePause=true;f.pausePanel.Visible=false;caption.Text='BID';f.button.Active=true;f.advance(.45)
+   f.options.ignorePause=true;f.pausePanel.Visible=false;caption.Text='BID';f.button.Active=true;f.advance(.1)
    assert(#f.bidRecords==2 and #f.moves==0 and #f.pauseTimes==2 and #f.resumeTimes==1)
   end
  end)
@@ -1223,7 +1496,7 @@ if fixture().hub.TryAuctionBid then
     f.advance(.8)
     assert(#f.moves==moves+1 and #f.resumeTimes==1 and #f.pauseTimes==1 and #f.bidRecords==1,
      'a persistent heading repeated the return, pause or bid')
-    f.options.ignorePause=true;f.pausePanel.Visible=false;f.button.Active=true;f.advance(.45)
+    f.options.ignorePause=true;f.pausePanel.Visible=false;f.button.Active=true;f.advance(destination=='lostfound' and .1 or .45)
     assert(#f.bidRecords==2 and #f.moves==moves+1 and #f.resumeTimes==1 and #f.pauseTimes==2,
      'restoring BID failed to issue one rebid from the original zone')
    end
@@ -1282,7 +1555,7 @@ if fixture().hub.TryAuctionBid then
  end)
 
  test('a first heading long after the final unanswered request belongs to a manual pause',function()
-  local f=fixture({activeZone=true,farming=false,ignorePause=true})
+  local f=fixture({activeZone=true,enabled=false,farming=false,ignorePause=true})
   f.state.AutoBid=true;f.startWatcher();confirmFirstBid(f,5)
   assert(#f.pauseTimes==3 and #f.moves==0)
   f.button.Active=false;f.pausePanel.Visible=true;f.advance(.2)
@@ -1321,7 +1594,7 @@ if fixture().hub.TryAuctionBid then
    f.advance(1.6)
    assert(#f.resumeTimes==1 and #f.pauseTimes==1 and #f.bidRecords==1 and #f.moves==0,
     'the persistent heading repeated the release, request or bid')
-   f.options.ignorePause=true;f.pausePanel.Visible=false;f.button.Active=true;f.advance(.2)
+   f.options.ignorePause=true;f.pausePanel.Visible=false;f.button.Active=true;f.advance(.1)
    assert(#f.bidRecords==2 and #f.pauseTimes==2 and #f.moves==0,'visible bidding did not rearm after the release')
    f.bid(6000,f.player);f.pausePanel.Visible=true;f.advance(.35)
    assert(#f.pauseTimes==2 and #f.resumeTimes==1 and #f.bidRecords==2,'regained lead reused the wrong request')
@@ -1399,7 +1672,7 @@ if fixture().hub.TryAuctionBid then
   f.bid(5000,f.other);f.bid(5000,f.player);f.advance(.1)
   assert(#f.resumeTimes==1 and #f.pauseTimes==1 and #f.bidRecords==1,
    'a corrected leader at the paused price was ignored or overwritten by a tied echo')
-  f.options.ignorePause=true;f.button.Active=true;f.advance(.25)
+  f.options.ignorePause=true;f.button.Active=true;f.advance(.1)
   assert(#f.bidRecords==2 and #f.resumeTimes==1 and #f.pauseTimes==2 and not f.hub.HasPauseDestination(),
    'the corrected winner failed to release the bid hold')
   assert((f.root.Position-f.auctionZone.Position).Magnitude<4,'rebid was outside the auction')
@@ -1413,34 +1686,34 @@ if fixture().hub.TryAuctionBid then
   price.Text='CURRENT $11,000.00  →  NEXT $12,000.00'
   f.bid(11000,f.other)
   f.state.AutoBid=true;f.startWatcher();f.advance(.05)
-  f.button.Active=false;caption.Text='WINNING';f.advance(.25)
-  assert(#f.bidRecords==1 and #f.pauseTimes==1 and #f.moves==0,'a stale price authorized departure')
+  f.button.Active=false;caption.Text='WINNING';f.advance(.04)
+  assert(#f.bidRecords==1 and #f.pauseTimes==1 and #f.moves==0 and f.hub.AuctionBidContext.leader~=f.player,
+   'a stale price confirmed the new bid')
   price.Text='<b>CURRENT</b> $12,000.00  →  NEXT $13,000.00';f.advance(.11)
-  assert(#f.pauseTimes==1 and #f.moves==0 and not f.hub.HasPauseDestination(),
-   'a rising price triggered duplicate dispatch or moved without acknowledgement')
+  assertPickupExit(f,'a rising price blocked the outside step or triggered duplicate dispatch')
   f.pausePanel.Visible=true;f.advance(.1)
   assertOutsideActualAuctionZone(f);assert(#f.moves==1)
   f.button.Active=true;caption.Text='BID'
   price.Text='CURRENT $13,000.00  →  NEXT $14,000.00'
   f.bid(13000,'Greta')
   f.hub.ObserveAnnouncedBid(npc,'$13,000.00 from Greta!','Chat')
-  f.pausePanel.Visible=false;f.advance(.25)
+  f.pausePanel.Visible=false;f.advance(.10)
   assert(#f.bidRecords==2 and #f.pauseTimes==2 and #f.moves==2 and not f.hub.HasPauseDestination(),
    'a named NPC outbid failed to rearm a single bid from the paused position')
   assert((f.root.Position-f.auctionZone.Position).Magnitude<4,'rebid failed to return inside the active auction')
   f.button.Active=false;caption.Text='WINNING'
   price.Text='CURRENT $14,000.00  →  NEXT $15,000.00'
   f.hub.ObserveAnnouncedBid(npc,'$14,000.00 from '..f.player.Name..'!','Chat')
-  f.advance(.12)
+  f.advance(.01)
   assert(#f.pauseTimes==2 and #f.moves==2,'announced lead reused the old pause')
   f.pausePanel.Visible=true;f.advance(1.6)
   assert(#f.bidRecords==2 and #f.pauseTimes==2 and #f.moves==3)
   assertOutsideActualAuctionZone(f)
  end)
 
- test('ignored pause requests retry only the pause twice and never move or repeat a bid',function()
-  for _,destination in ipairs({'pickup','lostfound','next','none'}) do
-   local f=fixture({enabled=destination=='pickup',lostFound=destination=='lostfound',
+ test('without pickup or the unloader ignored pause requests retry only the pause twice and never move or repeat a bid',function()
+  for _,destination in ipairs({'next','none'}) do
+   local f=fixture({enabled=false,lostFound=false,
     farming=destination=='next',activeZone=true,ignorePause=true})
    f.state.AutoBid=true;f.startWatcher();confirmFirstBid(f,.3)
    assert(#f.pauseTimes==1 and not f.hub.HasPauseDestination() and #f.moves==0,
@@ -1456,21 +1729,21 @@ if fixture().hub.TryAuctionBid then
  end)
 
  test('a pause acknowledgement on retry moves once and stops further requests',function()
-  local f=fixture({farming=false,activeZone=true,ignorePause=true})
+  local f=fixture({enabled=false,lostFound=false,farming=true,activeZone=true,ignorePause=true})
   f.state.AutoBid=true;f.startWatcher();confirmFirstBid(f,.4)
   assert(#f.pauseTimes==1 and #f.moves==0 and not f.hub.HasPauseDestination())
   f.options.ignorePause=false;f.advance(2.5)
   local bids,pauses=f.counts()
-  assert(bids==1 and pauses==2 and #f.moves==1 and f.hub.IsPickupPauseStaged(),
+  assert(bids==1 and pauses==2 and #f.moves==1 and #f.searches==1 and f.hub.GetPauseDestination().kind=='next',
    'successful retry did not stop pause requests or staged more than once')
-  assertOutsideActualAuctionZone(f)
+  assert(f.teleports[1]==f.otherGarage)
  end)
 
  test('late acknowledgement can arrive after the bidding panel closes',function()
   for _,pickup in ipairs({true,false}) do
    local f=fixture({enabled=pickup,lostFound=not pickup,activeZone=true,farming=false,ignorePause=true})
-   f.state.AutoBid=true;f.startWatcher();confirmFirstBid(f,.2)
-   f.open(false);f.bidding.Visible=false;f.advance(.8)
+   f.state.AutoBid=true;f.startWatcher();confirmFirstBid(f,.055)
+   f.open(false);f.bidding.Visible=false;f.advance(.035)
    assert(#f.pauseTimes==1 and #f.moves==0 and not f.hub.HasPauseDestination(),
     'panel closure alone triggered departure or another pause request')
    f.pausePanel.Visible=true;f.advance(.25)
@@ -1517,7 +1790,7 @@ if fixture().hub.TryAuctionBid then
     farming=destination=='next',activeZone=true,ignorePause=true})
    f.state.AutoBid=true;f.startWatcher();f.advance(.01)
    assert(table.concat(f.requests,',')=='bid,pause' and #f.moves==0)
-   f.button.Active=false;f.advance(.3)
+   f.button.Active=false;f.advance((destination=='next' or destination=='none') and .3 or .025)
    assert(#f.moves==0 and not f.hub.HasPauseDestination(),'an unconfirmed request authorized movement')
    f.pausePanel.Visible=true;f.advance(.045)
    assert(#f.moves==0,'moved before the fresh heading could be rechecked')
@@ -1534,16 +1807,20 @@ if fixture().hub.TryAuctionBid then
   end
  end)
 
- test('an unresolved new price holds the acknowledged departure until a matching bidder arrives',function()
-  for _,pickup in ipairs({true,false}) do
+ test('both destinations leave on an unresolved first price after a fresh pause',function()
+  for _,mode in ipairs(exitModes) do
+   local pickup=mode~='lostfound'
    for _,feed in ipairs({'amount only','unknown winner'}) do
-    local f=fixture({enabled=pickup,lostFound=not pickup,activeZone=true,farming=false})
+    local f=exitFixture(mode,{farming=false})
     f.state.AutoBid=true;f.startWatcher();f.advance(.01)
     f.button.Active=false;f.bid(5000,f.player,f.otherGarage);f.bid(5000,f.player,nil,'Starting')
     if feed=='amount only' then f.bid(5000,nil) else f.bid(5000,'Auctioneer') end
-    f.advance(.62)
-    assert(#f.bidRecords==1 and #f.pauseTimes==1 and #f.resumeTimes==0 and #f.moves==0
-     and not f.hub.HasPauseDestination(),'higher unresolved quote allowed movement with '..feed)
+    if pickup then
+     f.advance(.19)
+     assertPickupExit(f,'pickup stayed inside waiting for '..feed)
+    else
+     assertBoxArrival(f,'Lost and Found stayed in the auction waiting for '..feed,.59)
+    end
     f.bid(5000,f.player);f.advance(.4)
     assert(#f.moves==(pickup and 1 or 2) and f.hub.HasPauseDestination())
     if pickup then assertOutsideActualAuctionZone(f) else assert(f.hub.IsLostFoundPauseHeld()) end
@@ -1565,7 +1842,7 @@ if fixture().hub.TryAuctionBid then
    local bids,pauses,lost=f.counts()
    assert(bids==1 and pauses==1 and #f.resumeTimes==1 and lost==0 and #f.moves==0 and not f.hub.HasPauseDestination(),
     'rival overtook a brief lead but the fresh pause was not released exactly once')
-   f.options.ignorePause=true;f.advance(.28)
+   f.options.ignorePause=true;f.advance(.2)
    bids,pauses,lost=f.counts()
    assert(bids==2 and pauses==2 and #f.resumeTimes==1 and lost==0 and #f.moves==0 and not f.hub.HasPauseDestination(),
     'rebid did not get its own pause request or moved prematurely')
@@ -1625,7 +1902,7 @@ if fixture().hub.TryAuctionBid then
    f.bid(5500,f.player)
    assert(f.allowed(),'same-price echo cancelled the outbid reported by name')
    f.options.ignorePause=true;f.pausePanel.Visible=false
-   f.advance(.32)
+   f.advance(.1)
    bids,pauses,lost=f.counts()
    assert(bids==2 and pauses==2 and lost==(pickup and 0 or 1) and not f.hub.HasPauseDestination(),
     'a rival name did not trigger exactly one rebid or the rebid reused the old lead')
@@ -1645,7 +1922,7 @@ if fixture().hub.TryAuctionBid then
    function(f) f.state.PauseAuction=false end,
    function(f) f.state.SelectedArea='Admin Event' end,
   }) do
-   local f=fixture({activeZone=true,farming=false,ignorePause=true})
+   local f=fixture({activeZone=true,enabled=false,lostFound=false,farming=false,ignorePause=true})
    f.state.AutoBid=true;f.startWatcher();f.advance(.03)
    f.bid(5000,f.player);cancel(f);f.button.Active=false;f.advance(1.8)
    local bids,pauses,lost=f.counts()
@@ -1673,7 +1950,7 @@ if fixture().hub.TryAuctionBid then
   end
  end)
 
- test('after an outbid each pickup or Lost Found pause requires a fresh bid and pause heading',function()
+ test('after an outbid each pickup or Lost Found pause starts with a fresh bid before the new heading',function()
   for _,pickup in ipairs({true,false}) do
    local f=fixture({enabled=pickup,lostFound=not pickup,activeZone=true,farming=false})
    f.state.AutoBid=true;f.startWatcher();confirmFirstBid(f,.4)
@@ -1685,7 +1962,7 @@ if fixture().hub.TryAuctionBid then
    assert((f.root.Position-f.auctionZone.Position).Magnitude<4,'rebid did not return to the auction')
    f.pausePanel.Visible=false
    f.button.Active=false
-   f.bid(5000,f.player);f.bid(6000,f.player,f.otherGarage);f.advance(.24)
+   f.bid(5000,f.player);f.bid(6000,f.player,f.otherGarage);f.advance(.045)
    bids,pauses,lost=f.counts()
    assert(bids==2 and pauses==2 and lost==(pickup and 0 or 1),'stale update or neighboring auction triggered a pause')
    f.bid(6000,f.player);f.pausePanel.Visible=true;f.advance(.5)
@@ -1720,13 +1997,13 @@ if fixture().hub.TryAuctionBid then
    local bids,pauses,lost=f.counts()
    assert(bids==1 and pauses==1 and #f.resumeTimes==0 and lost==0 and #f.moves==0,
     'unresolved higher price allowed a departure, speculative bid or release')
-   f.options.ignorePause=true;f.bid(5500,f.other);f.advance(.25)
+   f.options.ignorePause=true;f.bid(5500,f.other);f.advance(.055)
    bids,pauses,lost=f.counts()
    assert(bids==2 and pauses==2 and #f.resumeTimes==1 and lost==0 and not f.hub.HasPauseDestination(),
     'rival at the new price did not trigger a release and one fresh bid')
    assert(#f.moves==0 and projectedBoundaryDistance(f.auctionZone,f.root.Position),
     'bidder left before regaining the lead')
-   f.pausePanel.Visible=false;f.advance(.05)
+   f.pausePanel.Visible=false;f.advance(.025)
    f.bid(6000,f.player);f.pausePanel.Visible=true;f.advance(.32)
    bids,pauses,lost=f.counts()
    assert(bids==2 and pauses==2 and lost==(pickup and 0 or 1),'fresh lead did not rearm the departure')
@@ -2337,7 +2614,7 @@ if fixture().startWatcher and fixture().hub.ObservePickupPausedUI then
   f.pausePanel.Visible=false;f.advance(.04);assert(not f.hub.HasPauseDestination())
  end)
 
- test('both enabled choose outside during the auction and never fight over Lost Found',function()
+ test('both enabled choose outside during a manual pause and never fight over Lost Found',function()
   local f=fixture({lostFound=true,farming=false,pauseToggle=false,paused=true});f.open(false)
   f.startWatcher();f.advance(.4);assertOutside(f)
   local _,_,lost=f.counts();assert(lost==0 and f.hub.PauseLostFoundVisit==nil)
