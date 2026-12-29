@@ -13,7 +13,7 @@ const ARCHIVABLE_TYPES=new Set([0,2,5,13,15,16]);
 const ref=key=>'$ref:'+key;
 const normalize=name=>String(name||'').normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
 const bits=value=>BigInt(String(value||'0'));
-const mentions=Object.fromEntries(['welcome','rules','roles','stats','ranked','casual','customs','siege_chat','general','strats','clips'].map(k=>[k,'<#'+ref(k)+'>']));
+const mentions=Object.fromEntries(['welcome','rules','roles','stats','ranked','voice_lobby','casual','customs','siege_chat','general','strats','clips'].map(k=>[k,'<#'+ref(k)+'>']));
 const substitute=value=>typeof value==='string'?value.replace(/\{\{([a-z_]+)\}\}/g,(_,k)=>{if(!mentions[k])throw Error('Unknown channel token '+k);return mentions[k];}):Array.isArray(value)?value.map(substitute):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).map(([k,v])=>[k,substitute(v)])):value;
 
 export function clearlyPublic(channel,everyone) {

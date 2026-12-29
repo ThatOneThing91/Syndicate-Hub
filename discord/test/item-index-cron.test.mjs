@@ -9,7 +9,7 @@ const source=readFileSync(new URL('../src/index.js',import.meta.url),'utf8');
 const cronDeclaration=source.match(/export const ITEM_INDEX_CRON\s*=\s*([^;]+);/)?.[1];
 const handler=source.slice(source.indexOf('async scheduled(event,env,ctx){'),source.indexOf('\n async fetch(req,env,ctx)'));
 assert.ok(cronDeclaration);assert.ok(handler.startsWith('async scheduled('));
-const regularJobs=`runShadowPeppersLetterCleanup runShadowPeppersEmojiTransfer refreshCommunityPanelPresentation
+const regularJobs=`refreshCommunityPanelPresentation
 ensureBetaHubAccess verifyPurgeCommand sendBirthdayAnnouncements ensureSuggestionsChannel ensureCommunityIntroChannels
 introStudioDiagnostics memberJoinDiag ensureClubNightPollPreview applyShadowRoleIcons ensureRobloxAchievementRoles
 ensureRobloxRoleReferenceChannel verifyUnlinkCommand verifyAdminLinkCommand maintainRobloxUsernameRoles maintainRobloxUnlinks
@@ -25,7 +25,9 @@ function fixture(indexJob,pepperDisabled=false){
   maintainItemIndexFeature:async(env,options)=>{calls.push('item-index');assert.equal(options.guildId,globals.GUILD_ID);assert.equal(options.applicationId,globals.APPLICATION_ID);assert.equal(options.discordApi,globals.discordApi);await indexJob?.();}};
  for(const name of regularJobs)globals[name]=async()=>{calls.push(name);};
  globals.runShadowPepper=async(env,options)=>{calls.push('shadow-pepper');assert.equal(options.applicationId,globals.APPLICATION_ID);assert.equal(options.maxJobs,20);return {disabled:pepperDisabled};};
- globals.maintainPepperSquads=async(env,options)=>{calls.push('pepper-squad-maintenance');assert.equal(options.applicationId,globals.APPLICATION_ID);};
+ globals.maintainPepperSquads=async()=>{calls.push('pepper-squad-maintenance');};
+ globals.runShadowPeppersLetterCleanup=async()=>{calls.push('pepper-letter-cleanup');};
+ globals.runShadowPeppersEmojiTransfer=async()=>{calls.push('pepper-emoji-transfer');};
  const routed=runInNewContext(`const ITEM_INDEX_CRON=${cronDeclaration};({cron:ITEM_INDEX_CRON,${handler}})`,globals);
  const env={DISCORD_BOT_TOKEN:'fixture',MEMBER_JOIN_GATEWAY:{getByName(name){assert.equal(name,'member-join-listener');return{async fetch(){calls.push('member-gateway');}};}}};
  const ctx={waitUntil(p){pending.push(p);}};
@@ -55,8 +57,8 @@ test('Shadow Pepper setup has a separate invocation and never starts other serve
  assert.deepEqual(f.calls,['shadow-pepper']);assert.equal(f.pending.length,0);assert.equal(f.errors.length,0);
 });
 
-test('Shadow Peppers squad maintenance runs only after setup is disabled in its isolated invocation',async()=>{
+test('a temporarily enabled setup trigger does not poll squads even after migration completes',async()=>{
  const f=fixture(undefined,true);await f.scheduled({cron:'*/1 * * * *'},f.env,f.ctx);
- assert.deepEqual(f.calls,['shadow-pepper','pepper-squad-maintenance']);assert.equal(f.pending.length,0);assert.equal(f.errors.length,0);
+ assert.deepEqual(f.calls,['shadow-pepper']);assert.equal(f.pending.length,0);assert.equal(f.errors.length,0);
 });
 

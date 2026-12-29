@@ -1,4 +1,4 @@
-import { runShadowPepper, handleShadowPepperInteraction, maintainPepperSquads, PEPPER_GUILD_ID } from "./shadow-pepper.mjs";
+import { runShadowPepper, handleShadowPepperInteraction, maintainPepperSquads, nextPepperSquadAlarm, PEPPER_SQUAD_ALARM_NAME, PEPPER_GUILD_ID } from "./shadow-pepper.mjs";
 import { maintainItemIndexFeature, handleItemIndexInteraction, handleItemIndexPublicRequest } from "./item-index.mjs";
 // Keep the catalogue in its own scheduled invocation and external-request budget.
 export const ITEM_INDEX_CRON = "0-59 * * * *";
@@ -436,8 +436,33 @@ async function ensureClubNightPollPreview(env){
 
 export class MemberJoinGateway extends DurableObject{
  constructor(ctx,env){super(ctx,env);this.socket=null;this.heartbeatTimer=null;this.heartbeatMs=45000;this.waitingForAck=false;this.seq=null;this.session=null;this.memberCount=0;this.connectedAt=0;this.lastAckAt=0;this.lastReadyAt=0;}
- async fetch(){try{await memberJoinDiag(this.env,"gateway_start","scheduled binding invoked");await this.connect();return new Response("Gateway listener starting",{status:202});}catch(e){console.error("Discord member gateway connect failed",String(e));return new Response("Gateway listener unavailable",{status:503});}}
- async alarm(){try{await this.connect();}catch(e){console.error("Discord member gateway reconnect failed",String(e));await this.ctx.storage.setAlarm(Date.now()+15000);}}
+ async setPepperSquadAlarm(when){
+  // Use a separate named object. Serialize the get/set so concurrent activity
+  // cannot replace an earlier deadline with a later one.
+  await this.ctx.blockConcurrencyWhile(async()=>{
+   const at=Math.max(Date.now()+5000,when),current=await this.ctx.storage.getAlarm();
+   if(current===null||at<current)await this.ctx.storage.setAlarm(at);
+  });
+ }
+ async fetch(request){
+  if(this.ctx.id.name===PEPPER_SQUAD_ALARM_NAME){
+   if(request.method!=="POST"||new URL(request.url).pathname!=="/pepper-squad-alarm")return new Response("Not found",{status:404});
+   const when=Number(await request.text());
+   if(!Number.isFinite(when)||when<=0)return new Response("Invalid deadline",{status:400});
+   await this.setPepperSquadAlarm(when);
+   return new Response(null,{status:204});
+  }
+  try{await memberJoinDiag(this.env,"gateway_start","scheduled binding invoked");await this.connect();return new Response("Gateway listener starting",{status:202});}catch(e){console.error("Discord member gateway connect failed",String(e));return new Response("Gateway listener unavailable",{status:503});}
+ }
+ async alarm(){
+  if(this.ctx.id.name===PEPPER_SQUAD_ALARM_NAME){
+   await maintainPepperSquads(this.env,{discordApi});
+   const next=await nextPepperSquadAlarm(this.env);
+   if(next!==null)await this.setPepperSquadAlarm(next);
+   return;
+  }
+  try{await this.connect();}catch(e){console.error("Discord member gateway reconnect failed",String(e));await this.ctx.storage.setAlarm(Date.now()+15000);}
+ }
  async connect(){
   if(this.socket&&(this.socket.readyState===0||this.socket.readyState===1)){
    const now=Date.now(),age=now-this.connectedAt;
@@ -5084,16 +5109,15 @@ export default {
 async scheduled(event,env,ctx){
   if(!env.DISCORD_BOT_TOKEN)return;
   if(event.cron==="*/1 * * * *"){
-   const setup=await runShadowPepper(env,{discordApi,applicationId:APPLICATION_ID,maxJobs:20}).catch(e=>console.error("Shadow Pepper setup",String(e)));
-   if(setup?.disabled)await maintainPepperSquads(env,{discordApi,applicationId:APPLICATION_ID}).catch(e=>console.error("Shadow Peppers squads",String(e)));
+   // Reserved for intentional, temporary server-layout changes. It is not
+   // enabled during normal operation. The squad alarm handles card expiry.
+   await runShadowPepper(env,{discordApi,applicationId:APPLICATION_ID,maxJobs:20}).catch(e=>console.error("Shadow Pepper setup",String(e)));
    return;
   }
   if(event.cron===ITEM_INDEX_CRON){
    await maintainItemIndexFeature(env,{discordApi,guildId:GUILD_ID,applicationId:APPLICATION_ID}).catch(e=>console.error("item index maintenance",String(e)));
    return;
   }
-  try{await runShadowPeppersLetterCleanup(env)}catch(e){console.error("Shadow Peppers letter cleanup",String(e))}
-  try{await runShadowPeppersEmojiTransfer(env)}catch(e){console.error("Shadow Peppers emoji transfer",String(e))}
   // Refresh one panel group per tick before routine jobs consume the request budget.
   try{await refreshCommunityPanelPresentation(env)}catch(e){console.error("Community panel presentation",String(e))}
   // Finish access migrations before routine jobs consume the per-invocation request budget.

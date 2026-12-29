@@ -12,7 +12,7 @@
     "announcements": "Server updates, planned events, and important notices from the team.",
     "siege_chat": "Talk Siege: operators, matches, map changes, and everything between rounds.",
     "stats": "Tap Set up my profile once, then My profile to open your R6 Tracker page. For stats inside Discord, use Stat Tracker’s /r6 command.",
-    "ranked": "Tap Create squad to post a ranked squad card. Join or leave with the card buttons; hosts close recruiting when ready.",
+    "ranked": "Find ranked teammates. Create a squad, join an open spot, and meet in Lobby. Listings expire after two hours.",
     "casual": "Tap Create squad for relaxed matches, warm-ups or learning. Pick your platform, region and open spots in the form.",
     "customs": "Tap Create squad for a custom lobby. Add the start time, timezone and rules in the notes; players join with one button.",
     "strats": "Share site setups, callouts, operator tips, and match reviews. Add the map, site, and side.",
@@ -31,7 +31,7 @@
       "embeds": [
         {
           "title": "SHADOW PEPPERS",
-          "description": "**Your next squad starts here.**\n\n1. Read {{rules}}.\n2. Set your platform, region and rank in {{roles}}.\n3. Open {{ranked}}, {{casual}} or {{customs}} and tap **Create squad**.\n\n**Make it yours**\nSave your R6 profile in {{stats}}, share a play in {{clips}}, or trade ideas in {{strats}}.\n\nAll ranks are welcome. Say hello in {{siege_chat}} or catch up in {{general}}.",
+          "description": "**Your next squad starts here.**\n\n1. Read {{rules}}.\n2. Set your platform, region and rank in {{roles}}.\n3. Open {{ranked}} and tap **Create squad**.\n\nMeet your teammates in {{voice_lobby}}. All ranks are welcome; catch up in {{general}}.",
           "color": 8410574,
           "footer": {
             "text": "Shadow Pepper • Rainbow Six Siege"
@@ -61,7 +61,7 @@
       "embeds": [
         {
           "title": "SET YOUR PLAYER PROFILE",
-          "description": "Choose the roles that help the squad find you.\n\n**Platform** · PC, PlayStation, or Xbox. Pick every platform you actually use.\n**Region** · Where you normally queue.\n**Playstyle** · Ranked, Casual, or Customs.\n\nUse the controls below to update your choices. These are community preferences; they do not verify your game account or rank.\n\nOnce you’re set, head to {{ranked}}, {{casual}}, or {{customs}}.",
+          "description": "Choose the roles that help the squad find you.\n\n**Platform** · PC, PlayStation, or Xbox. Pick every platform you actually use.\n**Region** · Where you normally queue.\n**Playstyle** · Ranked, Casual, or Customs.\n\nUse the controls below to update your choices. These are community preferences; they do not verify your game account or rank.\n\nOnce you’re set, head to {{ranked}} to find ranked teammates and meet in {{voice_lobby}}.",
           "color": 8410574,
           "footer": {
             "text": "Shadow Pepper • Rainbow Six Siege"
@@ -115,11 +115,11 @@
       },
       "embeds": [
         {
-          "title": "🏆 Find your ranked squad",
+          "title": "🏆 RANKED SQUAD FINDER",
           "color": 8410574,
-          "description": "**Create squad** opens a short form. Choose your platform, region, and open spots, then we post the card for you.\n\nTap **Join squad** on a card to claim a spot. The count updates as players join or leave. Hosts can close their post when it is time to play.\n\nAdd your preferred rank, mic needs, or playlist in the form.",
+          "description": "Looking for teammates? Build your five-stack here.\n\n**Create squad** — Open a short form to choose platform, region, rank and the number of players you need.\n**Join squad** — Claim an open spot on a listing below.\n**My squad** — Find your active listing or squad.\n\n**Meet in Lobby:** {{voice_lobby}} when your squad is ready.\nHosts can close their listing when ready. Listings expire after two hours.",
           "footer": {
-            "text": "Shadow Peppers • One open post per host • Listings last 2 hours"
+            "text": "Shadow Pepper • Ranked"
           }
         }
       ],

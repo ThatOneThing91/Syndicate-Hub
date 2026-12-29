@@ -4,8 +4,10 @@ const GUILD = '1481877784413606041';
 const ID = /^\d{16,22}$/;
 const PREFIX = 'pepper:squad:';
 const TTL = 2 * 60 * 60 * 1000;
+// A separate named object in the existing namespace wakes only for real squads.
+export const PEPPER_SQUAD_ALARM_NAME = 'shadow-peppers-squad-alarm';
 const MODES = {
-  ranked: {label:'Ranked', title:'Find your ranked squad', size:5, voice:'voice_ranked_1', emoji:'🏆'},
+  ranked: {label:'Ranked', title:'Ranked squad finder', size:5, voice:'voice_lobby', emoji:'🏆'},
   casual: {label:'Casual', title:'Good comms. Low pressure.', size:5, voice:'voice_casual', emoji:'🎮'},
   customs: {label:'Customs', title:'Customs & community matches', size:10, voice:'voice_customs', emoji:'⚔️'}
 };
@@ -43,6 +45,14 @@ export function buildPepperSquadPanel(mode, refs={}) {
   const m=Object.hasOwn(MODES,mode)?MODES[mode]:null;
   if(!m) throw Error('Unknown squad mode');
   const voice=ID.test(String(refs[m.voice]||''))?`\n**Voice:** <#${refs[m.voice]}>` : '';
+  if(mode==='ranked')return {allowed_mentions:noMentions(),embeds:[{
+    title:'🏆 RANKED SQUAD FINDER',color:8410574,
+    description:`Looking for teammates? Build your five-stack here.\n\n**Create squad** — Open a short form to choose platform, region, rank and the number of players you need.\n**Join squad** — Claim an open spot on a listing below.\n**My squad** — Find your active listing or squad.\n\n${voice?'**Meet in Lobby:** <#'+refs[m.voice]+'> when your squad is ready.':'**Meet in Lobby** when your squad is ready.'}\nHosts can close their listing when ready. Listings expire after two hours.`,
+    footer:{text:'Shadow Pepper • Ranked'}
+  }],components:[row([
+    button(PREFIX+'create:'+mode,'Create squad',1),
+    button(PREFIX+'mine:'+mode,'My squad',2)
+  ])]};
   const hint=mode==='customs'?'Add a start time, timezone, and any lobby rules in the notes.':'Add your preferred rank, mic needs, or playlist in the form.';
   return {allowed_mentions:noMentions(),embeds:[{
     title:`${m.emoji} ${m.title}`,color:8410574,
@@ -67,7 +77,7 @@ export function buildPepperSquadModal(mode) {
     select('Region','region',REGIONS),
     select('How many more players do you need?','slots',Object.fromEntries(Array.from({length:m.size-1},(_,n)=>[String(n+1),`${n+1} ${n===0?'player':'players'}`]))),
     select('Rank preference','rank',RANKS,'any'),
-    {type:18,label:'Anything teammates should know?',description:mode==='customs'?'Start time, timezone, maps, or lobby rules.':'Mic, playlist, start time, or a different voice room.',component:{type:4,custom_id:'notes',style:2,required:false,max_length:400,placeholder:'Optional — keep it short and friendly.'}}
+    {type:18,label:'Anything teammates should know?',description:mode==='customs'?'Start time, timezone, maps, or lobby rules.':'Mic, preferred rank, start time, or any other details.',component:{type:4,custom_id:'notes',style:2,required:false,max_length:400,placeholder:'Optional — keep it short and friendly.'}}
   ]}};
 }
 
@@ -108,7 +118,7 @@ function safeText(text) {
 }
 
 async function getRefs(env) {
-  const r=await env.DB.prepare("SELECT key,id FROM shadow_pepper_refs WHERE key IN ('ranked','casual','customs','voice_ranked_1','voice_ranked_2','voice_casual','voice_customs')").all();
+  const r=await env.DB.prepare("SELECT key,id FROM shadow_pepper_refs WHERE key IN ('ranked','casual','customs','voice_lobby','voice_casual','voice_customs')").all();
   return Object.fromEntries((r.results||[]).map(x=>[x.key,String(x.id)]));
 }
 
@@ -148,7 +158,7 @@ export function buildPepperSquadCard(squad,roster,refs={}) {
       {name:'Region',value:REGIONS[squad.region],inline:true},
       {name:'Squad',value:`${current}/${m.size} players`,inline:true},
       {name:'Rank preference',value:RANKS[squad.rank_hint],inline:true},
-      {name:'Suggested voice',value:voice,inline:true},
+      {name: squad.mode==='ranked'?'Voice lobby':'Suggested voice',value:voice,inline:true},
       {name:'Available until',value:`<t:${Math.floor(Number(squad.expires_at)/1000)}:t> · <t:${Math.floor(Number(squad.expires_at)/1000)}:R>`,inline:false},
       ...(squad.notes?[{name:'Host notes',value:safeText(squad.notes),inline:false}]:[])
     ],footer:{text:`Shadow Peppers • Squad ${squad.id}`}
@@ -162,6 +172,29 @@ export function buildPepperSquadCard(squad,roster,refs={}) {
 async function expire(env) {
   const r=await env.DB.prepare("UPDATE shadow_pepper_squads SET status='expired',version=version+1 WHERE status IN ('creating','open') AND expires_at<=?").bind(Date.now()).run();
   return Number(r.meta?.changes||0);
+}
+
+// Do not wake a Worker on a fixed timer. Arm the one-shot alarm only when
+// a card is created/recovered or a Discord edit needs repair.
+async function scheduleSquadAlarm(env,when) {
+  if(!env.MEMBER_JOIN_GATEWAY||!Number.isFinite(when))return;
+  try{
+    const r=await env.MEMBER_JOIN_GATEWAY.getByName(PEPPER_SQUAD_ALARM_NAME).fetch('https://internal/pepper-squad-alarm',{method:'POST',body:String(when)});
+    if(!r.ok)throw Error('Alarm HTTP '+r.status);
+  }catch(e){console.warn('Shadow Peppers squad alarm could not be armed',String(e));}
+}
+
+// Both expiration and a dirty card's retry time are persisted in D1. Once
+// no work is due, there is no next alarm. An expired/closed card that stays
+// inaccessible for 15 minutes is left alone until a user interacts with it.
+export async function nextPepperSquadAlarm(env) {
+  const next=await env.DB.prepare(`SELECT MIN(due) AS due FROM (
+    SELECT MIN(expires_at) AS due FROM shadow_pepper_squads WHERE status IN ('creating','open')
+    UNION ALL
+    SELECT MIN(MAX(render_retry_at,render_until)) AS due FROM shadow_pepper_squads
+     WHERE message_id IS NOT NULL AND version>rendered_version AND expires_at>?
+  )`).bind(Date.now()-15*60*1000).first();
+  return next?.due==null?null:Math.max(Date.now()+5000,Number(next.due));
 }
 
 // Only one request writes a card at a time. A mutation during PATCH increments
@@ -211,6 +244,7 @@ async function createSquad(i,env,api,mode,refs,applicationId) {
     VALUES(?,?,?,?,?,?,?,?,?,'creating',?,?)`).bind(i.id,owner,refs[mode],mode,data.platform,data.region,data.rank_hint,data.open_slots,data.notes,stamp,stamp+TTL).run();
   let s=inserted.meta?.changes?await getSquad(env,i.id):await env.DB.prepare("SELECT * FROM shadow_pepper_squads WHERE owner_id=? AND status IN ('creating','open')").bind(owner).first();
   if(!s)throw new SquadError('Please reopen Create squad and try again.');
+  await scheduleSquadAlarm(env,Number(s.expires_at));
   if(!s.message_id)s=await publishSquad(env,api,s,refs,applicationId);
   if(!s.message_id)return {content:'Your squad is being posted. Tap **My squad** again in a moment.'};
   return {content:inserted.meta?.changes?`Your squad is ready: ${link(s)}\nPlayers can join the card. Close it when you are ready to play.`:`You already have an open squad: ${link(s)}\nClose that post before starting another.`};
@@ -225,9 +259,9 @@ async function mySquads(i,env,api,refs,applicationId) {
   if(!active.length)return {content:'You are not in an open squad yet. Use **Create squad** or tap **Join squad** on a post.'};
   const lines=[],links=[];
   for(let s of active) {
-    if(!s.message_id&&s.owner_id===user)s=await publishSquad(env,api,s,refs,applicationId);
+    if(!s.message_id&&s.owner_id===user){await scheduleSquadAlarm(env,Number(s.expires_at));s=await publishSquad(env,api,s,refs,applicationId);}
     if(!s.message_id){lines.push('Your squad is being posted. Check again in a moment.');continue;}
-    try{await refreshCard(env,api,s.id,refs);}catch{/* The persisted roster remains authoritative. */}
+    try{if(!await refreshCard(env,api,s.id,refs))await scheduleSquadAlarm(env,Date.now()+60000);}catch{await scheduleSquadAlarm(env,Date.now()+60000);}
     lines.push(`**${s.owner_id===user?'Hosting':'Joined'} · ${MODES[s.mode].label}** — ${link(s)}`);
     links.push({type:2,style:5,label:(s.owner_id===user?'Open my ':'Open ')+MODES[s.mode].label.toLowerCase()+' squad',url:link(s)});
   }
@@ -238,7 +272,7 @@ async function actOnSquad(i,env,api,action,id,refs) {
   let s=await getSquad(env,id);
   if(!s||s.channel_id!==String(i.channel_id)||s.message_id!==String(i.message?.id||''))throw new SquadError('Open the original squad card to use this button.');
   if(s.status!=='open'||s.expires_at<=Date.now()) {
-    try{await refreshCard(env,api,id,refs);}catch{}
+    try{await refreshCard(env,api,id,refs);}catch{await scheduleSquadAlarm(env,Date.now()+60000);}
     return {content:'This squad is closed or expired. Use **Create squad** to start a fresh post.'};
   }
   const user=i.member.user.id;
@@ -253,7 +287,8 @@ async function actOnSquad(i,env,api,action,id,refs) {
       content=present?'You are already in this squad.':'That spot has just been filled, or the squad has closed.';
     } else {
       await env.DB.prepare('UPDATE shadow_pepper_squads SET version=version+1 WHERE id=?').bind(id).run();
-      content=`You joined the squad. Coordinate with the host here: ${link(s)}`;
+      const lobby=s.mode==='ranked'&&ID.test(String(refs.voice_lobby||''))?` Meet in <#${refs.voice_lobby}> when you're ready.`:'';
+      content=`You joined the squad. Coordinate with the host here: ${link(s)}${lobby}`;
     }
   } else if(action==='leave') {
     if(user===s.owner_id)return {content:'You are the host. Use **Close squad** when you are done recruiting.'};
@@ -267,7 +302,7 @@ async function actOnSquad(i,env,api,action,id,refs) {
     await env.DB.prepare("UPDATE shadow_pepper_squads SET status='closed',version=version+1 WHERE id=? AND status='open'").bind(id).run();
     content='Squad closed. You can create a new post whenever you need teammates.';
   }
-  try{await refreshCard(env,api,id,refs);}catch{content+=' Your choice is saved; the card will refresh on its next interaction.';}
+  try{if(!await refreshCard(env,api,id,refs))await scheduleSquadAlarm(env,Date.now()+60000);}catch{await scheduleSquadAlarm(env,Date.now()+60000);content+=' Your choice is saved; the card will refresh as soon as Discord allows.';}
   return {content};
 }
 
@@ -299,16 +334,16 @@ export async function handlePepperSquadInteraction(i,env,ctx,{discordApi,applica
   return response({type:5,data:{flags:64}});
 }
 
-// Run on Shadow Peppers' isolated maintenance tick, after setup jobs are disabled.
+// Run only from a one-shot alarm armed by squad activity.
 // It never creates or reposts messages, and makes no Discord calls when clean.
 export async function maintainPepperSquads(env,{discordApi}) {
   if(!env.DB)return {disabled:true};
-  const exists=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='shadow_pepper_squads'").first();
+  const exists=await env.DB.prepare("SELECT 1 FROM pragma_table_info('shadow_pepper_squads') LIMIT 1").first();
   if(!exists)return {expired:0,refreshed:0,errors:0};
   const expired=await expire(env);
   const pending=(await env.DB.prepare(`SELECT id FROM shadow_pepper_squads
-    WHERE message_id IS NOT NULL AND version>rendered_version AND render_retry_at<=? AND render_until<=?
-    ORDER BY expires_at,id LIMIT 6`).bind(Date.now(),Date.now()).all()).results||[];
+    WHERE message_id IS NOT NULL AND version>rendered_version AND render_retry_at<=? AND render_until<=? AND expires_at>?
+    ORDER BY expires_at,id LIMIT 6`).bind(Date.now(),Date.now(),Date.now()-15*60*1000).all()).results||[];
   if(!pending.length)return {expired,refreshed:0,errors:0};
   const refs=await getRefs(env),api=apiFor(env,discordApi,40);
   let refreshed=0,errors=0,deleted=0;

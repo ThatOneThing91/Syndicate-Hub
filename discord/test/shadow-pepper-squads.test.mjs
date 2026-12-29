@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
-import {handlePepperSquadInteraction,buildPepperSquadPanel,buildPepperSquadModal,maintainPepperSquads} from '../src/shadow-pepper-squads.mjs';
+import {handlePepperSquadInteraction,buildPepperSquadPanel,buildPepperSquadModal,maintainPepperSquads,nextPepperSquadAlarm,PEPPER_SQUAD_ALARM_NAME} from '../src/shadow-pepper-squads.mjs';
 
 const G='1481877784413606041',APP='1563150574805983252';
 const HOST='11111111111111111',A='22222222222222222',B='33333333333333333',STAFF='44444444444444444';
-const REFS={ranked:'1584840785948442754',casual:'1584840789199159350',customs:'1584840792391024682',voice_ranked_1:'1584840800594960415',voice_ranked_2:'1584840804382412891',voice_casual:'1584840807687524354',voice_customs:'1584840811038777357'};
+const REFS={ranked:'1584840785948442754',casual:'1584840789199159350',customs:'1584840792391024682',voice_lobby:'1584840796312707266',voice_ranked_1:'1584840800594960415',voice_ranked_2:'1584840804382412891',voice_casual:'1584840807687524354',voice_customs:'1584840811038777357'};
 
 function fixture() {
   const sqlite=new DatabaseSync(':memory:');
@@ -18,7 +18,14 @@ function fixture() {
   sqlite.exec('CREATE TABLE shadow_pepper_refs(key TEXT PRIMARY KEY,id TEXT NOT NULL,kind TEXT)');
   for(const [key,id]of Object.entries(REFS))sqlite.prepare('INSERT INTO shadow_pepper_refs VALUES(?,?,?)').run(key,id,'channel');
   let nextMessage=80000000000000000n,nextInteraction=90000000000000000n;
-  const state={messages:[],replies:new Map(),calls:[],failAfterPost:false,beforePatch:null,patchStatus:0};
+  const state={messages:[],replies:new Map(),calls:[],alarms:[],failAfterPost:false,beforePatch:null,patchStatus:0};
+  env.MEMBER_JOIN_GATEWAY={getByName(name){
+    assert.equal(name,PEPPER_SQUAD_ALARM_NAME);
+    return {async fetch(url,opts){
+      assert.equal(url,'https://internal/pepper-squad-alarm');assert.equal(opts.method,'POST');
+      state.alarms.push(Number(opts.body));return new Response(null,{status:204});
+    }};
+  }};
   const discordApi=async(_env,path,method='GET',body)=>{
     state.calls.push({path,method,body});
     const route=path.split('?')[0];
@@ -75,6 +82,8 @@ test('one-button squad modal uses five native controls and supports existing roo
   assert.equal(buildPepperSquadModal('customs').data.components[2].component.options.length,9);
   const panel=buildPepperSquadPanel('ranked',REFS);
   assert.match(panel.embeds[0].description,/short form/);
+  assert.match(panel.embeds[0].description,new RegExp(REFS.voice_lobby));
+  assert.ok(!panel.embeds[0].description.includes(REFS.voice_ranked_1));
   assert.equal(panel.components[0].components[0].label,'Create squad');
   assert.ok(!JSON.stringify(panel).includes('Copy this'));
   assert.throws(()=>buildPepperSquadModal('__proto__'),/Unknown/);
@@ -87,6 +96,8 @@ test('submitting a form posts a persistent card with accurate existing-party siz
   assert.equal(f.state.messages.length,1);const s=f.squad(),card=f.state.messages[0];
   assert.equal(s.status,'open');assert.equal(s.open_slots,2);
   assert.equal(card.embeds[0].fields.find(x=>x.name==='Squad').value,'3/5 players');
+  assert.equal(card.embeds[0].fields.find(x=>x.name==='Voice lobby').value,`<#${REFS.voice_lobby}>`);
+  assert.deepEqual(f.state.alarms,[s.expires_at]);
   assert.match(card.embeds[0].description,/Already with host:\*\* 2 teammates/);
   assert.deepEqual(card.allowed_mentions,{parse:[]});
   const notes=card.embeds[0].fields.find(x=>x.name==='Host notes').value;
@@ -175,4 +186,44 @@ test('maintenance never reposts deleted cards and backs off permission errors',a
   f.sqlite.prepare('UPDATE shadow_pepper_squads SET version=version+1 WHERE id=?').run(current.id);f.state.patchStatus=403;
   const blocked=await f.maintain();assert.equal(blocked.errors,1);assert.ok(f.squad().render_retry_at>Date.now());
   const calls=f.state.calls.length;await f.maintain();assert.equal(f.state.calls.length,calls);
+});
+
+test('there is no next background alarm once the last listing expires',async()=>{
+  const f=fixture();
+  await f.perform(f.make('form'));
+  const s=f.squad();
+  assert.equal(await nextPepperSquadAlarm(f.env),s.expires_at);
+  f.sqlite.prepare('UPDATE shadow_pepper_squads SET expires_at=? WHERE id=?').run(Date.now()-1,s.id);
+  await f.maintain();
+  assert.equal(f.squad().status,'expired');
+  assert.equal(await nextPepperSquadAlarm(f.env),null);
+  assert.equal(f.state.alarms.length,1);
+});
+
+test('an actual failed card edit arms a retry, and inaccessible old listings do not poll forever',async()=>{
+  const f=fixture();await f.perform(f.make('form'));const s=f.squad();
+  f.state.patchStatus=403;
+  const joined=await f.perform(f.action('join',s,A));
+  assert.match(joined.reply.content,/choice is saved/);
+  assert.equal(f.state.alarms.length,2);
+  assert.ok(f.state.alarms[1]<s.expires_at);
+  await f.maintain();
+  assert.ok(f.squad().render_retry_at>Date.now());
+  assert.equal(await nextPepperSquadAlarm(f.env),f.squad().render_retry_at);
+  f.sqlite.prepare("UPDATE shadow_pepper_squads SET status='expired',expires_at=?,render_retry_at=0 WHERE id=?").run(Date.now()-16*60*1000,s.id);
+  const calls=f.state.calls.length;
+  await f.maintain();
+  assert.equal(f.state.calls.length,calls);
+  assert.equal(await nextPepperSquadAlarm(f.env),null);
+});
+
+test('only the retained finder accepts forms after retired channels are removed',async()=>{
+  const f=fixture();
+  f.sqlite.prepare("DELETE FROM shadow_pepper_refs WHERE key IN ('casual','customs','voice_ranked_1','voice_ranked_2','voice_casual','voice_customs')").run();
+  const retired=await f.perform(f.make('form',HOST,'casual'));
+  assert.match(retired.reply.content,/Use the squad controls/);
+  assert.equal(f.state.messages.length,0);
+  const ranked=await f.perform(f.make('form'));
+  assert.match(ranked.reply.content,/Your squad is ready/);
+  assert.equal(f.state.messages.length,1);
 });

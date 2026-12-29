@@ -2,7 +2,7 @@
 import {handlePepperRoleInteraction, ensurePepperRoleTables} from './shadow-pepper-roles.mjs';
 import {handlePepperStatsInteraction, ensurePepperStatsTables} from './shadow-pepper-stats.mjs';
 import {handlePepperSquadInteraction, ensurePepperSquadTables} from './shadow-pepper-squads.mjs';
-export {maintainPepperSquads} from './shadow-pepper-squads.mjs';
+export {maintainPepperSquads,nextPepperSquadAlarm,PEPPER_SQUAD_ALARM_NAME} from './shadow-pepper-squads.mjs';
 export const PEPPER_GUILD_ID = "1481877784413606041";
 const BASE = `/guilds/${PEPPER_GUILD_ID}`;
 const ID = /^\d{16,22}$/;
