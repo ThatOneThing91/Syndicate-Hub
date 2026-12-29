@@ -3,6 +3,8 @@ import { maintainItemIndexFeature, handleItemIndexInteraction, handleItemIndexPu
 // Keep the catalogue in its own scheduled invocation and external-request budget.
 export const ITEM_INDEX_CRON = "0-59 * * * *";
 async function memberJoinDiag(env,event,detail){
+ // Keep a periodic heartbeat. Real joins, reconnects and failures are always recorded.
+ if((event==="scheduled"||event==="gateway_start")&&new Date().getUTCMinutes()%15!==0)return;
  try{
   await env.DB.prepare("CREATE TABLE IF NOT EXISTS member_join_diagnostics(id INTEGER PRIMARY KEY AUTOINCREMENT,event TEXT NOT NULL,detail TEXT,created_at TEXT NOT NULL)").run();
   await env.DB.prepare("INSERT INTO member_join_diagnostics(event,detail,created_at) VALUES(?,?,?)").bind(event,String(detail||"").slice(0,500),new Date().toISOString()).run();
@@ -397,9 +399,13 @@ async function ensureClubNightPollPreview(env){
  const channelId="1564527125896233073";
  const previousChannelId="1564527161216335902";
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS club_night_poll_preview(id INTEGER PRIMARY KEY CHECK(id=1),status TEXT NOT NULL DEFAULT 'pending',message_id TEXT,updated_at TEXT NOT NULL,error TEXT,countdown_message_id TEXT)").run();
- try{await env.DB.prepare("ALTER TABLE club_night_poll_preview ADD COLUMN countdown_message_id TEXT").run();}catch(e){}
- const prior=await env.DB.prepare("SELECT status,message_id,countdown_message_id,updated_at FROM club_night_poll_preview WHERE id=1").first();
+ const prior=await env.DB.prepare("SELECT * FROM club_night_poll_preview WHERE id=1").first();
  const target=Date.UTC(2026,10,15,3,0,0),remaining=Math.max(0,target-Date.now());
+ // Allow the final edit to succeed before retiring this one-off countdown.
+ if(!remaining&&prior?.status==="sent"&&prior.countdown_message_id&&!prior.error&&Date.parse(prior.updated_at)>=target+60000)return;
+ if(!await env.DB.prepare("SELECT 1 FROM pragma_table_info('club_night_poll_preview') WHERE name='countdown_message_id' LIMIT 1").first()){
+  await env.DB.prepare("ALTER TABLE club_night_poll_preview ADD COLUMN countdown_message_id TEXT").run();
+ }
  const days=Math.floor(remaining/86400000),hours=Math.floor((remaining%86400000)/3600000),minutes=Math.floor((remaining%3600000)/60000);
  const plural=(n,unit)=>n+" "+unit+(n===1?"":"s");
  const countdownContent=remaining===0?"✅ **The club status target time has arrived.**":"⏳ **Live countdown to Active status**\n"+plural(days,"day")+" · "+plural(hours,"hour")+" · "+plural(minutes,"minute")+" remaining";
@@ -1390,6 +1396,18 @@ async function sendBirthdayAnnouncements(env){
  await ensureCelebrationTables(env);
  const local=birthdayLocalNow();
 
+ // A quiet day (or all of today's wishes already sent) does not need a
+ // write lease. The original due check still runs again under the lease
+ // before any Discord message is sent, including changed birthday dates.
+ const pending=await env.DB.prepare(`SELECT b.user_id,s.sent_at FROM community_birthdays b
+  LEFT JOIN community_birthday_sends s ON s.year=? AND s.user_id=b.user_id
+  WHERE b.birth_month=? AND b.birth_day=?`).bind(local.year,local.month,local.day).all();
+ if(!(pending.results||[]).some(row=>{
+  if(!/^\d{17,20}$/.test(String(row.user_id||"")))return false;
+  if(!row.sent_at)return true;
+  const day=birthdayLocalNow(new Date(row.sent_at));
+  return day.month!==local.month||day.day!==local.day;
+ }))return;
  const lease=await acquireBirthdaySchedulerLock(env,Date.now());
  if(!lease)return;
  try{
@@ -1574,7 +1592,7 @@ async function ensureClubEventPanel(env){
   else throw Error("Club Event creator panel lookup HTTP "+current.status);
  }
  if(!messageId){const sent=await discordApi(env,"/channels/"+channel+"/messages","POST",panelPayload);if(![200,201].includes(sent.status)||!sent.data?.id)throw Error("Club Event creator panel send HTTP "+sent.status);messageId=String(sent.data.id);}
- await env.DB.prepare("INSERT INTO club_event_panels(channel_id,message_id,created_at) VALUES(?,?,?) ON CONFLICT(channel_id) DO UPDATE SET message_id=excluded.message_id,created_at=excluded.created_at").bind(channel,messageId,new Date().toISOString()).run();
+ if(known?.message_id!==messageId)await env.DB.prepare("INSERT INTO club_event_panels(channel_id,message_id,created_at) VALUES(?,?,?) ON CONFLICT(channel_id) DO UPDATE SET message_id=excluded.message_id,created_at=excluded.created_at").bind(channel,messageId,new Date().toISOString()).run();
  const done=await env.DB.prepare("SELECT value FROM club_event_setup WHERE key='legacy_end_button'").first();
  if(!done){
   const event=await env.DB.prepare("SELECT * FROM club_events WHERE event_id=?").bind(LEGACY_ACID_EVENT).first();
@@ -2385,6 +2403,7 @@ async function ensureMemberIdRole(env,discordId,robloxId){
  const member=await discordApi(env,"/guilds/"+GUILD_ID+"/members/"+discordId);
  if(member.status!==200)throw Error("Cannot verify guild membership: "+member.status);
  let roleId=old?.role_id;
+ if(roleId&&old.roblox_user_id===String(robloxId)&&(member.data?.roles||[]).includes(String(roleId)))return;
  if(!roleId){
   const roles=await discordApi(env,"/guilds/"+GUILD_ID+"/roles");
   if(roles.status!==200)throw Error("Cannot list guild roles: "+roles.status);
@@ -2399,7 +2418,9 @@ async function ensureMemberIdRole(env,discordId,robloxId){
  }
  const added=await discordApi(env,"/guilds/"+GUILD_ID+"/members/"+discordId+"/roles/"+roleId,"PUT");
  if(added.status!==204)throw Error("Cannot assign Roblox ID role: "+added.status);
- await env.DB.prepare("INSERT INTO roblox_member_roles(discord_user_id,roblox_user_id,role_id,created_at) VALUES(?,?,?,?) ON CONFLICT(discord_user_id) DO UPDATE SET roblox_user_id=excluded.roblox_user_id,role_id=excluded.role_id").bind(discordId,String(robloxId),roleId,new Date().toISOString()).run();
+ await env.DB.prepare(`INSERT INTO roblox_member_roles(discord_user_id,roblox_user_id,role_id,created_at) VALUES(?,?,?,?)
+  ON CONFLICT(discord_user_id) DO UPDATE SET roblox_user_id=excluded.roblox_user_id,role_id=excluded.role_id
+  WHERE roblox_member_roles.roblox_user_id IS NOT excluded.roblox_user_id OR roblox_member_roles.role_id IS NOT excluded.role_id`).bind(discordId,String(robloxId),roleId,new Date().toISOString()).run();
 }
 
 async function usernameRoleRequest(env,path,method="GET",body){
@@ -2456,12 +2477,41 @@ async function ensureRobloxUsernameRole(env,link,member){
 async function maintainRobloxUsernameRoles(env){
  await ensureRobloxLinkTables(env);
  const now=Date.now();
- const rows=await env.DB.prepare(`SELECT a.discord_user_id FROM (
+ const rows=await env.DB.prepare(`SELECT a.discord_user_id,r.discord_user_id IS NULL AS missing_role,
+  r.role_id,r.roblox_user_id,r.username,r.checked_at,r.last_error FROM (
   SELECT discord_user_id FROM roblox_public_links UNION SELECT discord_user_id FROM roblox_discord_links UNION SELECT discord_user_id FROM roblox_username_roles
  ) a LEFT JOIN roblox_username_roles r ON r.discord_user_id=a.discord_user_id
  WHERE COALESCE(r.retry_at,0)<=? AND COALESCE(r.checked_at,0)<=? ORDER BY COALESCE(r.checked_at,0) LIMIT 5`).bind(now,now-60000).all();
  for(const row of rows.results){
   const did=row.discord_user_id;
+  // Verify unchanged roles without a write lease. Only repair/delete work
+  // takes the original lock and repeats the lookup inside it. Updating the
+  // check timestamp is conditional on the exact verified state and no
+  // active member lock, so a concurrent link/unlink cannot be overwritten.
+  try{
+   const link=await env.DB.prepare("SELECT discord_user_id,roblox_user_id,roblox_username FROM roblox_discord_links WHERE discord_user_id=? UNION ALL SELECT discord_user_id,roblox_user_id,roblox_username FROM roblox_public_links WHERE discord_user_id=? LIMIT 1").bind(did,did).first();
+   const member=link?await usernameRoleRequest(env,"/guilds/"+GUILD_ID+"/members/"+did):null;
+   if(row.missing_role&&!member)continue;
+   if(member&&row.role_id&&!row.last_error&&String(link.roblox_user_id)===String(row.roblox_user_id)&&String(link.roblox_username)===String(row.username)&&(member.roles||[]).includes(row.role_id)){
+    const roles=await usernameRoleRequest(env,"/guilds/"+GUILD_ID+"/roles");
+    const role=roles?.find(r=>r.id===row.role_id);
+    if(role&&!role.managed&&role.permissions==="0"&&role.name===row.username){
+     const checked=Date.now();
+     await env.DB.prepare(`UPDATE roblox_username_roles SET checked_at=? WHERE discord_user_id=? AND role_id=? AND roblox_user_id=? AND username=?
+      AND checked_at=? AND retry_at<=? AND last_error IS NULL AND NOT EXISTS(SELECT 1 FROM roblox_member_locks WHERE discord_user_id=? AND expires_at>?)`)
+      .bind(checked,did,row.role_id,row.roblox_user_id,row.username,row.checked_at,checked,did,checked).run();
+     continue;
+    }
+   }
+  }catch(e){
+   if(!row.missing_role){
+    const checked=Date.now();
+    await env.DB.prepare(`UPDATE roblox_username_roles SET retry_at=?,last_error=? WHERE discord_user_id=? AND checked_at=? AND retry_at<=?
+     AND NOT EXISTS(SELECT 1 FROM roblox_member_locks WHERE discord_user_id=? AND expires_at>?)`)
+     .bind(checked+(e.retryAfter||60000),String(e).slice(0,300),did,row.checked_at,checked,did,checked).run();
+   }
+   console.error("Roblox username role precheck",did,String(e));continue;
+  }
   await withRobloxMemberLock(env,did,true,async()=>{
    try{
     const link=await env.DB.prepare("SELECT discord_user_id,roblox_user_id,roblox_username FROM roblox_discord_links WHERE discord_user_id=? UNION ALL SELECT discord_user_id,roblox_user_id,roblox_username FROM roblox_public_links WHERE discord_user_id=? LIMIT 1").bind(did,did).first();
@@ -4155,13 +4205,14 @@ async function ensureCommunityIntroChannels(env){
   if(![200,201].includes(created.status)||!created.data?.id)throw Error("Could not create pet-pictures channel ("+created.status+"): "+JSON.stringify(created.data));
   petPhotos=created.data;
  }
- const setupStamp=new Date().toISOString();
- await env.DB.prepare("INSERT INTO community_intro_setup(key,value,updated_at) VALUES('channel_id',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(String(intro.id),setupStamp).run();
- await env.DB.prepare("INSERT INTO community_intro_setup(key,value,updated_at) VALUES('welcome_channel_id',?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(String(welcome.id),setupStamp).run();
+ const put=async(key,value)=>env.DB.prepare(`INSERT INTO community_intro_setup(key,value,updated_at) VALUES(?,?,?)
+  ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at
+  WHERE community_intro_setup.value IS NOT excluded.value`).bind(key,String(value),new Date().toISOString()).run();
+ await put("channel_id",intro.id);
+ await put("welcome_channel_id",welcome.id);
 
  const rolesChannel=channels.find(c=>c.type===0&&(String(c.id)==="1564527127276290098"||normalizeIntroChannel(c.name)==="reaction-roles"));
  if(!rolesChannel)throw Error("Reaction Roles not found; keeping the previous panel unchanged.");
- const put=async(key,value)=>env.DB.prepare("INSERT INTO community_intro_setup(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at").bind(key,String(value),new Date().toISOString()).run();
  const oldPanel=await env.DB.prepare("SELECT value FROM community_intro_setup WHERE key='panel_id'").first();
  const oldLocation=await env.DB.prepare("SELECT value FROM community_intro_setup WHERE key='panel_channel_id'").first();
  const revision=await env.DB.prepare("SELECT value FROM community_intro_setup WHERE key='panel_revision'").first();
@@ -5442,7 +5493,7 @@ async function discoverShadowPeppersEmojisOnce(env) {
 async function runShadowPeppersEmojiTransfer(env) {
   if (!env.DB || !env.DISCORD_BOT_TOKEN) return;
   await discoverShadowPeppersEmojisOnce(env);
-  const cleanupTable=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='shadow_peppers_letter_cleanup'").first();
+  const cleanupTable=await env.DB.prepare("SELECT 1 FROM pragma_table_info('shadow_peppers_letter_cleanup') LIMIT 1").first();
   if(cleanupTable){
     const cleanup=await env.DB.prepare('SELECT status FROM shadow_peppers_letter_cleanup WHERE id=1').first();
     if(cleanup && cleanup.status!=='complete')return;

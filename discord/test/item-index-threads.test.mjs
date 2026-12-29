@@ -339,3 +339,25 @@ test('grouped picture audit ignores unrelated history and reads a missing record
  assert.equal(calls.length,2);assert.ok(calls.every(c=>c.method==='GET'));assert.ok(calls.some(c=>c.path==='/channels/'+threadId+'/messages/'+missingId));assert.ok(calls.every(c=>!c.path.endsWith('/'+unrelatedId)));
  assert.ok(f.messageState().every(m=>m.resolvedPictures===1&&m.pictureAuditAt&&!m.pictureAuditError));assert.equal((await readItemIndexThreadDirectory(f.env)).Lost.threadStatus,'ready');f.sql.close();
 });
+
+test('a current directory with no picture audits due performs zero logical writes',async()=>{
+ const f=fixture();await f.run();
+ const before=f.sql.prepare('SELECT total_changes() AS n').get().n;
+ for(let n=0;n<5;n++){f.state.now+=60000;assert.equal((await f.run()).ready,2);}
+ assert.equal(f.sql.prepare('SELECT total_changes() AS n').get().n,before);
+ f.sql.close();
+});
+
+test('read-only hourly verification batches checkpoints without skipping message readbacks',async()=>{
+ const f=fixture();largeCollection(f,{chunks:12,timestamps:true});f.options.maxRequests=100;
+ assert.equal((await f.run()).ready,1);
+ f.state.now+=3600000;f.manifest.checkedAt=new Date(f.state.now).toISOString();
+ const before=f.sql.prepare('SELECT total_changes() AS n').get().n,calls=f.state.calls.length;
+ assert.equal((await f.run()).ready,1);
+ const changes=f.sql.prepare('SELECT total_changes() AS n').get().n-before;
+ assert.ok(changes<=10,'Hourly refresh wrote '+changes+' rows');
+ const thread=f.state.threads[0],messages=f.state.messages.get(thread.id);
+ for(const message of messages)assert.ok(f.state.calls.slice(calls).some(c=>c.method==='GET'&&c.path==='/channels/'+thread.id+'/messages/'+message.id));
+ assert.ok(JSON.parse(f.sql.prepare('SELECT message_state FROM item_index_threads').get().message_state).every(m=>m.verifiedAt===new Date(f.state.now).toISOString()));
+ f.sql.close();
+});

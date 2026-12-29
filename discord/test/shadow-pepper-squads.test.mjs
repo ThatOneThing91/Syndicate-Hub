@@ -42,6 +42,13 @@ function fixture() {
       return {status:200,data:structuredClone(message)};
     }
     m=route.match(/^\/channels\/(\d+)\/messages\/(\d+)$/);
+    if(m&&method==='DELETE'){
+      if(state.deleteStatus)return {status:state.deleteStatus,data:{message:'simulated deletion failure'}};
+      const index=state.messages.findIndex(x=>x.id===m[2]&&x.channel_id===m[1]);
+      if(index<0)return {status:404,data:{message:'already gone'}};
+      state.messages.splice(index,1);
+      return {status:204,data:null};
+    }
     if(m&&method==='PATCH') {
       if(state.patchStatus)return {status:state.patchStatus,data:{message:'simulated failure'}};
       const message=state.messages.find(x=>x.id===m[2]&&x.channel_id===m[1]);
@@ -119,8 +126,9 @@ test('last-spot racing joins cannot overfill; leave reopens it and only host/sta
   const denied=await f.perform(f.action('close',s,joined));assert.match(denied.reply.content,/Only the host/);assert.equal(f.squad().status,'open');
   const ownLeave=await f.perform(f.action('leave',s,HOST));assert.match(ownLeave.reply.content,/host/);
   await f.perform(f.action('leave',s,joined));assert.equal(f.roster(s.id).length,0);assert.match(f.state.messages[0].embeds[0].title,/1 spot open/);
-  await f.perform(f.action('close',s,STAFF,{permissions:'8192'}));assert.equal(f.squad().status,'closed');
-  assert.ok(f.state.messages[0].components[0].components.every(x=>x.disabled));
+  const closed=await f.perform(f.action('close',s,STAFF,{permissions:'8192'}));assert.equal(f.squad().status,'closed');
+  assert.match(closed.reply.content,/listing was removed/);
+  assert.equal(f.state.messages.length,0);
 });
 
 test('duplicate submissions across channels reuse the owner post and reject unrelated contexts',async()=>{
@@ -226,4 +234,39 @@ test('only the retained finder accepts forms after retired channels are removed'
   const ranked=await f.perform(f.make('form'));
   assert.match(ranked.reply.content,/Your squad is ready/);
   assert.equal(f.state.messages.length,1);
+});
+
+test('closing deletes only the host listing, permits a new listing and tolerates a lost deletion receipt',async()=>{
+ const f=fixture();await f.perform(f.make('form'));const first=f.squad();
+ await f.perform(f.make('form',A));const other=f.squad();
+ f.state.messages=f.state.messages.filter(m=>m.id!==first.message_id); // moderator already deleted it
+ const result=await f.perform(f.action('close',first,HOST));
+ assert.match(result.reply.content,/listing was removed/);
+ assert.deepEqual(f.state.messages.map(m=>m.id),[other.message_id]);
+ const closed=f.sqlite.prepare('SELECT * FROM shadow_pepper_squads WHERE id=?').get(first.id);
+ assert.equal(closed.status,'closed');assert.equal(closed.rendered_version,closed.version);
+ await f.perform(f.make('form',HOST));assert.equal(f.state.messages.length,2);
+});
+
+test('a failed close deletion is retried, without reopening the squad',async()=>{
+ const f=fixture();await f.perform(f.make('form'));const s=f.squad();
+ f.state.deleteStatus=403;
+ const closed=await f.perform(f.action('close',s,HOST));
+ assert.match(closed.reply.content,/removal will retry/);assert.equal(f.squad().status,'closed');
+ assert.equal(f.state.messages.length,1);assert.ok(f.state.alarms.length>=2);
+ const join=await f.perform(f.action('join',s,A));assert.match(join.reply.content,/closed or expired/);assert.equal(f.roster(s.id).length,0);
+ f.state.deleteStatus=0;
+ await f.maintain();assert.equal(f.state.messages.length,0);assert.equal(f.squad().rendered_version,f.squad().version);
+ assert.equal(await nextPepperSquadAlarm(f.env),null);
+});
+
+test('closing while a join is rendering still removes the listing after the render lease releases',async()=>{
+ const f=fixture();await f.perform(f.make('form'));const s=f.squad();
+ let release,started;const gate=new Promise(r=>{release=r;}),begun=new Promise(r=>{started=r;});
+ f.state.beforePatch=async()=>{started();await gate;};
+ const join=await f.start(f.action('join',s,A));await begun;
+ const closed=await f.perform(f.action('close',s,HOST));assert.match(closed.reply.content,/removal will retry/);
+ release();await Promise.all(join.pending);
+ assert.equal(f.squad().status,'closed');assert.equal(f.state.messages.length,0);
+ assert.equal(f.squad().version,f.squad().rendered_version);
 });

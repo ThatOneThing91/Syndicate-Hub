@@ -16,7 +16,7 @@ const tested=readFileSync(new URL("../src/index.js",import.meta.url),"utf8")
  .replace(/from "\.\/(item-index|shadow-pepper)\.mjs"/g, (_,name)=>"from "+JSON.stringify(new URL("../src/"+name+".mjs",import.meta.url).href))
  .replaceAll(/import \{ (DurableObject|WorkerEntrypoint) \} from "cloudflare:workers";/g,(_,name)=>"class "+name+" {}")
  .replace(/const PUBLIC_KEY = "[a-f0-9]+";/,"const PUBLIC_KEY = "+JSON.stringify(key)+";")
- +"\nexport {purgeMessages,verifyPurgeCommand,PURGE_COMMAND,ensureBetaHubAccess,betaOverwrites,verifyVipVisibility,syncExistingKeyAccessPanel,keyAccessPanelPayload,modal,retirePurchaseFlow,maintainRobloxUsernameRoles,verifyAdminLinkCommand,ensureRobloxLinkTables,withRobloxMemberLock,maintainRobloxUnlinks,encryptRobloxRefreshToken,verifyUnlinkCommand,refreshRobloxUpdates,refreshWelcomeMemberStats,UNLINK_ROBLOX_COMMAND,nicknameBeforeRobloxLink,syncPublicRobloxAccounts,ensureStaffTicketTables,retryStaffTicketDeletions,staffTicketOpeningPayload,staffTicketPanelPayload,ensureStaffTicketPanel};\n";
+ +"\nexport {purgeMessages,verifyPurgeCommand,PURGE_COMMAND,ensureBetaHubAccess,betaOverwrites,verifyVipVisibility,syncExistingKeyAccessPanel,keyAccessPanelPayload,modal,retirePurchaseFlow,maintainRobloxUsernameRoles,verifyAdminLinkCommand,ensureRobloxLinkTables,withRobloxMemberLock,maintainRobloxUnlinks,encryptRobloxRefreshToken,verifyUnlinkCommand,refreshRobloxUpdates,refreshWelcomeMemberStats,UNLINK_ROBLOX_COMMAND,nicknameBeforeRobloxLink,syncPublicRobloxAccounts,ensureStaffTicketTables,retryStaffTicketDeletions,staffTicketOpeningPayload,staffTicketPanelPayload,ensureStaffTicketPanel,memberJoinDiag,ensureClubNightPollPreview,ensureCommunityIntroChannels,ensureClubEventPanel,sendBirthdayAnnouncements};\n";
 const fname=join(scratch,"fixture-worker.mjs");writeFileSync(fname,'const fetch=(...args)=>globalThis[Symbol.for("syndicate.test.fetch")](...args);\n'+tested);
 const bot=await import(pathToFileURL(fname));
 const guild="1563067666170646558",app="1563150574805983252",rolesChan="1564527127276290098",patchChan="1563199116182425690",welcomeChan="1564527128253436005";
@@ -854,3 +854,130 @@ test("purge registration updates only existing purge definitions and verifies bo
  const n=calls.length;await bot.verifyPurgeCommand(f.env);assert.equal(calls.length,n);
 });
 
+
+const writes=sql=>sql.prepare("SELECT total_changes() AS n").get().n;
+test("absent members without roles do not churn locks or block rejoining",async()=>{
+ const f=await fixture();f.add();f.state.members.delete(member);
+ const before=writes(f.sql);
+ for(let i=0;i<3;i++)await bot.maintainRobloxUsernameRoles(f.env);
+ assert.equal(writes(f.sql),before);
+ assert.equal(count(f.sql,"roblox_public_links"),1);
+ f.state.members.set(member,{roles:[unrelated],nick:"Returned"});
+ await bot.maintainRobloxUsernameRoles(f.env);
+ assert.equal(count(f.sql,"roblox_username_roles"),1);
+ assert.equal(count(f.sql,"roblox_member_locks"),0);
+});
+
+test("only routine scheduled and gateway heartbeat entries are sampled",async t=>{
+ t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,11,29,1,0)});
+ const f=await fixture();
+ for(let n=0;n<60;n++){
+  for(const event of ["scheduled","gateway_start","member_add","gateway_stale","role_failure"])await bot.memberJoinDiag(f.env,event,"fixture");
+  t.mock.timers.tick(60000);
+ }
+ const counts=Object.fromEntries(f.sql.prepare("SELECT event,count(*) n FROM member_join_diagnostics GROUP BY event").all().map(r=>[r.event,r.n]));
+ assert.deepEqual(counts,{scheduled:4,gateway_start:4,member_add:60,gateway_stale:60,role_failure:60});
+});
+
+test("an expired countdown retries a failed edit and stops after a successful final edit",async t=>{
+ t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,11,29)});
+ const f=await fixture();
+ f.sql.exec("CREATE TABLE club_night_poll_preview(id INTEGER PRIMARY KEY,status TEXT,message_id TEXT,updated_at TEXT,error TEXT,countdown_message_id TEXT); INSERT INTO club_night_poll_preview VALUES(1,'sent','1','2026-11-14T00:00:00Z',NULL,'2')");
+ let calls=0;
+ globalThis[fetchKey]=async(url,opts)=>{
+  assert.equal(opts.method,"PATCH");assert.match(JSON.parse(opts.body).content,/has arrived/);
+  return ++calls===1?http({},503):http({id:"2"});
+ };
+ await bot.ensureClubNightPollPreview(f.env);
+ await bot.ensureClubNightPollPreview(f.env);
+ assert.equal(calls,2);
+ const before=writes(f.sql);
+ await bot.ensureClubNightPollPreview(f.env);
+ assert.equal(calls,2);assert.equal(writes(f.sql),before);
+});
+
+test("an old countdown table is upgraded once and an active countdown keeps updating",async t=>{
+ t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,10,14)});
+ const f=await fixture();
+ f.sql.exec("CREATE TABLE club_night_poll_preview(id INTEGER PRIMARY KEY,status TEXT,message_id TEXT,updated_at TEXT,error TEXT); INSERT INTO club_night_poll_preview VALUES(1,'sent','1','2026-11-13T00:00:00Z',NULL)");
+ const methods=[];
+ globalThis[fetchKey]=async(url,opts)=>{methods.push(opts.method);assert.match(JSON.parse(opts.body).content,/Live countdown/);return http({id:"2"});};
+ await bot.ensureClubNightPollPreview(f.env);
+ t.mock.timers.tick(60000);
+ await bot.ensureClubNightPollPreview(f.env);
+ assert.deepEqual(methods,["POST","PATCH"]);
+});
+
+test("unchanged introduction settings make zero changes, a new channel updates just its row",async()=>{
+ const f=await fixture();
+ const channels=["👋・welcome","💜・introductions","🐾・pet-pictures","reaction-roles"].map((name,n)=>({id:String(n+1),name,type:0}));
+ const messages=new Map();
+ globalThis[fetchKey]=async(url,opts)=>{
+  if(url.endsWith("/channels"))return http(channels);
+  if(url.includes("/messages?limit=50"))return http([...messages.values()]);
+  if(opts.method==="POST"){const id=String(messages.size+1),msg={id,author:{id:app},...JSON.parse(opts.body)};messages.set(id,msg);return http(msg);}
+  assert.equal(opts.method,"GET");return http(messages.get(url.split("/").at(-1)));
+ };
+ await bot.ensureCommunityIntroChannels(f.env);
+ assert.equal(count(f.sql,"community_intro_setup"),8);
+ const before=writes(f.sql);
+ await bot.ensureCommunityIntroChannels(f.env);
+ assert.equal(writes(f.sql),before);
+ channels[2].id="99";
+ await bot.ensureCommunityIntroChannels(f.env);
+ assert.equal(writes(f.sql),before+1);
+ assert.equal(f.sql.prepare("SELECT value FROM community_intro_setup WHERE key='pet_channel_id'").get().value,"99");
+});
+
+test("the club event panel keeps its stored ID until a replacement is posted",async()=>{
+ const f=await fixture();let id=0,missing=false;
+ globalThis[fetchKey]=async(url,opts)=>{
+  if(opts.method==="POST"){missing=false;return http({id:String(++id)});}
+  if(opts.method==="PATCH")return http(JSON.parse(opts.body));
+  return missing?http({},404):http({id:String(id),components:[]});
+ };
+ await bot.ensureClubEventPanel(f.env);
+ const before=writes(f.sql);
+ await bot.ensureClubEventPanel(f.env);assert.equal(writes(f.sql),before);
+ missing=true;
+ await bot.ensureClubEventPanel(f.env);assert.equal(writes(f.sql),before+1);
+ assert.equal(f.sql.prepare("SELECT message_id FROM club_event_panels").get().message_id,"2");
+});
+
+test("unchanged username roles are verified without acquiring member write leases",async()=>{
+ const f=await fixture();f.add();await bot.maintainRobloxUsernameRoles(f.env);
+ const row=f.sql.prepare("SELECT * FROM roblox_username_roles").get();
+ f.sql.exec("UPDATE roblox_username_roles SET checked_at=0");
+ const before=writes(f.sql),calls=f.state.calls.length;
+ await bot.maintainRobloxUsernameRoles(f.env);
+ assert.equal(writes(f.sql)-before,1);
+ assert.ok(f.state.calls.slice(calls).every(([method])=>method==="GET"));
+ assert.equal(f.sql.prepare("SELECT role_id FROM roblox_username_roles").get().role_id,row.role_id);
+ f.sql.exec("UPDATE roblox_username_roles SET checked_at=0");
+ f.state.members.get(member).roles=f.state.members.get(member).roles.filter(id=>id!==row.role_id);
+ await bot.maintainRobloxUsernameRoles(f.env);
+ assert.ok(f.state.members.get(member).roles.includes(row.role_id));
+ assert.equal(count(f.sql,"roblox_member_locks"),0);
+});
+
+test("birthday scheduler skips idle days and existing receipts but still sends due wishes",async t=>{
+ t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,11,29,17)});
+ const f=await fixture();
+ let posted=0;
+ globalThis[fetchKey]=async(input,opts={})=>{
+  const path=new URL(input).pathname;
+  if(path.endsWith("/channels"))return http([{id:welcomeChan,name:"birthdays",type:0}]);
+  if(path.endsWith("/stickers"))return http([]);
+  if(opts.method==="POST"&&path.endsWith("/messages")){posted++;return http({id:String(++id)});}
+  throw Error("Unexpected birthday route "+path);
+ };
+ await bot.sendBirthdayAnnouncements(f.env);
+ const before=writes(f.sql);
+ await bot.sendBirthdayAnnouncements(f.env);
+ assert.equal(writes(f.sql),before);
+ f.sql.prepare("INSERT INTO community_birthdays VALUES(?,?,?,?)").run(member,12,29,new Date().toISOString());
+ await bot.sendBirthdayAnnouncements(f.env);
+ assert.equal(posted,1);assert.equal(count(f.sql,"community_birthday_sends"),1);
+ const sent=writes(f.sql);
+ await bot.sendBirthdayAnnouncements(f.env);assert.equal(writes(f.sql),sent);assert.equal(posted,1);
+});

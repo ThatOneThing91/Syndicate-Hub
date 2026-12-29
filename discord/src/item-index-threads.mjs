@@ -136,7 +136,18 @@ async function publishArea(env,options,manifest,section,row,call){
  if(thread.thread_metadata?.archived)thread=await call('/channels/'+thread.id,'PATCH',{archived:false});
  if(thread.name!==row.thread_name)thread=await call('/channels/'+thread.id,'PATCH',{name:row.thread_name});
  let messages=JSON.parse(row.message_state||'[]');
- const save=async()=>env.DB.prepare('UPDATE item_index_threads SET message_state=?,updated_at=? WHERE section_id=?').bind(JSON.stringify(messages),new Date(options.now()).toISOString(),section.id).run();
+ // Actual Discord mutations and their receipts still checkpoint immediately.
+ // Read-only checks checkpoint in groups of four and on every normal/error exit.
+ let lastSaved=row.message_state||'[]',readbacks=0;
+ const save=async()=>{
+  const serialized=JSON.stringify(messages);
+  if(serialized!==lastSaved){
+   await env.DB.prepare('UPDATE item_index_threads SET message_state=?,updated_at=? WHERE section_id=?').bind(serialized,new Date(options.now()).toISOString(),section.id).run();
+   lastSaved=serialized;
+  }
+  readbacks=0;
+ };
+ const batchVerify=async()=>{if(++readbacks>=4)await save();};
  const fresh=()=>({id:null,hash:null,pendingBody:null,nonce:'idx-'+crypto.randomUUID().replaceAll('-','').slice(0,20)});
  const verified=(item,hash)=>item.id&&item.verifiedAt&&item.verifiedHash===hash&&item.verifiedSnapshot===manifest.snapshot_id&&item.verifiedRevision===options.renderRevision&&!item.rebuildSuffix&&!item.pendingBody;
  const recordVerification=(item,hash,message)=>{
@@ -153,6 +164,7 @@ async function publishArea(env,options,manifest,section,row,call){
  let history=null;
  const recent=async()=>history||(history=await call('/channels/'+thread.id+'/messages?limit=100'));
  await env.DB.prepare("UPDATE item_index_threads SET status='publishing',updated_at=? WHERE section_id=?").bind(stamp,section.id).run();
+ try{
  for(let slot=0;slot<desired.length;slot++){
   const body=desired[slot],hash=await digest(JSON.stringify(body));
   let item=messages[slot]||fresh();
@@ -198,24 +210,25 @@ async function publishArea(env,options,manifest,section,row,call){
   if(!owns(message,options.applicationId)||!matches(message,body))throw Error('Table message response does not match the rendered rows');
   if(wrote)message=await call('/channels/'+thread.id+'/messages/'+item.id);
   if(!owns(message,options.applicationId)||!matches(message,body))throw Error('Table message readback does not match the rendered rows');
-  item.id=message.id;recordVerification(item,hash,message);await save();
+  item.id=message.id;recordVerification(item,hash,message);if(wrote)await save();else await batchVerify();
  }
  for(let slot=messages.length-1;slot>=desired.length;slot--){
   if(messages[slot]?.id)await deleteRecorded(messages[slot]);
   messages.splice(slot,1);await save();
  }
- messages=messages.slice(0,desired.length);await save();
+ messages=messages.slice(0,desired.length);
  call.reserve(new Set([0,desired.length-1]).size);
  for(const slot of new Set([0,desired.length-1])){
   try{
    const message=await call('/channels/'+thread.id+'/messages/'+messages[slot].id);
    if(!owns(message,options.applicationId)||!matches(message,desired[slot]))throw Error('Table readback did not match the first or final rows');
-   recordVerification(messages[slot],await digest(JSON.stringify(desired[slot])),message);await save();
+   recordVerification(messages[slot],await digest(JSON.stringify(desired[slot])),message);await batchVerify();
   }catch(error){
    if(!budgetYield(error)){messages[slot].verifiedHash=null;messages[slot].verifiedAt=null;await save();}
    throw error;
   }
  }
+ }finally{await save();}
  await complete();return true;
 }
 
@@ -239,7 +252,8 @@ async function auditPictures(env,options,manifest,call){
  for(const {row,messages,eligible} of groups){
   if(report.checked>=options.maxPictureAudits||report.collections>=options.maxPictureAuditCollections)break;
   const selected=eligible.sort((a,b)=>(Date.parse(a.item.pictureAuditAt||'')||0)-(Date.parse(b.item.pictureAuditAt||'')||0)).slice(0,options.maxPictureAudits-report.checked);
-  const save=()=>env.DB.prepare('UPDATE item_index_threads SET message_state=? WHERE section_id=?').bind(JSON.stringify(messages),row.section_id).run();
+  let dirty=false;
+  const save=async()=>{if(dirty)await env.DB.prepare('UPDATE item_index_threads SET message_state=? WHERE section_id=?').bind(JSON.stringify(messages),row.section_id).run();};
   try{
    call.reserve(1);
    const area=await options.readArea(env,row.section_id,manifest.snapshot_id);
@@ -264,17 +278,17 @@ async function auditPictures(env,options,manifest,call){
     }
     item.pictureAuditAt=stamp;report.checked++;
     report.pictureCount+=Number(item.pictureCount||0);report.resolvedPictures+=Number(item.resolvedPictures||0);
-    await save();
+    dirty=true;
     if(report.cooldownUntil)break;
    }
   }catch(error){
    if(budgetYield(error))break;
    const detail=String(error.message||error).slice(0,300);
    for(const {item} of selected)if(item.pictureAuditAt!==stamp){item.pictureAuditAt=stamp;item.pictureAuditError=detail;report.checked++;}
-   await save();report.errors.push({section:row.section_id,error:detail});
+   dirty=true;report.errors.push({section:row.section_id,error:detail});
    if(error.status===429)report.cooldownUntil=options.now()+error.retryAfter;
    break;
-  }
+  }finally{await save();}
   if(report.cooldownUntil)break;
  }
  return report;
@@ -289,6 +303,21 @@ export async function maintainItemIndexThreads(env,configuration={}){
  if(!manifest?.channelId||!manifest?.sections?.length)return {processed:0,ready:0,total:0,errors:[],directoryChanged:false};
  await ensureItemIndexThreadTables(env);
  const now=options.now(),token=crypto.randomUUID();
+ // A fully current catalogue with no picture audits due only needs reads.
+ const currentRows=(await env.DB.prepare('SELECT * FROM item_index_threads').all()).results||[];
+ const currentBySection=new Map(currentRows.map(row=>[row.section_id,row]));
+ const idle=manifest.sections.every(section=>{
+  const row=currentBySection.get(section.id);
+  if(!row||row.status!=='ready'||row.thread_name!==threadName(section)||String(row.guild_id)!==String(options.guildId)||String(row.parent_id)!==String(manifest.channelId)||
+   row.snapshot_id!==manifest.snapshot_id||row.checked_at!==(manifest.checkedAt||null)||row.render_revision!==options.renderRevision)return false;
+  const items=JSON.parse(row.message_state||'[]');
+  return !items.some(item=>safeId(item.id)&&Number(item.pictureCount)>Number(item.resolvedPictures||0)&&
+   now-Date.parse(item.verifiedAt||'')>=30_000&&(!item.pictureAuditAt||now-Date.parse(item.pictureAuditAt)>=5*MINUTE));
+ });
+ if(idle){
+  const directory=await readItemIndexThreadDirectory(env);
+  return {processed:0,ready:manifest.sections.filter(s=>directory[s.id]?.threadReady).length,total:manifest.sections.length,errors:[],directoryChanged:false,pictureAudit:{checked:0,collections:0,pictureCount:0,resolvedPictures:0,errors:[],cooldownUntil:0}};
+ }
  const claim=await env.DB.prepare('UPDATE item_index_thread_job SET lease_token=?,lease_until=? WHERE id=1 AND lease_until<=? AND cooldown_until<=?').bind(token,now+300_000,now,now).run();
  if(!Number(claim.meta?.changes||0))return {processed:0,ready:Object.values(await readItemIndexThreadDirectory(env)).filter(r=>r.threadReady).length,total:manifest.sections.length,errors:[],directoryChanged:false};
  let processed=0,directoryChanged=false,pictureAudit=null;const errors=[];

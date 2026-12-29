@@ -207,7 +207,12 @@ async function refreshCard(env,api,id,refs) {
     for(let n=0;n<4;n++) {
       const s=await getSquad(env,id);
       if(!s?.message_id||s.render_token!==token||s.render_until<=Date.now())return false;
-      await api(`/channels/${s.channel_id}/messages/${s.message_id}`,'PATCH',buildPepperSquadCard(s,await members(env,id),refs));
+      const messagePath=`/channels/${s.channel_id}/messages/${s.message_id}`;
+      if(s.status==='closed'){
+        // Closing always removes the bot's recorded post. A lost DELETE
+        // receipt or moderator deletion is an idempotent success on retry.
+        try{await api(messagePath,'DELETE');}catch(error){if(error.status!==404)throw error;}
+      }else await api(messagePath,'PATCH',buildPepperSquadCard(s,await members(env,id),refs));
       const released=await env.DB.prepare('UPDATE shadow_pepper_squads SET rendered_version=?,render_token=NULL,render_until=0,render_retry_at=0 WHERE id=? AND render_token=? AND version=?').bind(s.version,id,token,s.version).run();
       if(released.meta?.changes)return true;
     }
@@ -302,7 +307,14 @@ async function actOnSquad(i,env,api,action,id,refs) {
     await env.DB.prepare("UPDATE shadow_pepper_squads SET status='closed',version=version+1 WHERE id=? AND status='open'").bind(id).run();
     content='Squad closed. You can create a new post whenever you need teammates.';
   }
-  try{if(!await refreshCard(env,api,id,refs))await scheduleSquadAlarm(env,Date.now()+60000);}catch{await scheduleSquadAlarm(env,Date.now()+60000);content+=' Your choice is saved; the card will refresh as soon as Discord allows.';}
+  try{
+    const refreshed=await refreshCard(env,api,id,refs);
+    if(!refreshed)await scheduleSquadAlarm(env,Date.now()+60000);
+    if(action==='close')content+=refreshed?' The listing was removed.':' Listing removal will retry shortly.';
+  }catch{
+    await scheduleSquadAlarm(env,Date.now()+60000);
+    content+=action==='close'?' Listing removal will retry shortly.':' Your choice is saved; the card will refresh as soon as Discord allows.';
+  }
   return {content};
 }
 
